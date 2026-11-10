@@ -105,6 +105,98 @@ namespace
 
 #pragma endregion
 
+#pragma region T23 侧向斜坡无制动
+
+	/** T23：15/25/35 度侧向斜坡无驾驶输入与制动，验证长时间静止保持。 */
+	class FT23LateralSlopeHoldScenario final : public FCirrovaTestScenario
+	{
+	public:
+		FT23LateralSlopeHoldScenario() : FCirrovaTestScenario(TEXT("T23"), 45.0f) {}
+
+	protected:
+		void OnBegin(FCirrovaTestHarness& Harness) override
+		{
+			const float Angles[3] = {15.0f, 25.0f, 35.0f};
+			for (int32 Index = 0; Index < 3; ++Index)
+			{
+				const FVector Center = Harness.GetTestOrigin() + FVector(0.0f, Index * 50000.0f, 0.0f);
+				const FTransform Ground = Harness.MakeSlopedGround(Center, Angles[Index], 0.0f);
+				GroundTransforms.Add(Ground);
+				Harness.SpawnGround(Ground);
+
+				FCirrovaTestVehicleSetup Setup;
+				ACirrovaTestVehicle* Vehicle = Harness.SpawnVehicle(
+					Harness.MakeVehicleOnGround(Ground, 0.0f),
+					Setup
+				);
+				if (Vehicle) { Vehicle->SetInputs(0.0f, 0.0f, 0.0f, 0); }
+				Harness.SetVehicleLabel(Index, FString::Printf(TEXT("hold_%.0f"), Angles[Index]));
+			}
+		}
+
+		void OnTick(FCirrovaTestHarness& Harness, float) override
+		{
+			if (Elapsed < 30.0f) { return; }
+
+			const float Angles[3] = {15.0f, 25.0f, 35.0f};
+			for (int32 Index = 0; Index < 3; ++Index)
+			{
+				const TArray<FCirrovaTestVehicleSample>& Samples = Harness.GetSamples(Index);
+				if (Samples.IsEmpty() || !GroundTransforms.IsValidIndex(Index)) { continue; }
+
+				const FTransform& Ground = GroundTransforms[Index];
+				const FVector Normal = Ground.GetUnitAxis(EAxis::Z);
+				const FVector Right = Ground.GetUnitAxis(EAxis::Y);
+				const double End = Samples.Last().Time;
+				const FVehicleStat Stat = ComputeVehicleStat(Samples, 10.0, End, Normal);
+
+				AddCheck(Stat.bAllFinite, VehicleMetricName(Index, TEXT("non_finite")));
+				AddCheck(Stat.Count > 0, VehicleMetricName(Index, TEXT("no_samples")));
+				AddCheck(Stat.MinUpDot > 0.98f,
+					FString::Printf(TEXT("v%d 车身未贴合坡面，最小上向量点积 %.3f"), Index, Stat.MinUpDot));
+
+				const FVector Delta = (Stat.EndLocation - Stat.StartLocation) * 0.01f;
+				const float DriftLateral = FMath::Abs(FVector::DotProduct(Delta, Right));
+				const float DriftTotal = static_cast<float>(Delta.Size2D());
+
+				AddCheck(DriftTotal < 0.05f,
+					FString::Printf(TEXT("v%d 长时间静止漂移 %.4f m"), Index, DriftTotal));
+				AddCheck(DriftLateral < 0.05f,
+					FString::Printf(TEXT("v%d 长时间侧向漂移 %.4f m"), Index, DriftLateral));
+
+				const float Theta = FMath::DegreesToRadians(Angles[Index]);
+				const float ExpectedLoad = 1000.0f * Gravity * FMath::Cos(Theta);
+				AddCheck(FMath::Abs(Stat.MeanSumLoad - ExpectedLoad) < ExpectedLoad * 0.1f,
+					FString::Printf(TEXT("v%d 总法向载荷 %.0f N（期望 %.0f）"), Index, Stat.MeanSumLoad, ExpectedLoad));
+
+				float UtilizationSum = 0.0f;
+				for (int32 WheelIndex = 0; WheelIndex < 4; ++WheelIndex)
+				{
+					const FWheelStat WheelStat = ComputeWheelStat(Samples, WheelIndex, 10.0, End);
+					if (WheelStat.Count <= 0) { continue; }
+					AddCheck(WheelStat.ContactFraction > 0.95f,
+						FString::Printf(TEXT("v%d 车轮 %d 接地比例 %.3f"), Index, WheelIndex, WheelStat.ContactFraction));
+					AddCheck(WheelStat.NativeFraction > 0.95f,
+						FString::Printf(TEXT("v%d 车轮 %d 原生悬挂比例 %.3f"), Index, WheelIndex, WheelStat.NativeFraction));
+					UtilizationSum += WheelStat.MeanUtilization;
+				}
+
+				AddMetric(VehicleMetricName(Index, TEXT("drift_total_m")), DriftTotal);
+				AddMetric(VehicleMetricName(Index, TEXT("drift_lateral_m")), DriftLateral);
+				AddMetric(VehicleMetricName(Index, TEXT("mean_speed_mps")), Stat.MeanSpeed);
+				AddMetric(VehicleMetricName(Index, TEXT("utilization")), UtilizationSum / 4.0f);
+				AddMetric(VehicleMetricName(Index, TEXT("sum_load_n")), Stat.MeanSumLoad);
+			}
+
+			Complete(TEXT("侧向斜坡长时间静止保持"));
+		}
+
+	private:
+		TArray<FTransform> GroundTransforms;
+	};
+
+#pragma endregion
+
 #pragma region T5 制动驻坡
 
 	/** T5：15/25/35 度下坡全制动，验证静态驻车与车轮不反转。 */
@@ -357,6 +449,7 @@ namespace
 
 TUniquePtr<FCirrovaTestScenario> CirrovaTest::CreateSlopeScenario(const FString& Name)
 {
+	if (Name == TEXT("T23")) { return MakeUnique<FT23LateralSlopeHoldScenario>(); }
 	if (Name == TEXT("T4")) { return MakeUnique<FT4LateralSlopeScenario>(); }
 	if (Name == TEXT("T5")) { return MakeUnique<FT5SlopeBrakeScenario>(); }
 	if (Name == TEXT("T6")) { return MakeUnique<FT6StepScenario>(); }

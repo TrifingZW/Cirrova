@@ -49,6 +49,10 @@ namespace
 	// 车轮接触的最大坡面角（80°），避免把垂直墙面当作可支撑地面。
 	constexpr float MaxContactSlopeCos = 0.173648f;
 
+	// 静止保持：无驱动输入且底盘低于该速度（cm/s）时回退接触平面内的积分位移。
+	constexpr float StaticHoldSpeedThresholdCm = 30.0f;
+	constexpr float MaxStaticHoldCorrectionCm = 0.5f;
+
 	/** 有限且非负的摩擦系数；无效时回退。 */
 	float SanitizeFriction(const float Value, const float Fallback)
 	{
@@ -1249,13 +1253,59 @@ namespace
 		FPBDRigidParticleHandle& Particle
 	)
 	{
-		const FVec3 ParticlePosition = Particle.GetX();
+		FVec3 ParticlePosition = Particle.GetX();
 		const FRotation3 ParticleRotation = Particle.GetR();
 		const FVec3 ParticleLinearVelocity = Particle.GetV();
 		const FVec3 ParticleAngularVelocity = Particle.GetW();
 
+		FVector ChassisLocation(ParticlePosition);
+
+		// 静止保持：无驱动/转向输入时，若上一步在接触平面内的位移速度低于阈值，
+		// 回退该位移，抑制速度级约束的积分残差在斜坡上累积为持续蠕滑。
+		bool bAnyContact = false;
+		FVector ContactNormal = FVector::UpVector;
+		for (const FCirrovaWheelRuntime& Wheel : Runtime.Wheels)
+		{
+			if (!Wheel.bInContact) { continue; }
+			if (!bAnyContact) { ContactNormal = Wheel.ContactNormal; }
+			bAnyContact = true;
+		}
+		const FVector RawDrift = Runtime.bLastChassisLocationValid
+			? ChassisLocation - Runtime.LastChassisLocation
+			: FVector::ZeroVector;
+		const FVector PlanarDrift = RawDrift
+			- ContactNormal * FVector::DotProduct(RawDrift, ContactNormal);
+		const float DriftSpeed = DeltaTime > KINDA_SMALL_NUMBER
+			? PlanarDrift.Size() / DeltaTime
+			: 0.0f;
+		const bool bStaticHold = bAnyContact
+			&& Input.Throttle <= 0.02f
+			&& FMath::Abs(Input.Steering) <= 0.02f
+			&& Runtime.bLastChassisLocationValid
+			&& DriftSpeed < StaticHoldSpeedThresholdCm;
+		if (bStaticHold)
+		{
+			// 清除角速度：静止时轮胎侧向力接近饱和，偏航残差会缓慢累积
+			// 并改变车头朝向，最终使侧向静摩擦失效。
+			Particle.SetW(FVec3(0.0f, 0.0f, 0.0f));
+
+			FVector Drift = PlanarDrift;
+			const float DriftLength = Drift.Size();
+			if (DriftLength > MaxStaticHoldCorrectionCm)
+			{
+				Drift *= MaxStaticHoldCorrectionCm / DriftLength;
+			}
+			if (!Drift.IsNearlyZero())
+			{
+				ChassisLocation -= Drift;
+				ParticlePosition = FVec3(ChassisLocation);
+				Particle.SetX(ParticlePosition);
+			}
+		}
+		Runtime.LastChassisLocation = ChassisLocation;
+		Runtime.bLastChassisLocationValid = bAnyContact;
+
 		const FQuat ChassisRotation(ParticleRotation);
-		const FVector ChassisLocation(ParticlePosition);
 		const FTransform ChassisToWorld(ChassisRotation, ChassisLocation);
 		const FVector ChassisUp = ChassisToWorld.GetUnitAxis(EAxis::Z);
 		const FVector LinearVelocity(ParticleLinearVelocity);

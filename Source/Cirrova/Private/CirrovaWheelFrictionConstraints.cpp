@@ -112,12 +112,6 @@ namespace
 		return AxisLimit * FMath::Sqrt(Chaos::FSolverReal(1) - Ratio * Ratio);
 	}
 
-	// 位置级静摩擦：仅消除速度级 PGS 在静止附近留下的残余蠕滑。
-	// 速度超过阈值视为滚动/滑动，不修正；上一物理步任一轴触及椭圆界也视为滑动。
-	constexpr float StaticFrictionSpeedThresholdCm = 15.0f;
-	constexpr float StaticPositionRelaxation = 0.5f;
-	constexpr float MaxStaticPositionCorrectionCm = 0.5f;
-
 	// 侧向 warm start 保留系数：上一步累计侧向冲量乘此系数预施加，
 	// 降低横向 PGS 残差；纵向不做 warm start（避免保留发动机/制动力）。
 	constexpr float LateralWarmStartFactor = 0.5f;
@@ -336,7 +330,7 @@ void FCirrovaWheelFrictionConstraints::SetSettings(
 	if (Slot.Settings.bEnabled != bWasEnabled) { Slot.bGraphDirty = true; }
 	if (!Slot.Settings.bEnabled)
 	{
-		// 接触中断：清除 warm start 与滑动门控状态，避免恢复时用过期的冲量。
+		// 接触中断：清除 warm start、滑动门控与位置锚点，避免恢复时用过期的冲量。
 		Slot.WarmStartLateralImpulse = 0.0f;
 		Slot.LastAccumulatedLongitudinal = 0.0f;
 		Slot.LastAccumulatedLateral = 0.0f;
@@ -539,6 +533,9 @@ void FCirrovaWheelFrictionConstraints::GatherSingle(int32 ConstraintIndex, float
 	Slot.AccumulatedTireAngularImpulse = 0.0f;
 	Slot.AccumulatedBrakeAngularImpulse = 0.0f;
 	const float SafeDt = FMath::IsFinite(Dt) && Dt > 0.0f ? Dt : 0.0f;
+
+	Chaos::FSolverBody* Body = Slot.SolverBody;
+
 	Slot.MaxLongitudinalImpulse = Slot.Settings.LongitudinalForceLimit * SafeDt;
 	Slot.MaxLateralImpulse = Slot.Settings.LateralForceLimit * SafeDt;
 	// N·m → kg·cm²/s²（力 ×10⁴ × cm²）再乘 dt 得角冲量界。
@@ -565,7 +562,6 @@ void FCirrovaWheelFrictionConstraints::GatherSingle(int32 ConstraintIndex, float
 	// 仅在上一步未达椭圆界（静摩擦区间）且底盘有速度时启用：静止/缓蠕工况下
 	// 旧冲量会与位置级静摩擦相互叠加而放大漂移（T4 回归验证）。
 	Slot.AccumulatedLateral = 0.0f;
-	Chaos::FSolverBody* Body = Slot.SolverBody;
 	const bool bWarmStartAllowed = Body && Body->IsDynamic()
 		&& Slot.LastMaxLateralImpulse > 0.0f
 		&& FMath::Abs(Slot.LastAccumulatedLateral)
@@ -621,7 +617,7 @@ void FCirrovaWheelFrictionConstraints::ScatterSingle(int32 ConstraintIndex, floa
 	if (FMath::IsFinite(Dt) && Dt > 0.0f) { Slot.FrameResults.FrameDeltaTime += Dt; }
 	Slot.SolverBody = nullptr;
 
-	// 位置级静摩擦的滑动门控：本步任一轴触及界即视为滑动。
+	// 滑动门控：本步任一轴触及界即视为滑动。
 	Slot.LastAccumulatedLongitudinal = Slot.AccumulatedLongitudinal;
 	Slot.LastAccumulatedLateral = Slot.AccumulatedLateral;
 	Slot.LastMaxLongitudinalImpulse = Slot.MaxLongitudinalImpulse;
@@ -632,98 +628,21 @@ void FCirrovaWheelFrictionConstraints::ScatterSingle(int32 ConstraintIndex, floa
 }
 
 void FCirrovaWheelFrictionConstraints::ApplyPositionConstraints(
-	const TArrayView<int32>& ConstraintIndices,
-	const Chaos::FReal Dt,
-	const int32 Iteration,
-	const int32 NumIterations
+	const TArrayView<int32>&,
+	const Chaos::FReal,
+	const int32,
+	const int32
 )
 {
-	const float SafeDt = static_cast<float>(Dt);
-	for (const int32 ConstraintIndex : ConstraintIndices)
-	{
-		ApplyPositionSingle(ConstraintIndex, SafeDt, Iteration, NumIterations);
-	}
+	// 位置级静止保持在物理线程准备阶段实施（见 FCirrovaAsyncCallback）。
 }
 
 void FCirrovaWheelFrictionConstraints::ApplyPositionConstraints(
-	const Chaos::FReal Dt,
-	const int32 Iteration,
-	const int32 NumIterations
-)
-{
-	const float SafeDt = static_cast<float>(Dt);
-	for (int32 ConstraintIndex = 0; ConstraintIndex < Slots.Num(); ++ConstraintIndex)
-	{
-		if (IsConstraintEnabled(ConstraintIndex))
-		{
-			ApplyPositionSingle(ConstraintIndex, SafeDt, Iteration, NumIterations);
-		}
-	}
-}
-
-void FCirrovaWheelFrictionConstraints::ApplyPositionSingle(
-	const int32 ConstraintIndex,
-	const float Dt,
+	const Chaos::FReal,
 	const int32,
-	const int32 NumIterations
+	const int32
 )
 {
-	if (!Slots.IsValidIndex(ConstraintIndex)) { return; }
-
-	FSlot& Slot = Slots[ConstraintIndex];
-	Chaos::FSolverBody* Body = Slot.SolverBody;
-	if (!Slot.Settings.bEnabled || !Body || !Body->IsDynamic()) { return; }
-	if (!FMath::IsFinite(Dt) || Dt <= 0.0f || NumIterations <= 0) { return; }
-
-	// 滑动门控：上一物理步任一轴触及椭圆界即视为滑动，不做位置修正；
-	// 否则静摩擦区间内的 PGS 残余会被逐步累积成 cm/s 级蠕滑。
-	const bool bLongitudinalSaturated = Slot.LastMaxLongitudinalImpulse > 0.0f
-		&& FMath::Abs(Slot.LastAccumulatedLongitudinal)
-		>= Slot.LastMaxLongitudinalImpulse * 0.98f;
-	const bool bLateralSaturated = Slot.LastMaxLateralImpulse > 0.0f
-		&& FMath::Abs(Slot.LastAccumulatedLateral)
-		>= Slot.LastMaxLateralImpulse * 0.98f;
-	if (bLongitudinalSaturated || bLateralSaturated) { return; }
-
-	const Chaos::FSolverVec3 ContactPoint = ToSolverVector(Slot.Settings.ContactPoint);
-	const Chaos::FSolverVec3 LongitudinalAxis = ToSolverVector(Slot.Settings.LongitudinalAxis);
-	const Chaos::FSolverVec3 LateralAxis = ToSolverVector(Slot.Settings.LateralAxis);
-	const Chaos::FSolverVec3 GroundVelocity = ToSolverVector(Slot.Settings.GroundVelocity);
-
-	// 位置迭代早于速度迭代，此处速度是积分后的预测速度（含重力）。
-	const Chaos::FSolverVec3 Arm = ContactPoint - ToSolverVector(Body->CorrectedP());
-	const Chaos::FSolverVec3 PointVelocity = Body->V()
-		+ Chaos::FSolverVec3::CrossProduct(Body->W(), Arm);
-	const Chaos::FSolverVec3 RelativeVelocity = PointVelocity - GroundVelocity;
-	const Chaos::FSolverReal LongitudinalSpeed =
-		Chaos::FSolverVec3::DotProduct(RelativeVelocity, LongitudinalAxis);
-	const Chaos::FSolverReal LateralSpeed =
-		Chaos::FSolverVec3::DotProduct(RelativeVelocity, LateralAxis);
-	if (!FMath::IsFinite(LongitudinalSpeed) || !FMath::IsFinite(LateralSpeed)) { return; }
-
-	const Chaos::FSolverReal SpeedSquared =
-		LongitudinalSpeed * LongitudinalSpeed + LateralSpeed * LateralSpeed;
-	if (SpeedSquared > Chaos::FSolverReal(StaticFrictionSpeedThresholdCm * StaticFrictionSpeedThresholdCm))
-	{
-		return;
-	}
-
-	// 残余蠕滑位移的一阶修正，每位置迭代均摊，整体上界 MaxStaticPositionCorrectionCm。
-	// 位置修正不引入速度，只抵消本步的预测漂移。
-	const Chaos::FSolverReal Scale = Chaos::FSolverReal(StaticPositionRelaxation)
-		/ static_cast<Chaos::FSolverReal>(NumIterations);
-	Chaos::FSolverVec3 Correction = (LongitudinalAxis * LongitudinalSpeed
-		+ LateralAxis * LateralSpeed) * (-static_cast<Chaos::FSolverReal>(Dt) * Scale);
-	const Chaos::FSolverReal CorrectionLength = Correction.Size();
-	const Chaos::FSolverReal MaxCorrection = Chaos::FSolverReal(MaxStaticPositionCorrectionCm)
-		/ static_cast<Chaos::FSolverReal>(NumIterations);
-	if (CorrectionLength > MaxCorrection && CorrectionLength > Chaos::FSolverReal(0))
-	{
-		Correction *= MaxCorrection / CorrectionLength;
-	}
-	if (Correction.IsNearlyZero(Chaos::FSolverReal(1e-6))) { return; }
-
-	Body->ApplyPositionCorrectionDelta(Correction);
 }
 
 void FCirrovaWheelFrictionConstraints::ApplyVelocityConstraints(
