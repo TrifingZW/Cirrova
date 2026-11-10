@@ -302,6 +302,9 @@ struct FCirrovaVehicleRuntime
 	FVector LastChassisLocation = FVector::ZeroVector;
 	bool bLastChassisLocationValid = false;
 
+	// 本物理步是否处于静止保持；PostSolve 据此清除残余速度，帮助底盘休眠。
+	bool bStaticHoldActive = false;
+
 	// 最大转向角（弧度）。
 	float MaxSteeringAngle = 0.0f;
 
