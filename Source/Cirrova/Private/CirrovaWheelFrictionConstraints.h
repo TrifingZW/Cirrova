@@ -251,7 +251,7 @@ private:
 		// 本物理步制动角冲量界（kg·cm²/s）= 容量（N·m）× dt × 10⁴。
 		float MaxBrakeAngularImpulse = 0.0f;
 
-		// 上一物理步的累计冲量与界：位置级静摩擦的滑动门控。
+		// 上一物理步的累计冲量与界：滑动门控。
 		float LastAccumulatedLongitudinal = 0.0f;
 		float LastAccumulatedLateral = 0.0f;
 		float LastMaxLongitudinalImpulse = 0.0f;
@@ -269,7 +269,6 @@ private:
 	};
 
 	void ApplySingle(int32 ConstraintIndex);
-	void ApplyPositionSingle(int32 ConstraintIndex, float Dt, int32 Iteration, int32 NumIterations);
 	void AddBody(int32 ConstraintIndex, Chaos::FSolverBodyContainer& SolverBodyContainer);
 	void GatherSingle(int32 ConstraintIndex, float Dt);
 	void ScatterSingle(int32 ConstraintIndex, float Dt);

@@ -298,6 +298,10 @@ struct FCirrovaVehicleRuntime
 	bool bTireConstraintCoupling = false;
 	bool bSubstepBudgetExceeded = false;
 
+	// 静止保持的位移锚点（世界坐标，cm）。
+	FVector LastChassisLocation = FVector::ZeroVector;
+	bool bLastChassisLocationValid = false;
+
 	// 最大转向角（弧度）。
 	float MaxSteeringAngle = 0.0f;
 
