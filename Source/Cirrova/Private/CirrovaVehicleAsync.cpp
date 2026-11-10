@@ -1282,7 +1282,11 @@ namespace
 			&& Input.Throttle <= 0.02f
 			&& FMath::Abs(Input.Steering) <= 0.02f
 			&& Runtime.bLastChassisLocationValid
-			&& DriftSpeed < StaticHoldSpeedThresholdCm;
+			&& DriftSpeed < StaticHoldSpeedThresholdCm
+			// 总速度上限防止外部设置速度（测试保持车速、碰撞）被位移判据自锁；
+			// 悬挂震荡的法向分量不影响位移判据。
+			&& FVector(ParticleLinearVelocity).Size() < StaticHoldSpeedThresholdCm * 2.0f;
+		Runtime.bStaticHoldActive = bStaticHold;
 		if (bStaticHold)
 		{
 			// 清除角速度：静止时轮胎侧向力接近饱和，偏航残差会缓慢累积
@@ -1832,7 +1836,8 @@ void FCirrovaAsyncCallback::OnPostSolve_Internal()
 	for (const FPendingVehicle& Pending : PendingVehicles)
 	{
 		if (!Pending.Runtime || !Pending.Runtime->Handle) { continue; }
-		if (!ResolveParticle(Pending.Proxy)) { continue; }
+		FPBDRigidParticleHandle* Particle = ResolveParticle(Pending.Proxy);
+		if (!Particle) { continue; }
 
 		FCirrovaVehicleOutput& VehicleOutput = Output.Vehicles.AddDefaulted_GetRef();
 		VehicleOutput.VehicleId = Pending.VehicleId;
@@ -1842,6 +1847,13 @@ void FCirrovaAsyncCallback::OnPostSolve_Internal()
 			*Pending.Runtime,
 			VehicleOutput
 		);
+
+		// 静止保持：步末清除残余速度，使底盘满足休眠条件。
+		if (Pending.Runtime->bStaticHoldActive)
+		{
+			Particle->SetV(FVec3(0.0f, 0.0f, 0.0f));
+			Particle->SetW(FVec3(0.0f, 0.0f, 0.0f));
+		}
 	}
 
 	// 未在本步出现的载具所拥有的约束槽位在此释放。
