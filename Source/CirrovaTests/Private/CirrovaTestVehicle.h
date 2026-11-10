@@ -28,6 +28,7 @@ struct FCirrovaTestVehicleSetup
 	float DifferentialMaxTorqueOverride = -1.0f;
 	float MaxBrakeTorqueOverride = -1.0f;
 	bool bForceSuspensionFallback = false;
+	float MaxPitchRollAngle = 0.0f;
 	bool bEnableAckermannSteering = true;
 	float SteeringRateLimit = 540.0f;
 	float MaxHandbrakeTorque = 2000.0f;
@@ -134,6 +135,9 @@ private:
 
 	UPROPERTY()
 	bool bForceSuspensionFallback = false;
+
+	UPROPERTY()
+	float MaxPitchRollAngle = 0.0f;
 
 	UPROPERTY()
 	bool bEnableAckermannSteering = true;

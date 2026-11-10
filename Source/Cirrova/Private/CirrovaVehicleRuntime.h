@@ -308,6 +308,9 @@ struct FCirrovaVehicleRuntime
 	// 最大转向角（弧度）。
 	float MaxSteeringAngle = 0.0f;
 
+	// 防翻滚：车身 up 与世界 up 最大夹角的余弦；< 0 禁用。
+	float MaxPitchRollCos = -1.0f;
+
 	// 车轮接触检测探针形态。
 	ECirrovaWheelProbeMode WheelProbeMode = ECirrovaWheelProbeMode::Cylinder;
 

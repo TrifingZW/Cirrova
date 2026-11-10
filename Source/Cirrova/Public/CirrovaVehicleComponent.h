@@ -1117,6 +1117,15 @@ public:
 	)
 	bool bForceSuspensionFallback = false;
 
+	// 防翻滚：车身相对世界 up 的最大倾角（度）；0 表示禁用。仅初始化时读取。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|物理",
+		meta = (DisplayName = "防翻滚最大倾角 (deg)", ClampMin = "0", ClampMax = "180")
+	)
+	float MaxPitchRollAngle = 0.0f;
+
 	// 防倾杆：每项连接一对车轮，刚度 0 表示禁用。
 	UPROPERTY(
 		EditAnywhere,

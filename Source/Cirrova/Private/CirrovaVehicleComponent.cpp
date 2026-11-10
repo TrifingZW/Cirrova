@@ -1028,6 +1028,10 @@ bool UCirrovaVehicleComponent::ValidateConfiguration(FString& OutError) const
 	}
 
 	if (!FMath::IsFinite(MaxSteeringAngle) || MaxSteeringAngle < 0.0f) { return Fail(TEXT("最大转向角必须为非负有限值")); }
+	if (!FMath::IsFinite(MaxPitchRollAngle) || MaxPitchRollAngle < 0.0f || MaxPitchRollAngle > 180.0f)
+	{
+		return Fail(TEXT("防翻滚最大倾角必须在 [0, 180] 度内（0 表示禁用）"));
+	}
 	if (!FMath::IsFinite(SteeringRateLimit) || SteeringRateLimit < 0.0f)
 	{
 		return Fail(TEXT("转向速率限制必须为非负有限值（0 表示不限）"));
@@ -1202,6 +1206,9 @@ bool UCirrovaVehicleComponent::BuildTopology(FCirrovaVehicleRuntime& Runtime)
 
 	Runtime.ChassisMass = ChassisPrimitive.IsValid() ? ChassisPrimitive->GetMass() : 0.0f;
 	Runtime.MaxSteeringAngle = FMath::DegreesToRadians(MaxSteeringAngle);
+	Runtime.MaxPitchRollCos = MaxPitchRollAngle > 0.0f
+		? FMath::Cos(FMath::DegreesToRadians(FMath::Clamp(MaxPitchRollAngle, 1.0f, 179.0f)))
+		: -1.0f;
 	Runtime.TireFriction = TireFriction;
 	Runtime.TireLateralFrictionScale = TireLateralFrictionScale;
 	Runtime.TireStaticFrictionScale = TireStaticFrictionScale;

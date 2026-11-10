@@ -51,6 +51,7 @@ namespace
 
 	// 静止保持：无驱动输入且底盘低于该速度（cm/s）时回退接触平面内的积分位移。
 	constexpr float StaticHoldSpeedThresholdCm = 30.0f;
+	constexpr float StaticHoldAngularThresholdRad = 0.5f;
 	constexpr float MaxStaticHoldCorrectionCm = 0.5f;
 
 	/** 有限且非负的摩擦系数；无效时回退。 */
@@ -1254,9 +1255,9 @@ namespace
 	)
 	{
 		FVec3 ParticlePosition = Particle.GetX();
-		const FRotation3 ParticleRotation = Particle.GetR();
-		const FVec3 ParticleLinearVelocity = Particle.GetV();
-		const FVec3 ParticleAngularVelocity = Particle.GetW();
+		FRotation3 ParticleRotation = Particle.GetR();
+		FVec3 ParticleLinearVelocity = Particle.GetV();
+		FVec3 ParticleAngularVelocity = Particle.GetW();
 
 		FVector ChassisLocation(ParticlePosition);
 
@@ -1283,9 +1284,9 @@ namespace
 			&& FMath::Abs(Input.Steering) <= 0.02f
 			&& Runtime.bLastChassisLocationValid
 			&& DriftSpeed < StaticHoldSpeedThresholdCm
-			// 总速度上限防止外部设置速度（测试保持车速、碰撞）被位移判据自锁；
-			// 悬挂震荡的法向分量不影响位移判据。
-			&& FVector(ParticleLinearVelocity).Size() < StaticHoldSpeedThresholdCm * 2.0f;
+			// 总速度与角速度上限：外部速度/冲击不应被位移判据自锁或清除。
+			&& FVector(ParticleLinearVelocity).Size() < StaticHoldSpeedThresholdCm * 2.0f
+			&& FVector(ParticleAngularVelocity).Size() < StaticHoldAngularThresholdRad;
 		Runtime.bStaticHoldActive = bStaticHold;
 		if (bStaticHold)
 		{
@@ -1308,6 +1309,39 @@ namespace
 		}
 		Runtime.LastChassisLocation = ChassisLocation;
 		Runtime.bLastChassisLocationValid = bAnyContact;
+
+		// 防翻滚：把车身 up 限制在世界 up 的锥内。速度级清除继续倾覆的角速度，
+		// 位置级按小角度回正；不依赖轮胎接触，腾空时同样生效。
+		if (Runtime.MaxPitchRollCos > -1.0f)
+		{
+			const FVector VehicleUp = FQuat(ParticleRotation).GetAxisZ();
+			const float CosAngle = FVector::DotProduct(VehicleUp, FVector::UpVector);
+			if (FMath::IsFinite(CosAngle) && CosAngle < Runtime.MaxPitchRollCos)
+			{
+				const FVector Axis = FVector::CrossProduct(FVector::UpVector, VehicleUp).GetSafeNormal();
+				if (!Axis.IsNearlyZero())
+				{
+					const FVector AngularVelocity(ParticleAngularVelocity);
+					const float Omega = FVector::DotProduct(AngularVelocity, Axis);
+					ParticleAngularVelocity = FVec3(AngularVelocity - Axis * Omega);
+					Particle.SetW(ParticleAngularVelocity);
+
+					const float Angle = FMath::Acos(FMath::Clamp(CosAngle, -1.0f, 1.0f));
+					const float MaxAngle = FMath::Acos(
+						FMath::Clamp(Runtime.MaxPitchRollCos, -1.0f, 1.0f)
+					);
+					const float Error = Angle - MaxAngle;
+					if (Error > 0.0f)
+					{
+						const float Correction = FMath::Min(Error * 0.2f, 0.05f);
+						const FQuat CorrectedRotation = FQuat(Axis, Correction)
+							* FQuat(ParticleRotation);
+						ParticleRotation = FRotation3(CorrectedRotation);
+						Particle.SetR(ParticleRotation);
+					}
+				}
+			}
+		}
 
 		const FQuat ChassisRotation(ParticleRotation);
 		const FTransform ChassisToWorld(ChassisRotation, ChassisLocation);

@@ -634,7 +634,7 @@ void FCirrovaWheelFrictionConstraints::ApplyPositionConstraints(
 	const int32
 )
 {
-	// 位置级静止保持在物理线程准备阶段实施（见 FCirrovaAsyncCallback）。
+	// 位置级静止保持与防翻滚在物理线程准备阶段实施（见 FCirrovaAsyncCallback）。
 }
 
 void FCirrovaWheelFrictionConstraints::ApplyPositionConstraints(
