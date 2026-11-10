@@ -392,6 +392,90 @@ namespace
 	};
 
 #pragma endregion
+
+#pragma region T24 防翻滚
+
+	/** T24：横向角速度冲击下，防翻滚约束限制最大倾角。 */
+	class FT24PitchRollScenario final : public FCirrovaTestScenario
+	{
+	public:
+		FT24PitchRollScenario() : FCirrovaTestScenario(TEXT("T24"), 30.0f) {}
+
+	protected:
+		void OnBegin(FCirrovaTestHarness& Harness) override
+		{
+			const FTransform Ground = Harness.MakeFlatGround(Harness.GetTestOrigin(), 600.0f);
+			Harness.SpawnGround(Ground);
+
+			for (int32 Index = 0; Index < 2; ++Index)
+			{
+				FCirrovaTestVehicleSetup Setup;
+				Setup.MaxPitchRollAngle = Index == 1 ? 15.0f : 0.0f;
+				ACirrovaTestVehicle* Vehicle = Harness.SpawnVehicle(
+					Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, (Index - 0.5f) * 8.0f),
+					Setup
+				);
+				if (UPrimitiveComponent* Chassis = Vehicle ? Vehicle->GetChassis() : nullptr)
+				{
+					// 抬高重心，使无约束车辆在横向角速度冲击下翻覆。
+					Chassis->BodyInstance.COMNudge = FVector(0.0f, 0.0f, 120.0f);
+					Chassis->BodyInstance.UpdateMassProperties();
+					Chassis->WakeRigidBody();
+				}
+				if (Vehicle) { Vehicle->SetInputs(0.0f, 0.0f, 0.0f, 0); }
+				Harness.SetVehicleLabel(Index, Index == 1 ? TEXT("limited") : TEXT("free"));
+			}
+		}
+
+		void OnTick(FCirrovaTestHarness& Harness, float) override
+		{
+			if (!bLaunched && Elapsed >= 2.5f)
+			{
+				bLaunched = true;
+				for (int32 Index = 0; Index < 2; ++Index)
+				{
+					ACirrovaTestVehicle* Vehicle = Harness.GetVehicle(Index);
+					if (UPrimitiveComponent* Chassis = Vehicle ? Vehicle->GetChassis() : nullptr)
+					{
+						Chassis->SetPhysicsAngularVelocityInDegrees(FVector(500.0f, 0.0f, 0.0f));
+					}
+				}
+			}
+
+			if (Elapsed < 6.0f) { return; }
+
+			float MaxTilt[2] = {0.0f, 0.0f};
+			for (int32 Index = 0; Index < 2; ++Index)
+			{
+				const TArray<FCirrovaTestVehicleSample>& Samples = Harness.GetSamples(Index);
+				if (Samples.IsEmpty()) { continue; }
+
+				const FVehicleStat Stat = ComputeVehicleStat(
+					Samples,
+					2.5,
+					Samples.Last().Time,
+					FVector::UpVector
+				);
+				MaxTilt[Index] = Stat.MaxTiltDegrees;
+
+				AddCheck(Stat.bAllFinite, VehicleMetricName(Index, TEXT("non_finite")));
+				AddMetric(VehicleMetricName(Index, TEXT("max_tilt_deg")), MaxTilt[Index]);
+				AddMetric(VehicleMetricName(Index, TEXT("min_up_dot")), Stat.MinUpDot);
+			}
+
+			AddCheck(MaxTilt[0] > 17.0f,
+				FString::Printf(TEXT("无约束车辆未出现大角度侧倾（%.1f 度）"), MaxTilt[0]));
+			AddCheck(MaxTilt[1] < 17.5f,
+				FString::Printf(TEXT("防翻滚未限制倾角（%.1f 度）"), MaxTilt[1]));
+
+			Complete(FString::Printf(TEXT("防翻滚限制倾角 %.1f / %.1f 度"), MaxTilt[0], MaxTilt[1]));
+		}
+
+	private:
+		bool bLaunched = false;
+	};
+
+#pragma endregion
 }
 
 TUniquePtr<FCirrovaTestScenario> CirrovaTest::CreateDrivingScenario(const FString& Name)
@@ -400,5 +484,6 @@ TUniquePtr<FCirrovaTestScenario> CirrovaTest::CreateDrivingScenario(const FStrin
 	if (Name == TEXT("T20")) { return MakeUnique<FT20HandbrakeHillScenario>(); }
 	if (Name == TEXT("T21")) { return MakeUnique<FT21LaneChangeScenario>(); }
 	if (Name == TEXT("T22")) { return MakeUnique<FT22EngineBrakingScenario>(); }
+	if (Name == TEXT("T24")) { return MakeUnique<FT24PitchRollScenario>(); }
 	return nullptr;
 }

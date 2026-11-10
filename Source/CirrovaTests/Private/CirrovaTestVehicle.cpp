@@ -56,6 +56,7 @@ void ACirrovaTestVehicle::PostInitializeComponents()
 	}
 	if (MaxBrakeTorqueOverride >= 0.0f) { Vehicle->MaxBrakeTorque = MaxBrakeTorqueOverride; }
 	Vehicle->bForceSuspensionFallback = bForceSuspensionFallback;
+	Vehicle->MaxPitchRollAngle = MaxPitchRollAngle;
 	Vehicle->bEnableAckermannSteering = bEnableAckermannSteering;
 	Vehicle->SteeringRateLimit = SteeringRateLimit;
 	Vehicle->MaxHandbrakeTorque = MaxHandbrakeTorque;
@@ -119,6 +120,7 @@ void ACirrovaTestVehicle::Configure(const FCirrovaTestVehicleSetup& InSetup)
 	DifferentialMaxTorqueOverride = InSetup.DifferentialMaxTorqueOverride;
 	MaxBrakeTorqueOverride = InSetup.MaxBrakeTorqueOverride;
 	bForceSuspensionFallback = InSetup.bForceSuspensionFallback;
+	MaxPitchRollAngle = InSetup.MaxPitchRollAngle;
 	bEnableAckermannSteering = InSetup.bEnableAckermannSteering;
 	SteeringRateLimit = InSetup.SteeringRateLimit;
 	MaxHandbrakeTorque = InSetup.MaxHandbrakeTorque;
