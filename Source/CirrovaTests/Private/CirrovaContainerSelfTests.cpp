@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <string>
 #include <cmath>
-#include <cstdio>
 #include <limits>
 #include <memory>
 #include <vector>
@@ -16,7 +15,6 @@ namespace CirrovaSelfTest
 {
 	using namespace CirrovaContainer;
 	using namespace CirrovaEngine;
-
 
 namespace
 {
@@ -52,29 +50,6 @@ static float Omega(const FSimulator& Sim, FPortId Port)
 
 namespace
 {
-	class FTestUnit final : public IUnit
-	{
-	public:
-		std::vector<FPortDescriptor> Descriptors;
-		std::optional<FModuleMetadata> Metadata;
-		std::vector<FExecutionModeDesc> Modes;
-		std::optional<FPortDescriptor> No;
-		float Inertia = 0.0f;
-		float DriveTorque = 0.0f;
-		FJointDesc Joint = FJointDesc::Rigid();
-		bool bRoot = false;
-		std::vector<std::pair<size_t, size_t>> Routes;
-
-		std::vector<FPortDescriptor> PortDescriptors() const override { return Descriptors; }
-		std::optional<FModuleMetadata> ModuleMetadata() const override { return Metadata; }
-		std::vector<FExecutionModeDesc> ModuleModes() const override { return Modes; }
-		float RotationalInertia() const override { return Inertia; }
-		float PortTorque(const FUnitContext&, size_t) const override { return DriveTorque; }
-		FJointDesc SpatialJoint() const override { return Joint; }
-		bool IsSpatialRoot() const override { return bRoot; }
-		std::vector<std::pair<size_t, size_t>> SignalRoutes() const override { return Routes; }
-	};
-
 	struct FShaftUnit final : public IUnit
 	{
 		std::vector<FPortDescriptor> PortDescriptors() const override
@@ -777,6 +752,15 @@ static void TestTireAndSuspension()
 		CHECK(Model.ConstraintForces(0.0f, 0.0f, 0.0f, -1.0f) == FTireConstraint{});
 	}
 	{
+		FTireModel NonFiniteLateral = FTireModel::New(1.0f, std::numeric_limits<float>::quiet_NaN());
+		const FTireForces Forces = NonFiniteLateral.ImpulseForces(Motion(10.0f, 0.0f), 0.0f, 0.0f, 500.0f, 0.01f);
+		CHECK_NEAR(Forces.Longitudinal, 500.0f, 1e-3);
+		CHECK(std::isfinite(Forces.Lateral));
+		const FTireConstraint Constraint = NonFiniteLateral.ConstraintForces(0.0f, 0.0f, 0.0f, 1000.0f);
+		CHECK(std::isfinite(Constraint.LateralForce) && Constraint.LateralForce == 0.0f);
+		CHECK_NEAR(Constraint.LongitudinalLimit, 1000.0f, 1e-3);
+	}
+	{
 		FTireModel Unequal = FTireModel::New(1.0f, 100.0f);
 		Unequal.LateralFrictionCoefficient = 0.5f;
 		FTireForces Forces = Unequal.ImpulseForces(Motion(10.0f, 0.0f), 1.0f, 0.0f, 1000.0f, 0.01f);
@@ -840,12 +824,19 @@ static void TestTireAndSuspension()
 	// Suspension helpers
 	CHECK_NEAR(SuspensionNormalForce(100.0f, 10.0f, 0.1f, 0.0f), 10.0f, 1e-5);
 	CHECK(SuspensionNormalForce(100.0f, 10.0f, -0.1f, 0.0f) == 0.0f);
+	CHECK(SuspensionNormalForce(std::numeric_limits<float>::infinity(), 0.0f, 0.1f, 0.0f) == 0.0f);
+	CHECK(SuspensionNormalForce(
+		100.0f, 10.0f, 0.1f, std::numeric_limits<float>::infinity()) == 0.0f);
 	CHECK_NEAR(AntiRollForce(1000.0f, 0.06f, 0.04f), 20.0f, 1e-5);
 	CHECK_NEAR(AntiRollForce(1000.0f, 0.06f, 0.04f) + AntiRollForce(1000.0f, 0.04f, 0.06f), 0.0f, 1e-5);
 	CHECK(AntiRollForce(0.0f, 0.1f, 0.0f) == 0.0f);
 	CHECK(AntiRollForce(-1000.0f, 0.1f, 0.0f) == 0.0f);
 	CHECK(AntiRollForce(1000.0f, std::nanf(""), 0.0f) == 0.0f);
 	CHECK(AntiRollForce(1000.0f, 0.1f, std::numeric_limits<float>::infinity()) == 0.0f);
+	CHECK(AntiRollForce(
+		1000.0f,
+		std::numeric_limits<float>::max(),
+		-std::numeric_limits<float>::max()) == 0.0f);
 }
 
 static void TestSimulatorSignalPreservation()
@@ -878,13 +869,12 @@ static void TestDisconnectedModule()
 	Mode.ModeId = 1;
 	Mode.ClassMask = ExecutionClassBit(EExecutionClass::Effector);
 	Mode.RequiredPorts = {0};
-	auto Module = Graph.AddNode(std::make_shared<FExternalModule>(FExternalModule::WithMetadataAndModes(
+	Graph.AddNode(std::make_shared<FExternalModule>(FExternalModule::WithMetadataAndModes(
 		2002,
 		6001,
 		EExecutionClass::Effector,
 		std::vector<FPortDescriptor>{Desc("trigger", EDomain::SignalScalar, EDirection::Input)},
 		std::vector<FExecutionModeDesc>{Mode})));
-	(void)Module;
 	FCompileError Error;
 	auto Sim = FSimulator::Create(std::move(Graph), 0, &Error);
 	CHECK(Sim != nullptr);
