@@ -398,7 +398,6 @@ namespace
 			{
 				double Duration = 0.0;
 				if (!AccumulateWindow(Now, HighV, LowV, Duration)) { return; }
-				if (Duration <= 0.0) { return; }
 
 				const FVector HighDeltaV = HighV - HighWindowVelocity;
 				const FVector LowDeltaV = LowV - LowWindowVelocity;

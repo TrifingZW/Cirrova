@@ -77,7 +77,11 @@ namespace
 			for (int32 Index = 0; Index < 3; ++Index)
 			{
 				const TArray<FCirrovaTestVehicleSample>& Samples = Harness.GetSamples(Index);
-				if (Samples.IsEmpty()) { continue; }
+				if (Samples.IsEmpty())
+				{
+					AddFailure(VehicleMetricName(Index, TEXT("no_samples")));
+					continue;
+				}
 
 				const double End = Samples.Last().Time;
 				const FVehicleStat Stat = ComputeVehicleStat(Samples, 2.7, End, FVector::UpVector);
@@ -172,7 +176,11 @@ namespace
 			for (int32 Index = 0; Index < 2; ++Index)
 			{
 				const TArray<FCirrovaTestVehicleSample>& Samples = Harness.GetSamples(Index);
-				if (Samples.IsEmpty()) { continue; }
+				if (Samples.IsEmpty())
+				{
+					AddFailure(VehicleMetricName(Index, TEXT("no_samples")));
+					continue;
+				}
 
 				const double End = Samples.Last().Time;
 				const FVehicleStat Stat = ComputeVehicleStat(Samples, 2.6, End, FVector::UpVector);
@@ -303,7 +311,11 @@ namespace
 			for (int32 Index = 0; Index < 3; ++Index)
 			{
 				const TArray<FCirrovaTestVehicleSample>& Samples = Harness.GetSamples(Index);
-				if (Samples.IsEmpty()) { continue; }
+				if (Samples.IsEmpty())
+				{
+					AddFailure(VehicleMetricName(Index, TEXT("no_samples")));
+					continue;
+				}
 
 				const double End = Samples.Last().Time;
 				const FVehicleStat Stat = ComputeVehicleStat(Samples, 2.7, End, FVector::UpVector);

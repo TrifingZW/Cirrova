@@ -548,8 +548,10 @@ namespace
 			const double Now = Harness.GetTime();
 			if (Phase == EPhase::Warmup)
 			{
-				if (Elapsed < 0.25f || Harness.GetRegisteredVehicleCount() != T34VehicleCount)
+				if (Elapsed < 0.25f) { return; }
+				if (Harness.GetRegisteredVehicleCount() != T34VehicleCount)
 				{
+					if (Elapsed > 5.0f) { Fail(TEXT("T34 vehicles were not registered")); }
 					return;
 				}
 				// Wait for the startup plan (revision 1) to be acknowledged before +1 expectations.

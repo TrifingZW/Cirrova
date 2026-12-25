@@ -73,7 +73,11 @@ namespace
 			for (int32 Index = 0; Index < 4; ++Index)
 			{
 				const TArray<FCirrovaTestVehicleSample>& Samples = Harness.GetSamples(Index);
-				if (Samples.IsEmpty()) { continue; }
+				if (Samples.IsEmpty())
+				{
+					AddFailure(VehicleMetricName(Index, TEXT("no_samples")));
+					continue;
+				}
 
 				const double End = Samples.Last().Time;
 				const FVehicleStat AllStat = ComputeVehicleStat(Samples, 0.0, End, FVector::UpVector);
@@ -130,7 +134,7 @@ namespace
 			AddCheck(Stats[1].MaxLoad > Stats[0].MaxLoad, TEXT("P1.2 刚度曲线/预载未提高 0.5 m 落地峰值载荷"));
 			AddCheck(Stats[1].MaxReboundSpeed < Stats[0].MaxReboundSpeed * 1.3f + 0.05f, TEXT("P1.2 回弹阻尼未限制 0.5 m 落地回弹速度"));
 
-			// 2.0 m：两侧均应稳定且峰值有界；渐进限位在 0.12–0.15 m 行程附近由 T1/T6 覆盖。
+			// 2.0 m：两侧均应稳定且峰值有界。
 			AddCheck(Stats[3].MaxLoad < 70000.0f, FString::Printf(TEXT("P1.2 2.0 m 落地峰值载荷 %.0f N 过大"), Stats[3].MaxLoad));
 
 			Complete(TEXT("P1.2 分向阻尼/刚度曲线/渐进限位/预载行为符合预期"));
