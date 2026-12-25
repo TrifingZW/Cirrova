@@ -601,7 +601,7 @@ void FCirrovaWheelFrictionConstraints::ScatterOutput(const Chaos::FReal Dt)
 {
 	for (int32 ConstraintIndex = 0; ConstraintIndex < Slots.Num(); ++ConstraintIndex)
 	{
-		ScatterSingle(ConstraintIndex, static_cast<float>(Dt));
+		if (IsConstraintEnabled(ConstraintIndex)) { ScatterSingle(ConstraintIndex, static_cast<float>(Dt)); }
 	}
 }
 
@@ -743,7 +743,7 @@ void FCirrovaWheelFrictionConstraints::ApplySingle(int32 ConstraintIndex)
 			AccumulatedBrake += BrakeDelta;
 			LocalOmega += BrakeDelta / WheelInertia;
 		}
-		// 轮端被制动持有：角速度已归零且累计制动冲量未触及预算却。
+		// 轮端被制动持有：角速度已归零且累计制动冲量未触及预算。
 		return FMath::Abs(LocalOmega) < Chaos::FSolverReal(0.01)
 			&& FMath::Abs(AccumulatedBrake) < BrakeImpulseBound * Chaos::FSolverReal(0.999);
 	};
