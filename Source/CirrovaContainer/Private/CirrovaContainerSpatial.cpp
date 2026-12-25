@@ -1,7 +1,6 @@
 #include "CirrovaContainerTypes.h"
 
 #include <array>
-#include <cmath>
 
 namespace CirrovaContainer
 {

@@ -16,7 +16,7 @@ namespace
 	{
 	public:
 		explicit FFireworkModule(const FCirrovaModuleConfig& Config)
-		: Thrust(Config)
+			: Thrust(Config)
 			, DurationSeconds(FMath::Clamp(Config.GetParameter(DurationParameter, 1.0f), 0.01f, 60.0f))
 			, StartDelaySeconds(FMath::Clamp(Config.GetParameter(StartDelayParameter, 0.0f), 0.0f, 60.0f))
 			, bAutoTrigger(Config.GetParameter(AutoTriggerParameter, 0.0f) > 0.5f)

@@ -5,7 +5,6 @@
 
 namespace CirrovaContainer
 {
-
 	std::vector<FPortDescriptor> FCockpitInput::PortDescriptors() const
 	{
 		return {

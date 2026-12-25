@@ -1663,18 +1663,6 @@ public:
 #pragma endregion
 
 private:
-#pragma region RPC
-
-#pragma endregion
-
-#pragma region Response
-
-#pragma endregion
-
-#pragma region Callback
-
-#pragma endregion
-
 #pragma region Internal Function
 
 	// 校验组件参数；失败时写入可直接展示的原因。
