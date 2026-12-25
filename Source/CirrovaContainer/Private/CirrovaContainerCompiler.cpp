@@ -419,6 +419,15 @@ namespace CirrovaContainer
 				if (Port && !Port->ConnectedEdges.empty()) { Connected.push_back(Index); }
 			}
 
+			// 完全未接线的模块保持惰性：不参与模式解析，沿用声明执行类别。
+			if (Connected.empty())
+			{
+				OutModeId = 0;
+				OutClassMask = ExecutionClassBit(Metadata.ExecutionClass);
+				OutError = FCompileError{};
+				return true;
+			}
+
 			std::vector<const FExecutionModeDesc*> Candidates;
 			for (const FExecutionModeDesc& Mode : Modes)
 			{
