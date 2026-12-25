@@ -981,7 +981,7 @@ void UCirrovaVehicleComponent::InitializeSuspensionConstraints(FCirrovaVehicleRu
 
 		Constraint->SetHardstopStiffness(1.0f);
 		Constraint->SetHardstopVelocityCompensation(1.0f);
-		// UE 5.8 的悬挂约束不消费 SpringPreload；预载由适配层沿悬挂轴显式施加。
+		// UE 5.9 的悬挂约束不消费 SpringPreload；预载由适配层沿悬挂轴显式施加。
 		Constraint->SetSpringPreload(0.0f);
 		// 弹簧在位置求解的每次迭代中都会完整施加一次，按实际迭代数折算设定值。
 		// 初始刚度按零压缩曲线，阻尼取压缩侧；首个物理步后由 Refresh 逐轮刷新。

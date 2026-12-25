@@ -12,8 +12,11 @@
 #include <memory>
 #include <vector>
 
-using namespace CirrovaContainer;
-using namespace CirrovaEngine;
+namespace CirrovaSelfTest
+{
+	using namespace CirrovaContainer;
+	using namespace CirrovaEngine;
+
 
 namespace
 {
@@ -443,7 +446,7 @@ static void TestSpatial()
 	{
 		FGraph Graph;
 		const float Mount[3] = {0.5f, 0.0f, 1.0f};
-		auto Chassis = Graph.AddNode(std::make_shared<FChassis>(std::vector<FFrame>{FFrame::FromTranslation(Mount)}));
+		auto Chassis = Graph.AddNode(std::make_shared<FChassis>(std::vector<CirrovaContainer::FFrame>{CirrovaContainer::FFrame::FromTranslation(Mount)}));
 		auto Suspension = Graph.AddNode(std::make_shared<FSuspension>(30.0f, 3.0f, 0.2f, 0.1f, 0.3f));
 		auto Knuckle = Graph.AddNode(std::make_shared<FSteeringKnuckle>(50.0f));
 		auto Wheel = Graph.AddNode(std::make_shared<FWheel>(1.0f, 0.0f, 0.3f));
@@ -477,7 +480,7 @@ static void TestSpatial()
 	// Removing intermediate units yields hard mount
 	{
 		FGraph Graph;
-		auto Chassis = Graph.AddNode(std::make_shared<FChassis>(std::vector<FFrame>{FFrame::Identity()}));
+		auto Chassis = Graph.AddNode(std::make_shared<FChassis>(std::vector<CirrovaContainer::FFrame>{CirrovaContainer::FFrame::Identity()}));
 		auto Wheel = Graph.AddNode(std::make_shared<FWheel>(1.0f, 0.0f, 0.3f));
 		auto CP = PortsOf(Graph, Chassis);
 		auto WP = PortsOf(Graph, Wheel);
@@ -497,7 +500,7 @@ static void TestSpatial()
 	// Spatial cycle rejected
 	{
 		FGraph Graph;
-		auto Chassis = Graph.AddNode(std::make_shared<FChassis>(std::vector<FFrame>{FFrame::Identity(), FFrame::Identity()}));
+		auto Chassis = Graph.AddNode(std::make_shared<FChassis>(std::vector<CirrovaContainer::FFrame>{CirrovaContainer::FFrame::Identity(), CirrovaContainer::FFrame::Identity()}));
 		auto Suspension = Graph.AddNode(std::make_shared<FSuspension>(30.0f, 3.0f, 0.2f, 0.1f, 0.3f));
 		auto CP = PortsOf(Graph, Chassis);
 		auto SP = PortsOf(Graph, Suspension);
@@ -512,8 +515,8 @@ static void TestSpatial()
 	// Disconnected spatial component rejected
 	{
 		FGraph Graph;
-		(void)Graph.AddNode(std::make_shared<FChassis>(std::vector<FFrame>{FFrame::Identity()}));
-		auto OrphanChassis = Graph.AddNode(std::make_shared<FChassis>(std::vector<FFrame>{FFrame::Identity()}));
+		(void)Graph.AddNode(std::make_shared<FChassis>(std::vector<CirrovaContainer::FFrame>{CirrovaContainer::FFrame::Identity()}));
+		auto OrphanChassis = Graph.AddNode(std::make_shared<FChassis>(std::vector<CirrovaContainer::FFrame>{CirrovaContainer::FFrame::Identity()}));
 		auto Orphan = Graph.AddNode(std::make_shared<FSuspension>(30.0f, 3.0f, 0.2f, 0.1f, 0.3f));
 		auto OP = PortsOf(Graph, OrphanChassis);
 		auto SP = PortsOf(Graph, Orphan);
@@ -864,19 +867,54 @@ static void TestSimulatorSignalPreservation()
 	CHECK_NEAR(Omega(*Sim, EnginePorts[FEngine::SHAFT_PORT]), 0.0f, 1e-6);
 }
 
+}
+
+namespace CirrovaSelfTest
+{
+static void TestDisconnectedModule()
+{
+	FGraph Graph;
+	FExecutionModeDesc Mode;
+	Mode.ModeId = 1;
+	Mode.ClassMask = ExecutionClassBit(EExecutionClass::Effector);
+	Mode.RequiredPorts = {0};
+	auto Module = Graph.AddNode(std::make_shared<FExternalModule>(FExternalModule::WithMetadataAndModes(
+		2002,
+		6001,
+		EExecutionClass::Effector,
+		std::vector<FPortDescriptor>{Desc("trigger", EDomain::SignalScalar, EDirection::Input)},
+		std::vector<FExecutionModeDesc>{Mode})));
+	(void)Module;
+	FCompileError Error;
+	auto Sim = FSimulator::Create(std::move(Graph), 0, &Error);
+	CHECK(Sim != nullptr);
+	if (Sim)
+	{
+		CHECK(Sim->Compiled().Modules().size() == 1);
+		if (Sim->Compiled().Modules().size() == 1)
+		{
+			CHECK(Sim->Compiled().Modules()[0].ModeId == 0);
+			CHECK(Sim->Compiled().Modules()[0].ClassMask == ExecutionClassBit(EExecutionClass::Effector));
+		}
+	}
+}
+
+}
+
 FCirrovaCoreSelfTestResult RunCirrovaContainerSelfTests()
 {
-	GSelfTestFailures.clear();
-	GSelfTestChecks = 0;
-	TestGraphAndSignal();
-	TestEngineAndDrivetrain();
-	TestSolverAndUnits();
-	TestSpatial();
-	TestModesExternalFork();
-	TestTireAndSuspension();
-	TestSimulatorSignalPreservation();
+	CirrovaSelfTest::GSelfTestFailures.clear();
+	CirrovaSelfTest::GSelfTestChecks = 0;
+	CirrovaSelfTest::TestGraphAndSignal();
+	CirrovaSelfTest::TestEngineAndDrivetrain();
+	CirrovaSelfTest::TestSolverAndUnits();
+	CirrovaSelfTest::TestSpatial();
+	CirrovaSelfTest::TestModesExternalFork();
+	CirrovaSelfTest::TestTireAndSuspension();
+	CirrovaSelfTest::TestSimulatorSignalPreservation();
+	CirrovaSelfTest::TestDisconnectedModule();
 	FCirrovaCoreSelfTestResult Result;
-	Result.Checks = GSelfTestChecks;
-	Result.Failures = GSelfTestFailures;
+	Result.Checks = CirrovaSelfTest::GSelfTestChecks;
+	Result.Failures = CirrovaSelfTest::GSelfTestFailures;
 	return Result;
 }

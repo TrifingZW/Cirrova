@@ -1,4 +1,5 @@
 #include "CirrovaContainerUnits.h"
+#include "CirrovaContainerUnitHelpers.h"
 
 #include <algorithm>
 #include <cmath>
@@ -6,23 +7,6 @@
 
 namespace CirrovaContainer
 {
-	namespace
-	{
-		FPortDescriptor MakeDescriptor(
-			const char* Name,
-			const EDomain Domain,
-			const EDirection Direction,
-			const uint32_t MaxConnections = 1
-		)
-		{
-			FPortDescriptor Descriptor;
-			Descriptor.Name = Name;
-			Descriptor.Domain = Domain;
-			Descriptor.Direction = Direction;
-			Descriptor.MaxConnections = MaxConnections;
-			return Descriptor;
-		}
-	}
 
 	FGearbox::FGearbox(std::vector<float> InRatios, const float InInertia)
 		: Ratios(std::move(InRatios))
@@ -33,9 +17,9 @@ namespace CirrovaContainer
 	std::vector<FPortDescriptor> FGearbox::PortDescriptors() const
 	{
 		return {
-			MakeDescriptor("gear", EDomain::SignalScalar, EDirection::Input),
-			MakeDescriptor("in", EDomain::Rotational1D, EDirection::Input),
-			MakeDescriptor("out", EDomain::Rotational1D, EDirection::Output),
+			Detail::MakePortDescriptor("gear", EDomain::SignalScalar, EDirection::Input),
+			Detail::MakePortDescriptor("in", EDomain::Rotational1D, EDirection::Input),
+			Detail::MakePortDescriptor("out", EDomain::Rotational1D, EDirection::Output),
 		};
 	}
 
@@ -67,9 +51,9 @@ namespace CirrovaContainer
 	std::vector<FPortDescriptor> FClutch::PortDescriptors() const
 	{
 		return {
-			MakeDescriptor("engage", EDomain::SignalScalar, EDirection::Input),
-			MakeDescriptor("in", EDomain::Rotational1D, EDirection::Input),
-			MakeDescriptor("out", EDomain::Rotational1D, EDirection::Output),
+			Detail::MakePortDescriptor("engage", EDomain::SignalScalar, EDirection::Input),
+			Detail::MakePortDescriptor("in", EDomain::Rotational1D, EDirection::Input),
+			Detail::MakePortDescriptor("out", EDomain::Rotational1D, EDirection::Output),
 		};
 	}
 
@@ -103,8 +87,8 @@ namespace CirrovaContainer
 	std::vector<FPortDescriptor> FBrake::PortDescriptors() const
 	{
 		return {
-			MakeDescriptor("brake", EDomain::SignalScalar, EDirection::Input),
-			MakeDescriptor("shaft", EDomain::Rotational1D, EDirection::Bidirectional, 2),
+			Detail::MakePortDescriptor("brake", EDomain::SignalScalar, EDirection::Input),
+			Detail::MakePortDescriptor("shaft", EDomain::Rotational1D, EDirection::Bidirectional, 2),
 		};
 	}
 

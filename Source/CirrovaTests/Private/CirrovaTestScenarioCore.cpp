@@ -14,12 +14,12 @@ namespace
 	protected:
 		void OnBegin(FCirrovaTestHarness&) override
 		{
-			const FCirrovaCoreSelfTestResult Result = RunCirrovaContainerSelfTests();
-			for (const std::string& Failure : Result.Failures)
+			const FCirrovaCoreSelfTestResult SelfTest = RunCirrovaContainerSelfTests();
+			for (const std::string& Failure : SelfTest.Failures)
 			{
 				AddFailure(FString(UTF8_TO_TCHAR(Failure.c_str())));
 			}
-			Complete(FString::Printf(TEXT("核心自检 %d 项通过"), static_cast<int32>(Result.Checks)));
+			Complete(FString::Printf(TEXT("核心自检 %d 项通过"), static_cast<int32>(SelfTest.Checks)));
 		}
 
 		void OnTick(FCirrovaTestHarness&, float) override {}
