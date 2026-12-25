@@ -7,7 +7,6 @@
 
 namespace CirrovaContainer
 {
-
 	FChassis::FChassis(std::vector<FFrame> InMounts)
 		: Mounts(std::move(InMounts))
 	{
@@ -99,7 +98,7 @@ namespace CirrovaContainer
 	float FSteeringKnuckle::Signal(const FUnitContext& Context, const size_t Index) const
 	{
 		const FPortPayload* Payload = Context.Read(Index);
-		if (Payload && Payload->Domain == EDomain::SignalScalar)
+		if (Payload && Payload->Domain == EDomain::SignalScalar && std::isfinite(Payload->Signal))
 		{
 			return std::clamp(Payload->Signal, 0.0f, 1.0f);
 		}

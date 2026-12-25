@@ -3,11 +3,9 @@
 
 #include <algorithm>
 #include <cmath>
-#include <string>
 
 namespace CirrovaContainer
 {
-
 	FGearbox::FGearbox(std::vector<float> InRatios, const float InInertia)
 		: Ratios(std::move(InRatios))
 		, InertiaValue(std::fmax(InInertia, 0.0f))
@@ -65,7 +63,7 @@ namespace CirrovaContainer
 	float FClutch::Engagement(const FUnitContext& Context) const
 	{
 		const FPortPayload* Payload = Context.Read(ENGAGE_PORT);
-		if (Payload && Payload->Domain == EDomain::SignalScalar)
+		if (Payload && Payload->Domain == EDomain::SignalScalar && std::isfinite(Payload->Signal))
 		{
 			return std::clamp(Payload->Signal, 0.0f, 1.0f);
 		}
@@ -95,7 +93,7 @@ namespace CirrovaContainer
 	float FBrake::Engagement(const FUnitContext& Context) const
 	{
 		const FPortPayload* Payload = Context.Read(BRAKE_PORT);
-		if (Payload && Payload->Domain == EDomain::SignalScalar)
+		if (Payload && Payload->Domain == EDomain::SignalScalar && std::isfinite(Payload->Signal))
 		{
 			return std::clamp(Payload->Signal, 0.0f, 1.0f);
 		}
