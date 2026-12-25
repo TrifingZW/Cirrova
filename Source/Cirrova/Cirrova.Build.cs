@@ -14,6 +14,9 @@ public class Cirrova : ModuleRules
 		// 载具组件的公开头文件包含了 CirrovaLiminalApi.h，因此须为公共依赖。
 		PublicDependencyModuleNames.Add("CirrovaEngine");
 
+		// 载具组件的公开配置暴露模块类型，模块包负责命令缓冲、注册表与内置效应器。
+		PublicDependencyModuleNames.Add("CirrovaModules");
+
 		// liminal Rust 静态库由本模块（FFI 的实际调用方）链接，路径须归一化为全限定路径。
 		// 构建前须先执行：cd ThirdParty/liminal && cargo build --release
 		string LiminalLibrary = Path.GetFullPath(Path.Combine(
@@ -40,6 +43,9 @@ public class Cirrova : ModuleRules
 				"Core",
 				"CoreUObject",
 				"Engine",
+
+				// 控制图文档的严格 JSON 读写。
+				"Json",
 
 				// 物理线程回调、Chaos 粒子与物理对象查询接口。
 				"Chaos",

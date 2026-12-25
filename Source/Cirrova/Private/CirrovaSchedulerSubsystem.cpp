@@ -144,7 +144,7 @@ bool UCirrovaSchedulerSubsystem::RegisterVehicle(
 	TUniquePtr<FCirrovaVehicleRuntime> Runtime
 )
 {
-	if (!Component || !Runtime || !Runtime->Handle || !AsyncCallback) { return false; }
+	if (!Component || !Runtime || !Runtime->Graph || !Runtime->Graph->Handle || !AsyncCallback) { return false; }
 
 	FRegisteredVehicle& Entry = Vehicles.AddDefaulted_GetRef();
 	Entry.Component = Component;
@@ -316,7 +316,9 @@ void UCirrovaSchedulerSubsystem::OnPhysScenePreTick(
 		FCirrovaVehicleAsyncInput& VehicleInput = Input->Vehicles.AddDefaulted_GetRef();
 		VehicleInput.VehicleId = Entry.Id;
 		VehicleInput.Runtime = Entry.Runtime.Get();
-		Component->ProduceAsyncInput(VehicleInput);
+		// 由组件发布配对的计划与电平；注册后 GT 不再读取 Runtime->Graph。
+		// DeltaTime 为 Chaos 物理预步进步长（秒）。
+		Component->ProduceAsyncInput(VehicleInput, DeltaTime);
 	}
 }
 

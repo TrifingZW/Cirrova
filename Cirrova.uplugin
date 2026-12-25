@@ -21,6 +21,11 @@
     ],
     "Modules": [
         {
+            "Name": "CirrovaModules",
+            "Type": "Runtime",
+            "LoadingPhase": "Default"
+        },
+        {
             "Name": "Cirrova",
             "Type": "Runtime",
             "LoadingPhase": "Default"

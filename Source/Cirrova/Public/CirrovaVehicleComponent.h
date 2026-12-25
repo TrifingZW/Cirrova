@@ -1,7 +1,10 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "CirrovaControlGraph.h"
 #include "CirrovaLiminalApi.h"
+#include "CirrovaModuleConfig.h"
+#include "CirrovaModuleGraphDocument.h"
 #include "CirrovaTypes.h"
 #include "Components/ActorComponent.h"
 #include "Engine/EngineTypes.h"
@@ -11,6 +14,7 @@ class UPrimitiveComponent;
 struct FCirrovaVehicleAsyncInput;
 struct FCirrovaVehicleOutput;
 struct FCirrovaVehicleRuntime;
+class FCirrovaModuleAssembly;
 
 /**
  * 单轮遥测快照：由物理线程在每一步计算，游戏线程只读。
@@ -739,6 +743,15 @@ public:
 	)
 	TArray<FCirrovaWheelConfig> WheelConfigs{};
 
+	// 旧列表入口；显式图被接受后清空，文档的 Edges 才是接线依据。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|模块",
+		meta = (DisplayName = "模块配置")
+	)
+	TArray<FCirrovaModuleConfig> Modules{};
+
 	// 发动机最大扭矩（N·m）。
 	UPROPERTY(
 		EditAnywhere,
@@ -1329,6 +1342,21 @@ private:
 	// 底盘物理组件（拥有者根组件）。
 	TWeakObjectPtr<UPrimitiveComponent> ChassisPrimitive = nullptr;
 
+	// 游戏线程独占的装配编辑会话；只发布已编译的计划与匹配的输入。
+	TSharedPtr<FCirrovaModuleAssembly> ModuleAssembly;
+	// 最近由 GT 接受的显式文档。跨本组件的 EndPlay 保留结构，不保留输入或执行器。
+	TOptional<FCirrovaModuleGraphDocument> AcceptedModuleGraph;
+	bool CanSubmitModuleEdit(FString& OutError) const;
+	int64 AppliedModuleRevision = 0;
+
+	// 游戏线程独占的控制图与最近接受的文档；不触碰物理图/liminal。
+	TUniquePtr<FCirrovaControlGraph> ControlGraph;
+	FCirrovaControlGraphDocument AcceptedControlGraph;
+	bool bHasAcceptedControlGraph = false;
+	FString LastControlGraphError;
+	// 游戏线程独占的控制图主题传感器表；不触碰物理图/liminal。
+	TMap<FName, float> ControlSensors;
+
 	// 游戏线程单轮遥测快照；由调度器在物理步进后写入。
 	UPROPERTY(
 		Transient,
@@ -1477,6 +1505,84 @@ public:
 	)
 	void SetGear(int32 Gear);
 
+	// 通过模块配置索引设置其通道电平；共享通道最后一次写入生效。
+	UFUNCTION(
+		BlueprintCallable,
+		Category = "Cirrova载具组件|模块",
+		meta = (DisplayName = "设置模块触发")
+	)
+	void SetModuleTrigger(int32 ModuleIndex, bool bTriggered);
+
+	/** 设置命名通道电平。未找到通道（含 None）时返回 false，不唤醒底盘。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|模块", meta = (DisplayName = "设置控制通道"))
+	bool SetTriggerChannel(FName Channel, bool bTriggered);
+
+	// 清零全部模块触发状态。
+	UFUNCTION(
+		BlueprintCallable,
+		Category = "Cirrova载具组件|模块",
+		meta = (DisplayName = "重置模块触发")
+	)
+	void ResetModuleTriggers();
+
+	/** 游戏线程编译并接受一份效应器配置。失败不改变当前配置与输入；成功后由下一有效物理步采用。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|模块")
+	bool TrySetModules(const TArray<FCirrovaModuleConfig>& NewModules, FString& OutError);
+
+	/** 在 GT 提交显式接线；成功表示已接受，不表示 PT 已切换。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|模块")
+	bool TrySetModuleGraph(const FCirrovaModuleGraphDocument& Document, FString& OutError);
+
+	/** 从 JSON 加载并提交；解析或编译失败不改变当前图。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|模块")
+	bool TryLoadModuleGraphJson(const FString& Json, FString& OutError);
+
+	/** 保存 GT 最近接受的显式文档，不等待 PT，也不保存电平或执行器状态。旧列表模式不支持。 */
+	UFUNCTION(BlueprintCallable, BlueprintPure = false, Category = "Cirrova载具组件|模块")
+	bool TrySaveModuleGraphJson(FString& OutJson, FString& OutError) const;
+
+	/** 最近一次物理步确认已应用的模块修订，未启动时为 0。 */
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|模块")
+	int64 GetAppliedModuleRevision() const { return AppliedModuleRevision; }
+
+	/** 查询已发布计划中模块解析出的执行模式与类别掩码；无匹配效应器返回 false。 */
+	bool GetModuleExecutionMode(int64 StableId, uint32& OutModeId, uint32& OutClassMask) const;
+
+#pragma endregion
+
+#pragma region ControlGraph
+
+	// 宿主侧控制图 API（仅游戏线程）。控制图独立于物理图，不编辑拓扑，只把命名通道电平写入物理图输入。
+	// 编译并接受一份控制图文档；编译失败保留上一份文档、运行图、状态与输出。
+	bool TrySetControlGraph(const FCirrovaControlGraphDocument& Document, FString& OutError);
+
+	// 从 JSON 解析并提交；解析或编译失败不改变当前控制图与输出。
+	bool TryLoadControlGraphJson(const FString& Json, FString& OutError);
+
+	// 保存最近接受的控制图文档，不保存状态或输出。
+	bool TrySaveControlGraphJson(FString& OutJson, FString& OutError) const;
+
+	// 移除控制图：已映射的命名通道恢复为低电平；不编辑物理图。
+	void ClearControlGraph();
+
+	// 是否存在已接受且已编译的控制图。
+	bool HasControlGraph() const;
+
+	// 最近一次控制图编译/加载错误；成功后清空。
+	FString GetLastControlGraphError() const;
+
+	// 按 Output 节点 StableId 查询最近一次求值输出；无控制图返回 false。
+	bool GetControlOutput(int64 OutputStableId, float& OutValue) const;
+
+	// 设置控制图主题传感器值（仅游戏线程）。名称非法或值非有限时记录错误且不修改已有值。
+	bool SetControlSensor(FName Name, float Value);
+
+	// 清除指定控制图传感器；不存在返回 false。不修改错误状态。
+	bool ClearControlSensor(FName Name);
+
+	// 清除全部控制图传感器。不修改错误状态。
+	void ClearControlSensors();
+
 #pragma endregion
 
 #pragma region SPI
@@ -1540,8 +1646,8 @@ public:
 
 #pragma region Scheduler Interface
 
-	// 由调度器在物理步进前调用：写入驾驶输入与底盘代理。
-	void ProduceAsyncInput(FCirrovaVehicleAsyncInput& Out) const;
+	// 由调度器在物理步进前调用：求值控制图并写入驾驶输入、通道电平与底盘代理。
+	void ProduceAsyncInput(FCirrovaVehicleAsyncInput& Out, float DeltaTime);
 
 	// 由调度器在注册后调用：创建原生悬挂约束，失败时逐轮回退为弹簧力施加。
 	void InitializeSuspensionConstraints(FCirrovaVehicleRuntime& Runtime);
