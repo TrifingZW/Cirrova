@@ -1,7 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "CirrovaContainerSimulator.h"
+#include "CirrovaContainerIds.h"
 #include "CirrovaControlGraph.h"
 #include "CirrovaModuleConfig.h"
 #include "CirrovaModuleGraphDocument.h"
@@ -15,6 +15,11 @@ struct FCirrovaVehicleAsyncInput;
 struct FCirrovaVehicleOutput;
 struct FCirrovaVehicleRuntime;
 class FCirrovaModuleAssembly;
+
+namespace CirrovaContainer
+{
+	class FGraph;
+}
 
 /**
  * 单轮遥测快照：由物理线程在每一步计算，游戏线程只读。
