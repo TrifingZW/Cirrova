@@ -1,8 +1,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "CirrovaContainerSimulator.h"
 #include "CirrovaControlGraph.h"
-#include "CirrovaLiminalApi.h"
 #include "CirrovaModuleConfig.h"
 #include "CirrovaModuleGraphDocument.h"
 #include "CirrovaTypes.h"
@@ -97,7 +97,7 @@ struct FCirrovaWheelState
 	)
 	float BrakeTorqueCapacity = 0.0f;
 
-	// 转向节当前转向角（度，liminal 约定正值为右转）。
+	// 转向节当前转向角（度，容器约定正值为右转）。
 	UPROPERTY(
 		BlueprintReadOnly,
 		Category = "Cirrova载具组件|遥测",
@@ -1058,7 +1058,7 @@ public:
 	)
 	bool bHandbrakeRearOnly = true;
 
-	// 使用发动机制动曲线（适配层注入）；启用时关闭 liminal 内置的线性发动机制动。
+	// 使用发动机制动曲线（适配层注入）；启用时关闭容器内置的线性发动机制动。
 	UPROPERTY(
 		EditAnywhere,
 		BlueprintReadOnly,
@@ -1349,12 +1349,12 @@ private:
 	bool CanSubmitModuleEdit(FString& OutError) const;
 	int64 AppliedModuleRevision = 0;
 
-	// 游戏线程独占的控制图与最近接受的文档；不触碰物理图/liminal。
+	// 游戏线程独占的控制图与最近接受的文档；不触碰物理图/容器。
 	TUniquePtr<FCirrovaControlGraph> ControlGraph;
 	FCirrovaControlGraphDocument AcceptedControlGraph;
 	bool bHasAcceptedControlGraph = false;
 	FString LastControlGraphError;
-	// 游戏线程独占的控制图主题传感器表；不触碰物理图/liminal。
+	// 游戏线程独占的控制图主题传感器表；不触碰物理图/容器。
 	TMap<FName, float> ControlSensors;
 
 	// 游戏线程单轮遥测快照；由调度器在物理步进后写入。
@@ -1675,7 +1675,7 @@ private:
 	// 校验组件参数；失败时写入可直接展示的原因。
 	bool ValidateConfiguration(FString& OutError) const;
 
-	// 按默认布局构建 liminal 拓扑：驾驶舱、底盘、动力链与逐轮空间链。
+	// 按默认布局构建容器拓扑：驾驶舱、底盘、动力链与逐轮空间链。
 	bool BuildTopology(FCirrovaVehicleRuntime& Runtime);
 
 	// 校验防倾杆配置并写入运行态。
@@ -1684,9 +1684,9 @@ private:
 	// 从编译产物读取空间装配：悬挂参数、转向控制端口与轮心静止位姿。
 	bool ReadSpatialLinks(
 		FCirrovaVehicleRuntime& Runtime,
-		const TArray<uint64>& SuspensionNodes,
-		const TArray<uint64>& KnuckleNodes,
-		const TArray<uint64>& WheelNodes
+		const TArray<CirrovaContainer::FNodeId>& SuspensionNodes,
+		const TArray<CirrovaContainer::FNodeId>& KnuckleNodes,
+		const TArray<CirrovaContainer::FNodeId>& WheelNodes
 	);
 
 	// 绘制单轮调试图元。
@@ -1696,11 +1696,11 @@ private:
 		const FTransform& ChassisToWorld
 	) const;
 
-	// 读取节点端口句柄，失败返回 0。
-	uint64 PortOf(FLiminalVehicleHandle Handle, uint64 Node, uint32 Index) const;
+	// 读取节点端口句柄，失败返回无效 ID。
+	CirrovaContainer::FPortId PortOf(CirrovaContainer::FGraph& Graph, CirrovaContainer::FNodeId Node, uint32 Index) const;
 
 	// 建立端口连接，失败时记录日志。
-	bool Connect(FLiminalVehicleHandle Handle, uint64 SourcePort, uint64 TargetPort) const;
+	bool Connect(CirrovaContainer::FGraph& Graph, CirrovaContainer::FPortId SourcePort, CirrovaContainer::FPortId TargetPort) const;
 
 #pragma endregion
 };

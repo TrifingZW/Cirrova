@@ -1,7 +1,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "CirrovaLiminalApi.h"
+#include "CirrovaContainerSimulator.h"
+#include "CirrovaEngineTire.h"
 #include "CirrovaCommandBuffer.h"
 #include "CirrovaModule.h"
 #include "CirrovaTypes.h"
@@ -40,7 +41,7 @@ struct FCirrovaWheelRuntime
 	FVector SteeringAxis = FVector::UpVector;
 
 	// 车轮旋转轴端口（读角速度、注入反作用力矩）。
-	uint64 ShaftPort = 0;
+	CirrovaContainer::FPortId ShaftPort;
 
 	// 轮胎摩擦约束在共享容器中的索引；仅物理线程读写。
 	int32 TireConstraintIndex = INDEX_NONE;
@@ -94,7 +95,7 @@ struct FCirrovaWheelRuntime
 	// 车轮角速度（rad/s）。
 	float Omega = 0.0f;
 
-	// 本步转向节目标转角（rad；liminal 车辆坐标系 X=右，绕上轴正值为右转）。
+	// 本步转向节目标转角（rad；容器车辆坐标系 X=右，绕上轴正值为右转）。
 	float SteeringAngleRad = 0.0f;
 
 	// 本步制动信号（归一化 [0,1]，含手刹与 ABS 调制），相对转向节制动容量。
@@ -136,7 +137,7 @@ struct FCirrovaWheelRuntime
 	float SuspensionForce = 0.0f;
 	float AntiRollForce = 0.0f;
 	float NormalLoad = 0.0f;
-	FLiminalTireForces TireForces{};
+	CirrovaEngine::FTireForces TireForces;
 
 	// 接触点相对速度在接触坐标系下的分量（m/s）与侧偏角（rad）。
 	float ContactLongitudinalSpeed = 0.0f;
@@ -265,10 +266,10 @@ struct FCirrovaAntiRollBarRuntime
 	float Stiffness = 0.0f;
 };
 
-/** 已编译效应器的端口与宿主行为，按 liminal 编译顺序保存。 */
+/** 已编译效应器的端口与宿主行为，按容器编译顺序保存。 */
 struct FCirrovaBoundEffector
 {
-	uint64 TriggerPort = 0;
+	CirrovaContainer::FPortId TriggerPort;
 	int32 ConfigIndex = INDEX_NONE;
 	TSharedPtr<FCirrovaModuleExecutor, ESPMode::ThreadSafe> Executor;
 	// 断线只将输入置零；正在自主运行的执行器仍须 PreSolve。
@@ -277,22 +278,21 @@ struct FCirrovaBoundEffector
 	uint32 ResolvedModeId = 0;
 	uint32 ResolvedClassMask = 0;
 	// 模块的轴端口与锚点连接状态；未连接时不读写轴。
-	uint64 ShaftPort = 0;
+	CirrovaContainer::FPortId ShaftPort;
 	bool bShaftConnected = false;
 };
 
-/** 每个修订对应一个编译计划。发布后 GT 只读修订、绑定与端口，不访问句柄或执行器状态。 */
+/** 每个修订对应一个编译计划。发布后 GT 只读修订、绑定与端口，不访问仿真器或执行器状态。 */
 struct FCirrovaModulePlan
 {
 	FCirrovaModulePlan() = default;
 	FCirrovaModulePlan(const FCirrovaModulePlan&) = delete;
 	FCirrovaModulePlan& operator=(const FCirrovaModulePlan&) = delete;
-	~FCirrovaModulePlan() { if (Handle) { liminal_vehicle_free(Handle); } }
 
-	FLiminalVehicleHandle Handle = nullptr;
+	TUniquePtr<CirrovaContainer::FSimulator> Simulator;
 	uint64 Revision = 0;
 	TArray<FCirrovaBoundEffector> Effectors;
-	TArray<uint64> TriggerSourcePorts;
+	TArray<CirrovaContainer::FPortId> TriggerSourcePorts;
 
 	// 编译时按通道初始化，发布后仅 PT 读写；保留最近一次匹配本修订的电平。
 	TArray<uint8> AppliedTriggerLevels;
@@ -366,9 +366,9 @@ struct FCirrovaVehicleRuntime
 	float TCSReleaseRate = 10.0f;
 
 	// 逐轮转向节信号端口（转向节端口索引 2）。
-	TArray<uint64> SteeringSignalPorts;
+	TArray<CirrovaContainer::FPortId> SteeringSignalPorts;
 
-	// 参考转向角（rad；liminal 约定正值为右转），受转向速率限制。
+	// 参考转向角（rad；容器约定正值为右转），受转向速率限制。
 	float SteeringAngleRad = 0.0f;
 
 	// 阿克曼转向与转向速率限制。
@@ -379,7 +379,7 @@ struct FCirrovaVehicleRuntime
 	float MaxHandbrakeTorque = 0.0f;
 	bool bHandbrakeRearOnly = true;
 
-	// 发动机制动曲线（启用时 liminal 内置线性制动置 0）。
+	// 发动机制动曲线（启用时容器内置线性制动置 0）。
 	bool bUseEngineBrakingCurve = false;
 	// 怠速角速度（rad/s），用于判定是否进入发动机制动区间。
 	float EngineIdleAngularVelocity = 0.0f;
@@ -416,7 +416,7 @@ struct FCirrovaVehicleRuntime
 	TArray<float> KnuckleBrakeTorquePerWheel;
 
 	// 逐轮转向节制动信号端口；P1.4 起信号经此直写，不再经过制动分发器。
-	TArray<uint64> BrakeSignalPorts;
+	TArray<CirrovaContainer::FPortId> BrakeSignalPorts;
 
 	// ABS 逐轮调制（[0,1]，1 为全压）；物理线程读写，游戏线程只读遥测。
 	TArray<float> ABSModulation;
@@ -431,9 +431,9 @@ struct FCirrovaVehicleRuntime
 	bool bEnableABS = false;
 	bool bEnableTCS = false;
 
-	uint64 ThrottleSignalPort = 0;
-	uint64 GearSignalPort = 0;
-	uint64 EngineShaftPort = 0;
+	CirrovaContainer::FPortId ThrottleSignalPort;
+	CirrovaContainer::FPortId GearSignalPort;
+	CirrovaContainer::FPortId EngineShaftPort;
 };
 
 /** 游戏线程写入、物理线程消费的单载具输入。 */

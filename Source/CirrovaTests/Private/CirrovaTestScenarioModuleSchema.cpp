@@ -6,7 +6,7 @@
 
 namespace
 {
-	constexpr uint32 T33EffectorMask = 1u << static_cast<uint32>(ELiminalExecutionClass::Effector);
+	constexpr uint32 T33EffectorMask = 1u << static_cast<uint32>(CirrovaContainer::EExecutionClass::Effector);
 
 	class FT33NoopExecutor final : public FCirrovaModuleExecutor
 	{
@@ -124,8 +124,8 @@ namespace
 				if (Balloon.Ports.Num() == 1)
 				{
 					const FCirrovaPortSchema& Port = Balloon.Ports[0];
-					AddCheck(Port.Domain == ELiminalPortDomain::SignalScalar
-						&& Port.Direction == ELiminalPortDirection::Input
+					AddCheck(Port.Domain == CirrovaContainer::EDomain::SignalScalar
+						&& Port.Direction == CirrovaContainer::EDirection::Input
 						&& Port.MaxConnections == 1,
 						TEXT("Balloon port 0 must be a single-capacity scalar signal input"));
 				}
@@ -268,7 +268,7 @@ namespace
 			AddCheck(!Component.TrySetModules({Unresolved}, UnresolvedError) && !UnresolvedError.IsEmpty(),
 				TEXT("Unresolved mode should fail with a reason"));
 			AddCheck(UnresolvedError.Contains(TEXT("模式")),
-				TEXT("Unresolved mode error did not surface liminal last_error: ") + UnresolvedError);
+				TEXT("Unresolved mode error did not surface container error: ") + UnresolvedError);
 			uint32 AfterUnresolvedMode = 0;
 			uint32 AfterUnresolvedMask = 0;
 			AddCheck(Component.GetModuleExecutionMode(101, AfterUnresolvedMode, AfterUnresolvedMask)

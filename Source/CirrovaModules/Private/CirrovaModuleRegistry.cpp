@@ -7,26 +7,26 @@ namespace
 	constexpr int32 MaxModeCount = 16;
 	constexpr int32 MaxParameterCount = 64;
 	constexpr uint32 ValidClassMask = 0xFF;
-	constexpr uint32 EffectorClassMask = 1u << static_cast<uint32>(ELiminalExecutionClass::Effector);
+	constexpr uint32 EffectorClassMask = 1u << static_cast<uint32>(CirrovaContainer::EExecutionClass::Effector);
 
-	bool IsValidDomain(const ELiminalPortDomain Domain)
+	bool IsValidDomain(const CirrovaContainer::EDomain Domain)
 	{
 		const int32 Raw = static_cast<int32>(Domain);
-		return Raw >= static_cast<int32>(ELiminalPortDomain::Rotational1D)
-			&& Raw <= static_cast<int32>(ELiminalPortDomain::FluidFuel);
+		return Raw >= static_cast<int32>(CirrovaContainer::EDomain::Rotational1D)
+			&& Raw <= static_cast<int32>(CirrovaContainer::EDomain::SignalScalar);
 	}
 
-	bool IsValidDirection(const ELiminalPortDirection Direction)
+	bool IsValidDirection(const CirrovaContainer::EDirection Direction)
 	{
 		const int32 Raw = static_cast<int32>(Direction);
-		return Raw >= static_cast<int32>(ELiminalPortDirection::Input)
-			&& Raw <= static_cast<int32>(ELiminalPortDirection::Bidirectional);
+		return Raw >= static_cast<int32>(CirrovaContainer::EDirection::Input)
+			&& Raw <= static_cast<int32>(CirrovaContainer::EDirection::Bidirectional);
 	}
 
-	bool IsValidExecutionClass(const ELiminalExecutionClass ExecutionClass)
+	bool IsValidExecutionClass(const CirrovaContainer::EExecutionClass ExecutionClass)
 	{
 		const uint32 Raw = static_cast<uint32>(ExecutionClass);
-		return Raw <= static_cast<uint32>(ELiminalExecutionClass::Composite);
+		return Raw <= static_cast<uint32>(CirrovaContainer::EExecutionClass::Composite);
 	}
 
 	const FCirrovaParameterSchema* FindParameterSchema(
@@ -48,11 +48,11 @@ FCirrovaModuleTypeDescriptor FCirrovaModuleTypeDescriptor::SignalEffector(
 	FCirrovaModuleTypeDescriptor Descriptor;
 	Descriptor.TypeId = InTypeId;
 	Descriptor.GraphTypeId = InGraphTypeId;
-	Descriptor.ExecutionClass = ELiminalExecutionClass::Effector;
+	Descriptor.ExecutionClass = CirrovaContainer::EExecutionClass::Effector;
 
 	FCirrovaPortSchema Port;
-	Port.Domain = ELiminalPortDomain::SignalScalar;
-	Port.Direction = ELiminalPortDirection::Input;
+	Port.Domain = CirrovaContainer::EDomain::SignalScalar;
+	Port.Direction = CirrovaContainer::EDirection::Input;
 	Port.MaxConnections = 1;
 	Port.Name = FName(TEXT("Trigger"));
 	Descriptor.Ports.Add(Port);
@@ -82,11 +82,11 @@ bool FCirrovaModuleRegistry::Register(
 	FCirrovaModuleTypeDescriptor Descriptor;
 	Descriptor.TypeId = TypeId;
 	Descriptor.GraphTypeId = GraphTypeId;
-	Descriptor.ExecutionClass = ELiminalExecutionClass::Effector;
+	Descriptor.ExecutionClass = CirrovaContainer::EExecutionClass::Effector;
 
 	FCirrovaPortSchema Port;
-	Port.Domain = ELiminalPortDomain::SignalScalar;
-	Port.Direction = ELiminalPortDirection::Input;
+	Port.Domain = CirrovaContainer::EDomain::SignalScalar;
+	Port.Direction = CirrovaContainer::EDirection::Input;
 	Port.MaxConnections = 1;
 	Port.Name = FName(TEXT("Trigger"));
 	Descriptor.Ports.Add(Port);
@@ -193,8 +193,8 @@ bool FCirrovaModuleRegistry::ValidateDescriptor(
 		}
 	}
 	const FCirrovaPortSchema& TriggerPort = Descriptor.Ports[0];
-	if (TriggerPort.Domain != ELiminalPortDomain::SignalScalar
-		|| TriggerPort.Direction != ELiminalPortDirection::Input)
+	if (TriggerPort.Domain != CirrovaContainer::EDomain::SignalScalar
+		|| TriggerPort.Direction != CirrovaContainer::EDirection::Input)
 	{
 		OutError = FString::Printf(
 			TEXT("模块类型 %s 的端口 0 必须是标量信号输入。"),

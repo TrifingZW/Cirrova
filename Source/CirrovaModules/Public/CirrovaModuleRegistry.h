@@ -1,7 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "CirrovaLiminalApi.h"
+#include "CirrovaContainerTypes.h"
 #include "CirrovaModule.h"
 #include "CirrovaModuleConfig.h"
 
@@ -10,8 +10,8 @@ using FCirrovaModuleFactory = TFunction<
 >;
 
 /**
- * 宿主能力位：模块只声明所需能力，由宿主统一提供，与 liminal 能力掩码一致。
- * `Drivetrain1D` 表示宿主支持 liminal 一维轴端口与负载注入。
+ * 宿主能力位：模块只声明所需能力，由宿主统一提供，与容器能力掩码一致。
+ * `Drivetrain1D` 表示宿主支持容器一维轴端口与负载注入。
  */
 namespace CirrovaHostCapability
 {
@@ -30,24 +30,24 @@ namespace CirrovaHostCapability
 }
 
 /**
- * 模块端口描述；索引即 liminal 模块类型的端口声明顺序。
+ * 模块端口描述；索引即容器模块类型的端口声明顺序。
  * `Name` 与图文档边的端口名一致（当前效应器的端口 0 为 `Trigger`）。
  */
 struct CIRROVAMODULES_API FCirrovaPortSchema
 {
-	ELiminalPortDomain Domain = ELiminalPortDomain::SignalScalar;
-	ELiminalPortDirection Direction = ELiminalPortDirection::Input;
+	CirrovaContainer::EDomain Domain = CirrovaContainer::EDomain::SignalScalar;
+	CirrovaContainer::EDirection Direction = CirrovaContainer::EDirection::Input;
 	int32 MaxConnections = 1;
 	/** 图端口名；必须非空且在模块类型内唯一。 */
 	FName Name = NAME_None;
 };
 
-/** ABI 7 执行模式描述；端口索引指向模块类型的端口声明顺序。特异度由所需端口数量决定。 */
+/** 执行模式描述；端口索引指向模块类型的端口声明顺序。特异度由所需端口数量决定。 */
 struct CIRROVAMODULES_API FCirrovaModeSchema
 {
 	uint32 ModeId = 0;
 	int32 Priority = 0;
-	/** 执行类别位掩码；位值对应 ELiminalExecutionClass。 */
+	/** 执行类别位掩码；位值对应 CirrovaContainer::EExecutionClass。 */
 	uint32 ClassMask = 0;
 	uint64 RequiredCapabilities = 0;
 	TArray<int32> RequiredPorts;
@@ -96,7 +96,7 @@ struct CIRROVAMODULES_API FCirrovaModuleTypeDescriptor
 {
 	FName TypeId;
 	uint64 GraphTypeId = 0;
-	ELiminalExecutionClass ExecutionClass = ELiminalExecutionClass::Effector;
+	CirrovaContainer::EExecutionClass ExecutionClass = CirrovaContainer::EExecutionClass::Effector;
 	TArray<FCirrovaPortSchema> Ports;
 	TArray<FCirrovaModeSchema> Modes;
 	TArray<FCirrovaParameterSchema> Parameters;
@@ -142,7 +142,7 @@ public:
 	TUniquePtr<FCirrovaModuleExecutor> Create(const FCirrovaModuleConfig& Config) const;
 	void GetRegisteredTypes(TArray<FName>& OutTypes) const;
 
-	/** 宿主能力位唯一来源；编译装配时同步给 liminal，不按模块各自声明推导。 */
+	/** 宿主能力位唯一来源；编译装配时同步给容器，不按模块各自声明推导。 */
 	uint64 GetHostCapabilities() const { return HostCapabilities; }
 	void SetHostCapabilities(const uint64 Capabilities) { HostCapabilities = Capabilities; }
 

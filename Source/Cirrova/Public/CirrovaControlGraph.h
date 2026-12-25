@@ -8,7 +8,7 @@
  *
  * 节点按 `Type` 与 `Operation` 描述，参数为有限 float；反馈环必须经过 `Delay` 或 `Memory` 节点。
  * 编译与求值只在游戏线程运行；输出通过稳定 ID 与命名触发通道映射到物理图信号输入，
- * 不混用物理图边。控制图不访问 liminal 或物理线程。
+ * 不混用物理图边。控制图不访问容器或物理线程。
  */
 namespace CirrovaControlGraph
 {
