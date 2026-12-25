@@ -12,6 +12,7 @@ namespace CirrovaEngine
 	)
 	{
 		const float Force = Stiffness * Compression + Damping * CompressionVelocity;
+		if (!std::isfinite(Force)) { return 0.0f; }
 		return std::fmax(Force, 0.0f);
 	}
 
@@ -22,6 +23,7 @@ namespace CirrovaEngine
 		{
 			return 0.0f;
 		}
-		return Stiffness * (CompressionA - CompressionB);
+		const float Force = Stiffness * (CompressionA - CompressionB);
+		return std::isfinite(Force) ? Force : 0.0f;
 	}
 }

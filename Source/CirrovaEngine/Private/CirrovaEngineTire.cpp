@@ -127,7 +127,8 @@ namespace CirrovaEngine
 		const float SpeedRatio = std::fmin(std::fabs(Motion.GroundSpeed) / LowSpeedReference, 1.0f);
 		const float LowSpeedWeight = (1.0f - SpeedRatio) * (1.0f - SpeedRatio);
 		const float LateralDamping = LateralStiffness / LowSpeedReference;
-		const float Lateral = LateralSlip - LateralDamping * ClampedLateralSpeed * LowSpeedWeight;
+		const float Lateral = FiniteOrZero(
+			LateralSlip - LateralDamping * ClampedLateralSpeed * LowSpeedWeight);
 
 		const auto [ClippedLongitudinal, ClippedLateral] = ClipToFrictionEllipse(
 			Longitudinal, Lateral, Limits.Longitudinal, Limits.Lateral);
@@ -159,7 +160,8 @@ namespace CirrovaEngine
 		const float SpeedRatio = std::fmin(std::fabs(GroundSpeed) / LowSpeedReference, 1.0f);
 		const float LowSpeedWeight = (1.0f - SpeedRatio) * (1.0f - SpeedRatio);
 		const float LateralDamping = LateralStiffness / LowSpeedReference;
-		const float Lateral = LateralSlip - LateralDamping * ClampedLateralSpeed * LowSpeedWeight;
+		const float Lateral = FiniteOrZero(
+			LateralSlip - LateralDamping * ClampedLateralSpeed * LowSpeedWeight);
 		const float ClippedLateral = Limits.Lateral > 0.0f
 			? std::clamp(Lateral, -Limits.Lateral, Limits.Lateral)
 			: 0.0f;
