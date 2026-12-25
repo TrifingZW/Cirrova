@@ -1,0 +1,311 @@
+#pragma once
+
+#include "CirrovaContainerUnit.h"
+
+#include <vector>
+
+namespace CirrovaContainer
+{
+	/** 全油门扭矩曲线采样点。 */
+	struct FTorqueCurvePoint
+	{
+		float SpeedRatio = 0.0f;
+		float TorqueScale = 0.0f;
+	};
+
+	/** 发动机参数；默认线性衰减、关闭怠速与发动机制动。 */
+	struct FEngineParams
+	{
+		float MaxTorque = 0.0f;
+		float MaxAngularVelocity = 0.0f;
+		float Inertia = 0.0f;
+		float IdleAngularVelocity = 0.0f;
+		float IdleTorqueLimit = 0.0f;
+		float EngineBrakingTorque = 0.0f;
+		std::vector<FTorqueCurvePoint> Curve;
+
+		static FEngineParams Make(const float MaxTorque, const float MaxAngularVelocity, const float Inertia)
+		{
+			FEngineParams Params;
+			Params.MaxTorque = MaxTorque;
+			Params.MaxAngularVelocity = MaxAngularVelocity;
+			Params.Inertia = Inertia;
+			return Params;
+		}
+	};
+
+	/** 发动机：油门信号输入，单旋转轴输出。 */
+	class CIRROVACONTAINER_API FEngine final : public IUnit
+	{
+	public:
+		static constexpr size_t THROTTLE_PORT = 0;
+		static constexpr size_t SHAFT_PORT = 1;
+
+		FEngine(float MaxTorque, float MaxAngularVelocity, float Inertia);
+		explicit FEngine(const FEngineParams& Params);
+
+		float TorqueScale(float SpeedRatio) const;
+		float Torque(float Throttle, float AngularVelocity) const;
+		float BrakingTorque(float AngularVelocity) const;
+
+		std::vector<FPortDescriptor> PortDescriptors() const override;
+		float RotationalInertia() const override;
+		float PortTorque(const FUnitContext& Context, size_t PortIndex) const override;
+		std::vector<FRotationalConstraint> RotationalConstraints(const FUnitContext& Context) const override;
+
+	private:
+		float Signal(const FUnitContext& Context, size_t Index) const;
+		float ShaftAngularVelocity(const FUnitContext& Context) const;
+
+		float MaxTorqueValue = 0.0f;
+		float MaxAngularVelocityValue = 0.0f;
+		float InertiaValue = 0.0f;
+		float IdleAngularVelocity = 0.0f;
+		float IdleTorqueLimit = 0.0f;
+		float EngineBrakingTorque = 0.0f;
+		std::vector<FTorqueCurvePoint> Curve;
+	};
+
+	/** 轮轴：一路输入分发到多路输出的刚性旋转节点。 */
+	class CIRROVACONTAINER_API FAxle final : public IUnit
+	{
+	public:
+		static constexpr size_t INPUT_PORT = 0;
+		static size_t OutputPort(const size_t Index) { return Index + 1; }
+
+		FAxle(size_t OutputCount, float Inertia);
+
+		std::vector<FPortDescriptor> PortDescriptors() const override;
+		float RotationalInertia() const override { return InertiaValue; }
+
+	private:
+		size_t OutputCount = 0;
+		float InertiaValue = 0.0f;
+	};
+
+	/** 差速器：开式差速 + 摩擦限滑。 */
+	class CIRROVACONTAINER_API FDifferential final : public IUnit
+	{
+	public:
+		static constexpr size_t INPUT_PORT = 0;
+		static size_t OutputPort(const size_t Index) { return Index + 1; }
+
+		FDifferential(size_t OutputCount, float MaxTorque, float Inertia);
+
+		std::vector<FPortDescriptor> PortDescriptors() const override;
+		float RotationalInertia() const override { return InertiaValue; }
+		FRotationalCoupling RotationalCoupling(const FUnitContext& Context) const override;
+		std::vector<FRotationalConstraint> RotationalConstraints(const FUnitContext& Context) const override;
+
+	private:
+		size_t OutputCount = 0;
+		float MaxTorqueValue = 0.0f;
+		float InertiaValue = 0.0f;
+	};
+
+	/** 车轮：接收驱动力矩，并以库仑摩擦约束提供轴承/滚动阻力矩。 */
+	class CIRROVACONTAINER_API FWheel final : public IUnit
+	{
+	public:
+		static constexpr size_t SHAFT_PORT = 0;
+		static constexpr size_t MOUNT_PORT = 1;
+
+		FWheel(float Inertia, float FrictionTorque, float Radius);
+
+		float Radius() const { return RadiusValue; }
+
+		std::vector<FPortDescriptor> PortDescriptors() const override;
+		float RotationalInertia() const override { return InertiaValue; }
+		FJointDesc SpatialJoint() const override;
+		std::vector<FRotationalConstraint> RotationalConstraints(const FUnitContext& Context) const override;
+
+	private:
+		float InertiaValue = 0.0f;
+		float FrictionTorqueValue = 0.0f;
+		float RadiusValue = 0.0f;
+	};
+
+	/** 变速箱：挡位信号选择传动比，空挡断开内部耦合。 */
+	class CIRROVACONTAINER_API FGearbox final : public IUnit
+	{
+	public:
+		static constexpr size_t GEAR_PORT = 0;
+		static constexpr size_t INPUT_PORT = 1;
+		static constexpr size_t OUTPUT_PORT = 2;
+
+		FGearbox(std::vector<float> Ratios, float Inertia);
+
+		std::vector<FPortDescriptor> PortDescriptors() const override;
+		float RotationalInertia() const override { return InertiaValue; }
+		FRotationalCoupling RotationalCoupling(const FUnitContext& Context) const override;
+
+	private:
+		std::vector<float> Ratios;
+		float InertiaValue = 0.0f;
+	};
+
+	/** 离合器：按压紧信号在两端轴之间传递摩擦扭矩。 */
+	class CIRROVACONTAINER_API FClutch final : public IUnit
+	{
+	public:
+		static constexpr size_t ENGAGE_PORT = 0;
+		static constexpr size_t INPUT_PORT = 1;
+		static constexpr size_t OUTPUT_PORT = 2;
+
+		FClutch(float MaxTorque, float Inertia);
+
+		std::vector<FPortDescriptor> PortDescriptors() const override;
+		float RotationalInertia() const override { return InertiaValue; }
+		FRotationalCoupling RotationalCoupling(const FUnitContext& Context) const override;
+		std::vector<FRotationalConstraint> RotationalConstraints(const FUnitContext& Context) const override;
+
+	private:
+		float Engagement(const FUnitContext& Context) const;
+
+		float MaxTorqueValue = 0.0f;
+		float InertiaValue = 0.0f;
+	};
+
+	/** 制动器：按制动信号对所在旋转轴施加库仑摩擦约束。 */
+	class CIRROVACONTAINER_API FBrake final : public IUnit
+	{
+	public:
+		static constexpr size_t BRAKE_PORT = 0;
+		static constexpr size_t SHAFT_PORT = 1;
+
+		explicit FBrake(float MaxTorque);
+
+		std::vector<FPortDescriptor> PortDescriptors() const override;
+		std::vector<FRotationalConstraint> RotationalConstraints(const FUnitContext& Context) const override;
+
+	private:
+		float Engagement(const FUnitContext& Context) const;
+
+		float MaxTorqueValue = 0.0f;
+	};
+
+	/** 底盘：空间运动学树的根，每个挂载位姿孵化一个挂载端口。 */
+	class CIRROVACONTAINER_API FChassis final : public IUnit
+	{
+	public:
+		explicit FChassis(std::vector<FFrame> Mounts);
+
+		std::vector<FPortDescriptor> PortDescriptors() const override;
+		std::optional<FFrame> PortMount(size_t PortIndex) const override;
+		bool IsSpatialRoot() const override { return true; }
+
+	private:
+		std::vector<FFrame> Mounts;
+	};
+
+	/** 悬挂：底盘与转向节之间的弹簧阻尼平移。 */
+	class CIRROVACONTAINER_API FSuspension final : public IUnit
+	{
+	public:
+		static constexpr size_t TOP_PORT = 0;
+		static constexpr size_t BOTTOM_PORT = 1;
+
+		FSuspension(float Stiffness, float Damping, float RestLength, float MinLength, float MaxLength);
+
+		std::vector<FPortDescriptor> PortDescriptors() const override;
+		std::optional<FFrame> PortMount(size_t PortIndex) const override;
+		FJointDesc SpatialJoint() const override;
+
+	private:
+		float StiffnessValue = 0.0f;
+		float DampingValue = 0.0f;
+		float RestLengthValue = 0.0f;
+		float MinLengthValue = 0.0f;
+		float MaxLengthValue = 0.0f;
+	};
+
+	/** 转向节：悬挂与车轮之间的转向轴，并以库仑摩擦约束读取制动信号。 */
+	class CIRROVACONTAINER_API FSteeringKnuckle final : public IUnit
+	{
+	public:
+		static constexpr size_t TOP_PORT = 0;
+		static constexpr size_t BOTTOM_PORT = 1;
+		static constexpr size_t STEERING_PORT = 2;
+		static constexpr size_t BRAKE_PORT = 3;
+		static constexpr size_t SHAFT_PORT = 4;
+
+		explicit FSteeringKnuckle(float MaxBrakeTorque);
+
+		std::vector<FPortDescriptor> PortDescriptors() const override;
+		FJointDesc SpatialJoint() const override;
+		std::optional<size_t> SpatialControlPort() const override { return STEERING_PORT; }
+		std::vector<FRotationalConstraint> RotationalConstraints(const FUnitContext& Context) const override;
+
+	private:
+		float Signal(const FUnitContext& Context, size_t Index) const;
+
+		float MaxBrakeTorqueValue = 0.0f;
+	};
+
+	/** 驾驶员输入：输出油门、转向、挡位与制动四路标量信号。 */
+	class CIRROVACONTAINER_API FCockpitInput final : public IUnit
+	{
+	public:
+		static constexpr size_t THROTTLE_PORT = 0;
+		static constexpr size_t STEERING_PORT = 1;
+		static constexpr size_t GEAR_PORT = 2;
+		static constexpr size_t BRAKE_PORT = 3;
+
+		std::vector<FPortDescriptor> PortDescriptors() const override;
+	};
+
+	/** 信号分发：一路输入复制到多路输出。 */
+	class CIRROVACONTAINER_API FSignalSplitter final : public IUnit
+	{
+	public:
+		static constexpr size_t INPUT_PORT = 0;
+		static size_t OutputPort(const size_t Index) { return Index + 1; }
+
+		explicit FSignalSplitter(size_t OutputCount);
+
+		std::vector<FPortDescriptor> PortDescriptors() const override;
+		std::vector<std::pair<size_t, size_t>> SignalRoutes() const override;
+
+	private:
+		size_t OutputCount = 0;
+	};
+
+	/** 宿主定义的外部模块：只声明端口、执行类别与执行模式，行为由宿主执行器承担。 */
+	class CIRROVACONTAINER_API FExternalModule final : public IUnit
+	{
+	public:
+		FExternalModule() = default;
+		FExternalModule(uint64_t ModuleType, std::vector<FPortDescriptor> Ports);
+
+		static FExternalModule WithMetadata(
+			uint64_t ModuleType,
+			uint64_t StableId,
+			EExecutionClass ExecutionClass,
+			std::vector<FPortDescriptor> Ports
+		);
+
+		static FExternalModule WithMetadataAndModes(
+			uint64_t ModuleType,
+			uint64_t StableId,
+			EExecutionClass ExecutionClass,
+			std::vector<FPortDescriptor> Ports,
+			std::vector<FExecutionModeDesc> Modes
+		);
+
+		uint64_t ModuleType() const { return ModuleTypeValue; }
+		uint64_t StableId() const { return StableIdValue; }
+		EExecutionClass ExecutionClass() const { return ExecutionClassValue; }
+		const std::vector<FExecutionModeDesc>& Modes() const { return ModeValues; }
+
+		std::vector<FPortDescriptor> PortDescriptors() const override;
+		std::optional<FModuleMetadata> ModuleMetadata() const override;
+		std::vector<FExecutionModeDesc> ModuleModes() const override;
+
+	private:
+		uint64_t ModuleTypeValue = 0;
+		uint64_t StableIdValue = 0;
+		EExecutionClass ExecutionClassValue = EExecutionClass::Effector;
+		std::vector<FPortDescriptor> PortValues;
+		std::vector<FExecutionModeDesc> ModeValues;
+	};
+}
