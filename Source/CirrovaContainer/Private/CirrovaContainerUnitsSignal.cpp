@@ -1,34 +1,18 @@
 #include "CirrovaContainerUnits.h"
+#include "CirrovaContainerUnitHelpers.h"
 
 #include <string>
 
 namespace CirrovaContainer
 {
-	namespace
-	{
-		FPortDescriptor MakeDescriptor(
-			const char* Name,
-			const EDomain Domain,
-			const EDirection Direction,
-			const uint32_t MaxConnections = 1
-		)
-		{
-			FPortDescriptor Descriptor;
-			Descriptor.Name = Name;
-			Descriptor.Domain = Domain;
-			Descriptor.Direction = Direction;
-			Descriptor.MaxConnections = MaxConnections;
-			return Descriptor;
-		}
-	}
 
 	std::vector<FPortDescriptor> FCockpitInput::PortDescriptors() const
 	{
 		return {
-			MakeDescriptor("throttle", EDomain::SignalScalar, EDirection::Output),
-			MakeDescriptor("steering", EDomain::SignalScalar, EDirection::Output),
-			MakeDescriptor("gear", EDomain::SignalScalar, EDirection::Output),
-			MakeDescriptor("brake", EDomain::SignalScalar, EDirection::Output),
+			Detail::MakePortDescriptor("throttle", EDomain::SignalScalar, EDirection::Output),
+			Detail::MakePortDescriptor("steering", EDomain::SignalScalar, EDirection::Output),
+			Detail::MakePortDescriptor("gear", EDomain::SignalScalar, EDirection::Output),
+			Detail::MakePortDescriptor("brake", EDomain::SignalScalar, EDirection::Output),
 		};
 	}
 
@@ -41,11 +25,11 @@ namespace CirrovaContainer
 	{
 		std::vector<FPortDescriptor> Descriptors;
 		Descriptors.reserve(OutputCount + 1);
-		Descriptors.push_back(MakeDescriptor("in", EDomain::SignalScalar, EDirection::Input));
+		Descriptors.push_back(Detail::MakePortDescriptor("in", EDomain::SignalScalar, EDirection::Input));
 		for (size_t Index = 0; Index < OutputCount; ++Index)
 		{
 			const std::string Name = "out" + std::to_string(Index);
-			Descriptors.push_back(MakeDescriptor(Name.c_str(), EDomain::SignalScalar, EDirection::Output));
+			Descriptors.push_back(Detail::MakePortDescriptor(Name.c_str(), EDomain::SignalScalar, EDirection::Output));
 		}
 		return Descriptors;
 	}

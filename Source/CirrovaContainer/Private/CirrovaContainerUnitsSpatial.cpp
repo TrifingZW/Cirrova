@@ -1,4 +1,5 @@
 #include "CirrovaContainerUnits.h"
+#include "CirrovaContainerUnitHelpers.h"
 
 #include <algorithm>
 #include <cmath>
@@ -6,23 +7,6 @@
 
 namespace CirrovaContainer
 {
-	namespace
-	{
-		FPortDescriptor MakeDescriptor(
-			const char* Name,
-			const EDomain Domain,
-			const EDirection Direction,
-			const uint32_t MaxConnections = 1
-		)
-		{
-			FPortDescriptor Descriptor;
-			Descriptor.Name = Name;
-			Descriptor.Domain = Domain;
-			Descriptor.Direction = Direction;
-			Descriptor.MaxConnections = MaxConnections;
-			return Descriptor;
-		}
-	}
 
 	FChassis::FChassis(std::vector<FFrame> InMounts)
 		: Mounts(std::move(InMounts))
@@ -36,7 +20,7 @@ namespace CirrovaContainer
 		for (size_t Index = 0; Index < Mounts.size(); ++Index)
 		{
 			const std::string Name = "mount" + std::to_string(Index);
-			Descriptors.push_back(MakeDescriptor(Name.c_str(), EDomain::Spatial6DoF, EDirection::Bidirectional));
+			Descriptors.push_back(Detail::MakePortDescriptor(Name.c_str(), EDomain::Spatial6DoF, EDirection::Bidirectional));
 		}
 		return Descriptors;
 	}
@@ -65,8 +49,8 @@ namespace CirrovaContainer
 	std::vector<FPortDescriptor> FSuspension::PortDescriptors() const
 	{
 		return {
-			MakeDescriptor("top", EDomain::Spatial6DoF, EDirection::Bidirectional),
-			MakeDescriptor("bottom", EDomain::Spatial6DoF, EDirection::Bidirectional),
+			Detail::MakePortDescriptor("top", EDomain::Spatial6DoF, EDirection::Bidirectional),
+			Detail::MakePortDescriptor("bottom", EDomain::Spatial6DoF, EDirection::Bidirectional),
 		};
 	}
 
@@ -99,11 +83,11 @@ namespace CirrovaContainer
 	std::vector<FPortDescriptor> FSteeringKnuckle::PortDescriptors() const
 	{
 		return {
-			MakeDescriptor("top", EDomain::Spatial6DoF, EDirection::Bidirectional),
-			MakeDescriptor("bottom", EDomain::Spatial6DoF, EDirection::Bidirectional),
-			MakeDescriptor("steering", EDomain::SignalScalar, EDirection::Input),
-			MakeDescriptor("brake", EDomain::SignalScalar, EDirection::Input),
-			MakeDescriptor("shaft", EDomain::Rotational1D, EDirection::Bidirectional),
+			Detail::MakePortDescriptor("top", EDomain::Spatial6DoF, EDirection::Bidirectional),
+			Detail::MakePortDescriptor("bottom", EDomain::Spatial6DoF, EDirection::Bidirectional),
+			Detail::MakePortDescriptor("steering", EDomain::SignalScalar, EDirection::Input),
+			Detail::MakePortDescriptor("brake", EDomain::SignalScalar, EDirection::Input),
+			Detail::MakePortDescriptor("shaft", EDomain::Rotational1D, EDirection::Bidirectional),
 		};
 	}
 

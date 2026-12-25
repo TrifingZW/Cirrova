@@ -1,4 +1,5 @@
 #include "CirrovaContainerUnits.h"
+#include "CirrovaContainerUnitHelpers.h"
 
 #include <algorithm>
 #include <cmath>
@@ -7,23 +8,6 @@
 
 namespace CirrovaContainer
 {
-	namespace
-	{
-		FPortDescriptor MakeDescriptor(
-			const char* Name,
-			const EDomain Domain,
-			const EDirection Direction,
-			const uint32_t MaxConnections = 1
-		)
-		{
-			FPortDescriptor Descriptor;
-			Descriptor.Name = Name;
-			Descriptor.Domain = Domain;
-			Descriptor.Direction = Direction;
-			Descriptor.MaxConnections = MaxConnections;
-			return Descriptor;
-		}
-	}
 
 	FEngine::FEngine(const float InMaxTorque, const float InMaxAngularVelocity, const float Inertia)
 		: FEngine(FEngineParams::Make(InMaxTorque, InMaxAngularVelocity, Inertia))
@@ -133,8 +117,8 @@ namespace CirrovaContainer
 	std::vector<FPortDescriptor> FEngine::PortDescriptors() const
 	{
 		return {
-			MakeDescriptor("throttle", EDomain::SignalScalar, EDirection::Input),
-			MakeDescriptor("shaft", EDomain::Rotational1D, EDirection::Output),
+			Detail::MakePortDescriptor("throttle", EDomain::SignalScalar, EDirection::Input),
+			Detail::MakePortDescriptor("shaft", EDomain::Rotational1D, EDirection::Output),
 		};
 	}
 
@@ -172,10 +156,10 @@ namespace CirrovaContainer
 	{
 		std::vector<FPortDescriptor> Descriptors;
 		Descriptors.reserve(OutputCount + 1);
-		Descriptors.push_back(MakeDescriptor("in", EDomain::Rotational1D, EDirection::Input));
+		Descriptors.push_back(Detail::MakePortDescriptor("in", EDomain::Rotational1D, EDirection::Input));
 		for (size_t Index = 0; Index < OutputCount; ++Index)
 		{
-			Descriptors.push_back(MakeDescriptor(
+			Descriptors.push_back(Detail::MakePortDescriptor(
 				("out" + std::to_string(Index)).c_str(), EDomain::Rotational1D, EDirection::Output));
 		}
 		return Descriptors;
@@ -192,10 +176,10 @@ namespace CirrovaContainer
 	{
 		std::vector<FPortDescriptor> Descriptors;
 		Descriptors.reserve(OutputCount + 1);
-		Descriptors.push_back(MakeDescriptor("in", EDomain::Rotational1D, EDirection::Input));
+		Descriptors.push_back(Detail::MakePortDescriptor("in", EDomain::Rotational1D, EDirection::Input));
 		for (size_t Index = 0; Index < OutputCount; ++Index)
 		{
-			Descriptors.push_back(MakeDescriptor(
+			Descriptors.push_back(Detail::MakePortDescriptor(
 				("out" + std::to_string(Index)).c_str(), EDomain::Rotational1D, EDirection::Output));
 		}
 		return Descriptors;
@@ -237,8 +221,8 @@ namespace CirrovaContainer
 	std::vector<FPortDescriptor> FWheel::PortDescriptors() const
 	{
 		return {
-			MakeDescriptor("shaft", EDomain::Rotational1D, EDirection::Input, 2),
-			MakeDescriptor("mount", EDomain::Spatial6DoF, EDirection::Bidirectional),
+			Detail::MakePortDescriptor("shaft", EDomain::Rotational1D, EDirection::Input, 2),
+			Detail::MakePortDescriptor("mount", EDomain::Spatial6DoF, EDirection::Bidirectional),
 		};
 	}
 

@@ -65,6 +65,29 @@ namespace CirrovaControlGraph
  * 非 Output 节点不得设置 `Channel`；非 Input/Sensor 不得设置 `Sensor`；
  * 非 StateMachine 不得使用 `Transitions`。
  */
+/** 有限状态机转移：当前状态 From 在输入事件 Input（0=A,1=B,2=C）为真时转移 To。 */
+USTRUCT(BlueprintType)
+struct CIRROVA_API FCirrovaControlGraphTransition
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cirrova|ControlGraph")
+	int32 From = 0;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cirrova|ControlGraph")
+	int32 To = 0;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cirrova|ControlGraph")
+	int32 Input = 0;
+
+	bool operator==(const FCirrovaControlGraphTransition& Other) const
+	{
+		return From == Other.From && To == Other.To && Input == Other.Input;
+	}
+
+	bool operator!=(const FCirrovaControlGraphTransition& Other) const { return !(*this == Other); }
+};
+
 USTRUCT(BlueprintType)
 struct CIRROVA_API FCirrovaControlGraphNode
 {
@@ -93,29 +116,6 @@ struct CIRROVA_API FCirrovaControlGraphNode
 	/** 仅 Control/StateMachine 使用：按声明顺序优先的转移表。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cirrova|ControlGraph")
 	TArray<FCirrovaControlGraphTransition> Transitions;
-};
-
-/** 有限状态机转移：当前状态 From 在输入事件 Input（0=A,1=B,2=C）为真时转移 To。 */
-USTRUCT(BlueprintType)
-struct CIRROVA_API FCirrovaControlGraphTransition
-{
-	GENERATED_BODY()
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cirrova|ControlGraph")
-	int32 From = 0;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cirrova|ControlGraph")
-	int32 To = 0;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cirrova|ControlGraph")
-	int32 Input = 0;
-
-	bool operator==(const FCirrovaControlGraphTransition& Other) const
-	{
-		return From == Other.From && To == Other.To && Input == Other.Input;
-	}
-
-	bool operator!=(const FCirrovaControlGraphTransition& Other) const { return !(*this == Other); }
 };
 
 /** 控制图边：节点唯一输出 PortOut 连接到目标节点输入端口 A/B/C。 */
