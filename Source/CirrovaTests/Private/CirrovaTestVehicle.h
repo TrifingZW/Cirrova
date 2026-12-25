@@ -35,6 +35,7 @@ struct FCirrovaTestVehicleSetup
 	bool bUseEngineBrakingCurve = false;
 	bool bEnableTorqueVectoring = false;
 	float TorqueVectoringStrength = 300.0f;
+	TArray<FCirrovaModuleConfig> Modules;
 };
 
 /**
@@ -156,4 +157,7 @@ private:
 
 	UPROPERTY()
 	float TorqueVectoringStrength = 300.0f;
+
+	UPROPERTY()
+	TArray<FCirrovaModuleConfig> Modules;
 };

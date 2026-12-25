@@ -63,6 +63,7 @@ void ACirrovaTestVehicle::PostInitializeComponents()
 	Vehicle->bUseEngineBrakingCurve = bUseEngineBrakingCurve;
 	Vehicle->bEnableTorqueVectoring = bEnableTorqueVectoring;
 	Vehicle->TorqueVectoringStrength = TorqueVectoringStrength;
+	Vehicle->Modules = Modules;
 
 	if (bUseBaselineSuspension)
 	{
@@ -127,6 +128,7 @@ void ACirrovaTestVehicle::Configure(const FCirrovaTestVehicleSetup& InSetup)
 	bUseEngineBrakingCurve = InSetup.bUseEngineBrakingCurve;
 	bEnableTorqueVectoring = InSetup.bEnableTorqueVectoring;
 	TorqueVectoringStrength = InSetup.TorqueVectoringStrength;
+	Modules = InSetup.Modules;
 }
 
 void ACirrovaTestVehicle::SetInputs(

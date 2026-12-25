@@ -11,7 +11,8 @@ public class CirrovaTests : ModuleRules
 				"Core",
 				"CoreUObject",
 				"Engine",
-				"Cirrova"
+				"Cirrova",
+				"CirrovaModules"
 			]
 		);
 
