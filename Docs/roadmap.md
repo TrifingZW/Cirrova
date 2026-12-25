@@ -1,5 +1,7 @@
 # Cirrova 路线图
 
+项目级架构路线见 [载具架构演进路线](../../../Docs/载具架构演进路线.md)。本文保留 Cirrova 的物理实施细节与回归门禁；两者冲突时，架构取舍以项目级路线为准，物理细节与回归数据以本文为准。
+
 ## P0 验证与基线（已完成）
 
 目标：确认原生约束路线可编译、可运行、数值稳定，并建立可重复的回归基线。
@@ -13,7 +15,7 @@
 - 休眠处理：驾驶员输入唤醒并清零休眠计数；新增 `bAllowPhysicsSleep`，测试载具保持唤醒。
 - 关闭 Chaos 低速斜坡防滑的默认行为（`Cirrova.SuspensionSlopeAssist 0`），使悬挂沿真实悬挂轴作用、轮胎摩擦参与斜坡支撑。
 - P0 阶段自动化 T0–T11：`CirrovaTests` 开发者模块，无头空关卡受控场景，输出 CSV/JSON/summary。
-- P0 阶段回归 12/12 PASS；`VehicleEditor` 与 `Vehicle` 均构建成功；liminal `cargo test` 72 passed。
+- P0 阶段回归 12/12 PASS；`VehicleEditor` 与 `Vehicle` 均构建成功；liminal `cargo test` 78 passed（当前）。
 
 入口：
 
@@ -122,7 +124,7 @@ P0 已知限制（P1 输入）：
 - 发动机制动曲线：`bUseEngineBrakingCurve` + `EngineBrakingCurve`（RPM → 扭矩）；启用时关闭 liminal 内置线性制动，由适配层按转速注入反向扭矩。
 - 扭矩矢量：`bEnableTorqueVectoring` + `TorqueVectoringStrength`，按转向与油门在左右驱动轮上叠加差扭。
 - 差速器：前/后轴限滑与中央差速器容量均已参数化（P1.4/P2）。
-- FluidFuel / 能耗与热模型：**延后**。liminal 当前缺少单元逐物理步的状态钩子（VehicleUnit 只有编译期与端口行为），完整燃料单元需新增逐步 tick 阶段与 ABI 4（含发动机燃料门控）；在无燃料玩法需求前不引入半成品 ABI。
+- FluidFuel / 能耗与热模型：**延后**。liminal ABI 4 已用于通用外部模块，但 FluidFuel 仍需单元逐物理步状态钩子（VehicleUnit 只有编译期与端口行为）与发动机燃料门控；在无燃料玩法需求前不引入半成品域。
 
 验收：
 
@@ -153,7 +155,46 @@ P0 已知限制（P1 输入）：
 验收：
 
 - T24 高重心横向角速度冲击：关闭防翻滚最大倾角 18.6°，启用（阈值 15°）16.7°。
-- T0–T24 全量 25/25 PASS。
+- T0–T24 全量 25/25 PASS（Phase 1 切片前基线）。
+
+## Phase 1 第一切片：模块扩展缝（已完成）
+
+- 新增 `CirrovaModules` 运行时模块：命令缓冲、模块注册表、作者/运行态分离的最小实现。
+- 内置烟花效应器：自动/触发、一次性、持续时间内按 SI 力提交命令；宿主在预求解阶段统一施加。
+- 载具组件新增 `Modules` 配置与 `SetModuleTrigger`；物理线程只读模块执行器与命令缓冲，不访问 UObject。
+- 新增 T25 模块效应器与 T26 外部模块 ABI 场景；T0–T26 全量 27/27 PASS；`VehicleEditor` / `Vehicle` 构建成功；liminal `cargo test` 78 passed、`cargo build --release` 成功。
+- 本切片未修改 liminal，符合 Phase 1 的“零 liminal 修改”门禁。
+
+## Phase 2A：标准车接入宿主效应器
+
+`Firework` 与 `Thruster` 在 BeginPlay 写入标准车图，一次编译后按节点身份绑定；每个命名输入在本车图中是一个可扇出的信号源。ABI 5 提供只同步信号、不推进动力链的预求解入口。T27 从真实车体速度验证共享、隔离、释放与复位；统一基线见 `P0-validation.md`。
+
+ABI 6 现支持从固定动力拓扑编译候选图，并在有效物理步首从上一份运行图继承未变端口的载荷。`TrySetModules` 可以添加、移除、重排或改接宿主效应器；校验失败保留原配置和电平，未改的稳定实例保留执行器状态。T28 覆盖提交、回滚和移除后的动力学行为。
+
+ABI 7 提供执行模式描述与宿主能力位解析、稳定 ID 唯一性校验、版本化状态快照导出/导入与最近编译错误查询；Rust `cargo test` 94 passed。
+
+宿主模块描述符同步已接入：`CirrovaModuleRegistry` 暴露端口名、执行模式与参数 schema（内置 `Firework`/`Thruster`/`Balloon`/`Umbrella`/`Propeller` 已声明）；`FCirrovaModuleAssembly` 编译时向 liminal 同步能力位、模块类型与模式，把 `liminal_vehicle_last_error` 反映到 `OutError`，`UCirrovaVehicleComponent::GetModuleExecutionMode` 返回解析结果；`FCirrovaModuleGraphDocument::Validate` 按 schema 校验参数并支持可选 `anchors[]` 与锚点边。新增 T33 覆盖描述符元数据、能力切换（默认回退模式 1 / 提供 `EffectorImpulse` 时模式 3）、歧义与未解析模式拒绝、参数未知键/越界/非有限值拒绝与缺失默认值、图文档校验路径；本机无 UE 5.8，T33 待安装引擎后回归。
+
+Phase 2A 仍待完成：标准车核心模块迁移（Phase 2B）、完整控制图（第二切片已落地；Output 扩展、状态持久化/网络与编辑器仍待补）、图编辑器、约束模块与完整状态恢复。
+
+## Phase 3 第一切片：分布式效应器（已实现，待 UE 回归）
+
+- 新增 `Balloon`（`LiftN`，世界 +Z 升力）与 `Umbrella`（`DragAreaM2`、`AirDensityKgM3`，逆向线速度的二次阻力）效应器，仅通过命令缓冲施加安装点力，不直接访问 Chaos 或 UObject。
+- 新增 `Propeller`（`GraphTypeId=5`，端口 `Trigger`/`Shaft`）双模式：`ShaftDrive` 连接轴端口时进入 liminal 一维域并按轴转速产生推力、同时提交负载扭矩；`SignalDrive` 仅接信号时按触发电平输出恒定推力。模式由连接互斥解析（同时连接触发源与轴、或引用未知锚点均在编译期失败）。标准车在变速箱前插入零惯量 PTO 取力轴并注册宿主锚点 `Pto1`–`Pto3`；图文档新增可选 `anchors[]`（上限 8、ID 与源/模块不相交、名称唯一、JSON 往返）；`CirrovaHostCapability::Drivetrain1D` 并入默认能力位。
+- 新增 T30（气球升力与释放滑行）、T31（高速/低速雨伞阻力与二次比例）、T32（ABI 7 模式解析、能力切换、重复稳定 ID 拒绝与状态快照恢复）、T33（模块描述符/模式/参数 schema）与 T34（螺旋桨轴/信号双模式、PTO 锚点、模式互斥、未知锚点拒绝、锚点 JSON 往返、加载/空载轴驱动发动机 RPM 对比）场景。
+- 本机未安装 UE 5.8，T30–T34 待在装有引擎的环境执行完整回归；Rust 侧 ABI 与状态快照由 94 项测试覆盖（历史基线）。
+
+### 控制图（第二切片，已实现，待 UE 回归）
+
+- 独立控制图文档 `FCirrovaControlGraphDocument`（顶层 `schema_version=0`、`nodes`、`edges`，严格 JSON）；与物理图分开存储、编译与序列化，不混用物理图边。节点可选字段新增 `sensor`（仅 `Input`/`Sensor` 运算，必须为有效名称；其它节点携带即拒绝）与 `transitions`（仅 StateMachine；`{from,to,input}` 整数数组，上限 32，声明顺序即优先级）；写出仅在非空时输出并保持顺序；旧第一切片 JSON（无新字段）仍按原格式解析与写出，`schema_version` 保持 0。
+- 节点集：Input（`Throttle`/`Steer`/`Brake`/`Handbrake`/`Gear`/`EngineRPM`/`Speed`/`Grounded`/`WheelSpeed`/`SlipRatio`/`SlipAngle`/`Sensor`）、Constant/`Value`、Math（`Add`/`Subtract`/`Multiply`/`Divide`/`Min`/`Max`/`Abs`/`Sin`/`Cos`/`Clamp`/`Remap`/`Curve`）、Logic（`Compare`/`Select`/`And`/`Or`/`Not`/`Hysteresis`/`Latch`/`Timer`/`Counter`/`Sequencer`）、Control（`PID`/`Delay`/`Memory`/`RateLimit`/`Filter`/`StateMachine`）、Output/`Channel`。上限新增 `MaxSequencerSteps=16`、`MaxStateMachineStates=8`、`MaxTransitions=32`；既有节点/边/参数/名称/Delay/JSON 上限不变。
+- 输入与传感器：`WheelSpeed` 取最新 GT 轮端遥测有限 `SurfaceSpeed` 平均值（m/s，无车轮为 0），`SlipRatio` 取 |`SlipRatio`| 最大值，`SlipAngle` 取 |`SlipAngleDegrees`| 最大值（度）；`Sensor` 从组件主题传感器表读取，缺失或非有限为 0。组件 GT API 新增 `SetControlSensor`（非法名称或非有限值返回 false、记录错误并保留原值）、`ClearControlSensor`、`ClearControlSensors`；`EndPlay` 清空传感器，`ClearControlGraph` 保留传感器；物理线程从不访问传感器表。
+- 校验与反馈：`Validate` 检查静态结构、参数默认值/范围/整数性与跨参数约束（Remap/Curve/Counter/Hysteresis/Filter/StateMachine/转移等）；`Delay` 与 `Memory` 均为显式反馈断点，其它反馈环在 `FCirrovaControlGraph::Compile` 失败并给出含节点/边与“环”的诊断；编译失败保留旧文档/计划/状态/输出。
+- 求值在游戏线程物理预步使用物理 `DeltaTime`；步长非有限或 ≤ 0 跳过并保留状态，非有限输入/输出按 0 处理，节点输出按范围钳制；不访问物理线程、不在求值中分配。输出按 Output 节点 `StableId` 查询，`Channel` 映射到既有命名触发通道，`Value > 0.5` 置位。
+- 载具组件 API：`TrySetControlGraph`、`TryLoadControlGraphJson`、`TrySaveControlGraphJson`、`ClearControlGraph`、`HasControlGraph`、`GetLastControlGraphError`、`GetControlOutput`，以及上述传感器 API。非法文档/JSON 原子拒绝；成功替换时按 `StableId` + 同运算迁移状态：PID 跨增益保留积分/误差历史；Delay 仅 Steps 未变时保留缓冲/游标；Filter/RateLimit/Timer/Counter/Sequencer/Hysteresis 仅相关参数一致时保留；StateMachine 仅 States/InitialState/transitions 完全一致时保留；Memory/Latch 状态长度匹配时保留；其余匹配节点保留输出，移除/新增节点重置；StateMachine 不匹配时回到 InitialState。
+- 新增 T36 覆盖第二切片直接求值（Math/Logic/Control/FSM）、`WheelSpeed`/`SlipRatio`/`SlipAngle` 与主题传感器输入 API（合法/非法写入与清除）、Curve/转移校验、JSON 严格往返与非法文档/JSON 原子拒绝、迁移与重置、`ClearControlGraph`；T35 保留。本机无 UE 5.8，控制图与 T35/T36 尚未编译/运行；阈值与回归结果待 UE 5.8 实测校准。
+
+Phase 3 仍待完成：Output 扩展（模拟量/模块参数输出）、控制图持久化与网络同步、传感器/主题轴进一步扩展、图编辑器（含状态机/控制图编辑）、约束模块（绳索/拖杆/绞盘与允许环的宿主约束域）、空间关节（铰链/滑轨/腿）、物质后端（刚体车轮/简单软体）、标准车核心模块迁移（Phase 2B）与完整状态恢复接入。Phase 3 尚未完成。
 
 ## P3 碰撞与损伤
 
@@ -175,6 +216,6 @@ P0 已知限制（P1 输入）：
 1. P3 碰撞与损伤：车车碰撞、可脱落部件、损伤对悬挂/动力链的拓扑影响。
 2. P4 表现与工具：视觉同步、音频、调参 HUD、CI 门禁与更多自动化场景。
 3. P5 网络与确定性：网络同步、回放、确定性物理步与图状态序列化。
-4. FluidFuel / 能耗与热模型按玩法需求再评估（需 liminal ABI 4）。
+4. FluidFuel / 能耗与热模型按玩法需求再评估（需 liminal 逐物理步状态钩子与后续 ABI 扩展）。
 
 任何改动都必须以 `Docs/P0-validation.md` 的自动化场景作为回归门禁。

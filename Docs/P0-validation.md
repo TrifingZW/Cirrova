@@ -4,7 +4,7 @@
 
 ## 0. 自动化验证（推荐）
 
-- P0 至 P2 的 T0–T24 已由 `CirrovaTests` 开发者模块自动化。测试在空关卡 `/Engine/Maps/Entry` 中以无头模式运行，自行创建静态地面、台阶与测试载具，逐帧采集遥测并输出 CSV/JSON。
+- 标准车、模块 ABI、宿主接线、运行时事务、分布式效应器、模块描述符与控制图场景 T0–T36 已由 `CirrovaTests` 开发者模块自动化。测试在空关卡 `/Engine/Maps/Entry` 中以无头模式运行，自行创建静态地面、台阶与测试载具，逐帧采集遥测并输出 CSV/JSON。
 
 构建：
 
@@ -61,11 +61,11 @@ MSYS_NO_PATHCONV=1 "<UE>/Engine/Binaries/Win64/UnrealEditor-Cmd.exe" \
 
 输出：
 
-- `T0.csv` … `T24.csv`：逐帧逐轮遥测（位姿、载荷、弹簧、滑移、轮胎力、冲量、轮端惯量消元项、制动容量/锁止/ABS 调制、地面材质摩擦、静/动摩擦界、椭圆利用率、约束状态）。
+- `T0.csv` … `T36.csv`：逐帧逐轮遥测（位姿、载荷、弹簧、滑移、轮胎力、冲量、轮端惯量消元项、制动容量/锁止/ABS 调制、地面材质摩擦、静/动摩擦界、椭圆利用率、约束状态）。
 - `report.json`：场景通过/失败、失败项与关键指标。
 - `summary.txt`：可直接阅读的汇总。
 
-当前基线（本机，全部 25 场景）：
+历史基线（本机，29 场景，T0–T28；T29–T36 与 ABI 7 / 模块描述符 / PTO 锚点 / 控制图第一、第二切片改动后的全量回归待重新执行）：
 
 ```
 总结果：PASS
@@ -94,6 +94,10 @@ T21 PASS 8.00s 双移线侧向位移 5.18 m，无翻车
 T22 PASS 6.00s 发动机制动曲线减速差 0.76 m/s
 T23 PASS 30.02s 侧向斜坡长时间静止保持
 T24 PASS 6.00s 防翻滚限制倾角 18.6 / 16.7 度
+T25 PASS 1.22s 烟花峰值垂直速度约 10.2 m/s，高度增量约 5.7 m
+T26 PASS 0.00s 外部模块编译计划通过，轮速 0.50 rad/s
+T27 PASS 4.25s 共享双推力、独立侧推、释放与复位
+T28 PASS 8.25s 运行时改线、无效提交回滚、移除与执行器状态保留
 ```
 
 ## 1. 构建基线
@@ -429,6 +433,117 @@ P1.2 渐进限位会把 2 m 落地峰值载荷提高到约 53 kN；自动化以 
 
 基线：v0 18.6°，v1 16.7°（阈值 15° + 位置修正滞后）。防翻滚默认禁用，不参与坡面贴合工况。
 
+### T25 模块效应器（Phase 1 第一切片）
+
+5 m 空中静置，载具挂载烟花模块；推力 30000 N、持续 0.6 s，沿底盘本地 X 轴（测试中旋转到世界上方）；0.2 s 时通过 `SetModuleTrigger` 手动触发。
+
+通过标准：峰值垂直速度 > 2 m/s；高度增量 > 1 m；遥测无非有限值；注册载具数量为 1。
+
+基线：峰值垂直速度约 10.2 m/s，高度增量 5.7–5.9 m（固定步长下小幅时序差异）。
+
+### T26 外部模块 ABI（Phase 2A 第一刀）
+
+C++ 通过 C ABI 注册模块类型 1001（执行类别 `Drivetrain1D`，两个双向旋转端口），按类型添加稳定 ID 9001 的实例，连接发动机→外部模块→车轮，重新编译后读取模块元数据并推进 0.01 s。
+
+通过标准：注册/添加/连接/重编译成功；编译模块数 1；模块类型、稳定 ID、执行类别与端口数匹配；轮速 > 0；未知类型返回 `ModuleTypeNotFound`。
+
+基线：轮速 0.50 rad/s，模块数 1。
+
+### T27 标准车宿主接线
+
+两辆相同质量、无重力与气动的空中载具；每辆配置两个共享 `Boost` 的前向推进器、一个独立 `Strafe` 侧向推进器。配置的稳定 ID 顺序为 30、10、20，故执行顺序不同于配置顺序。对照车持续开一个侧推；测试车依次从一个索引启动 `Boost`、从另一个索引释放、同时启动两个通道（侧推按名称启动）、复位。不存在的通道和 `None` 不得接受按名称写入。
+
+每阶段观测至少 0.75 s；对照车须有有效加速，测试车沿前/侧向的速度增量分别应为单推力增量的 (2,0)、(0,0)、(2,1)、(0,0)，容差 ±0.2 倍。实测单推力 4.50 m/s、双推力 9.00 m/s，复位后滑行（速度增量为零，而非速度归零）。
+
+### T28 运行时效应器事务
+
+无重力、无气动的空中载具在推进器施力与烟花燃烧期间提交新配置。观测改线后的轴向加速度，验证命名电平按名称保留、独立电平随未变实例迁移、新通道默认关、移除正在施力的模块后沿原轴滑行。重复稳定 ID 和未知类型须返回错误，不得改变已接受的配置或通道。正在燃烧的烟花跨改线累计速度增量仍为 9.00 m/s；已燃尽的实例不得重启，移除后以相同 ID 重新添加则允许一次新的燃烧。
+
+### T29 显式图重连与 JSON 重建
+
+两个不同朝向的 `Thruster` 通过显式 `Sources`/`Edges` 图驱动：启动确认、Boost 通道前向、仅交换目标节点的实时改线、重排源/模块/边后保存 JSON 逐字节一致、拒绝非法端口/悬空目标/重复边 ID/65 路扇出且不改变已接受文档；随后从 JSON 重建新载具、验证通道关闭与开启、显式断边后两个模块均不被驱动。
+
+通过标准：各阶段局部加速度与预期轴一致（容差 1.5 m/s²）；拒绝编辑后修订号与已保存文档不变；序列化保持十进制字符串 ID 与规范顺序。
+
+### T30 气球升力
+
+无重力/气动/原生悬挂的 1000 kg 空中载具，挂载 `Balloon`（`LiftN=6000`）并以倾斜姿态出生；触发后验证世界 +Z 加速度约 6 m/s²、侧向加速度接近零，释放后滑行加速度接近零，遥测全程有限。
+
+通过标准：升力加速度在 6 ± 1.5 m/s²；侧向加速度 ≤ 0.5 m/s²；释放后加速度 ≤ 0.25 m/s²。
+
+### T31 雨伞空气阻力
+
+两辆 1000 kg 空中载具分别以 30 与 15 m/s 沿 +X 运动，均挂载 `Umbrella`（`DragAreaM2=2.0`、`AirDensityKgM3=1.225`）。先验证未触发时滑行无显著减速，再触发两者；按二次阻力解析解比较减速度、高低速减速度比与速度单调下降，并检查无横向速度注入。
+
+通过标准：触发后减速度相对误差 ≤ 25%（绝对容差 0.03 m/s²）；高低速减速度比与二次理论一致；全程遥测有限。
+
+### T32 ABI 7 模块契约
+
+C++ 通过 C ABI 注册一个带两种执行模式的模块类型（信号模式；信号+旋转组合模式，需要能力位 1），连接信号与旋转端口。先以能力 0 编译并查询模式 ID/类别掩码/主类别，再设置能力位 1 重编译验证组合模式被选中；随后添加重复稳定 ID 验证编译失败与错误文本、移除后恢复编译且错误清空；最后导出状态快照到同源分叉句柄并验证信号载荷恢复、截断快照返回 `InvalidState` 且不修改载荷。
+
+通过标准：模式解析结果分别为 (1, Effector) 与 (2, Drivetrain1D|Effector)；重复稳定 ID 返回 `CompileFailed` 且 `last_error` 非空；状态往返恢复 0.75，失败导入保持 0.75。
+
+### T33 模块描述符与参数 schema
+
+空中静置载具（`ChassisMassKg=1000`，无气动/原生悬挂、无初始模块）上验证模块注册表元数据、描述符同步、能力驱动模式解析与参数 schema 校验：
+
+- 描述符元数据：`Balloon` 端口 1（`SignalScalar`/`Input`/容量 1）、模式 1（必需端口 0、包含 `EffectorForce`）、参数 `LiftN`（类型 float、默认 0、范围 [0, 1e7]、单位 N）；未知参数查询返回 false；`Firework` 4 个参数、`Umbrella` 2 个参数，`DragAreaM2` 默认 1.0、`AirDensityKgM3` 默认 1.225；`GraphTypeId=0`、默认值越界与重复类型注册均被拒绝，且不破坏已有 `Balloon` 描述符。
+- 模式解析与回退：注册 `T33DualMode`（模式 1 回退、模式 3 需 `EffectorImpulse`，优先级 10）；默认能力下 `TrySetModules` 后 `GetModuleExecutionMode` 返回模式 1 / `Effector`，临时加入 `EffectorImpulse` 后重提交返回模式 3，恢复能力后回到模式 1。
+- 失败传播：`T33Ambiguous`（两个同特异度与优先级的模式）与 `T33Unresolved`（唯一模式需要 `EffectorImpulse`）提交均返回 false 且错误非空，已接受模块保持原模式；未解析错误含 liminal `last_error` 的模式文本。
+- 参数校验：`Balloon`（`LiftN=6000`）接受并解析为模式 1 / `Effector`；同 StableId 下未知键 `Bogus`、越界 `LiftN=2e7`、非有限 `LiftN=NaN` 均拒绝且错误非空、已接受配置保持不变；缺失 `LiftN` 的配置接受（使用默认值）且 `Registry.ValidateConfig` 通过；`ValidateConfig` 拒绝未知键。注册表直接创建入口 `Registry.Create` 对上述三类非法参数均返回空执行器（不调用工厂），对缺失 `LiftN` 的配置返回非空执行器并补齐 schema 默认值；旧宽松注册仍忽略未知键。
+- 图文档路径：构造带 `Balloon` 与未知参数 `Bogus` 的 `FCirrovaModuleGraphDocument`，`Validate` 失败且错误非空；移除 `Bogus` 后 `Validate` 通过，`TrySetModuleGraph` 接受，`GetModuleExecutionMode(4002)` 返回模式 1 / `Effector`。
+
+通过标准：全部描述符字段、默认值与范围断言成立；默认能力选模式 1、提供 `EffectorImpulse` 选模式 3；歧义/未解析/非法参数提交被拒绝且不改变已接受计划；缺失参数采用默认值；图文档校验与提交路径一致。
+
+注：本机未安装 UE 5.8，T33 尚未编译运行；Rust 侧 94 项测试通过（上一轮基线）。
+
+### T34 轴/信号双模式螺旋桨
+
+三台空中静置载具（`ChassisMassKg=1000`，无气动/原生悬挂、重力关闭、初始零速）分别验证 `Propeller` 的信号模式、轴模式（带负载）与轴模式（空载）：
+
+- 图文档与模式解析：信号载具提交 `Sources{5001,"T34Signal"} → Modules{5002,"Propeller",ThrustN=6000,MaxThrustN=0}`，解析为模式 2 / `Effector`；两台轴载具使用 `Anchors{5101,"Pto1"}`，`Edge{5103, Shaft→Shaft}` 接 `Modules{5102,"Propeller",MaxThrustN=6000,ReferenceOmegaRadPerSec=100,LoadTorqueCoefficient=0.5/0}`（`ThrustN=0`），解析为模式 1 / `Drivetrain1D|Effector`。
+- 信号行为：触发 `T34Signal` 后测量 0.45 s 窗口（≥4 样本），本地与世界 +X 加速度均接近 `6000/1000 = 6 m/s²`（容差 1.5 m/s²），侧向加速度在容差内。
+- 轴行为：油门 1.0、挡位 1，稳定后测量同长度窗口；两台车本地/世界 +X 速度增量均 > 0.3 m/s；发动机平均 RPM 均 > 50；带负载车平均 RPM 低于空载车至少 1.0（记录两者均值与差值指标）。
+- 拒绝与保活：同一轴载具上提交同时含触发源边（`Level→Trigger`）与锚点轴边（`Shaft→Shaft`）的图，文档校验通过但编译因模式无解失败且错误非空，已接受修订号与模式 1 保持不变；提交锚点名为 `BogusPto` 的图同样被拒绝且不改变已接受计划。
+- JSON：轴图 `ToJson` 输出含 `anchors`，`FromJson` 到新文档后 `Anchors.Num()==1`、`Anchors[0].Anchor=="Pto1"` 且 `Validate` 通过。
+- 遥测：全部三车采样均为有限值，接地为假，已注册载具数为 3。
+
+通过标准：模式 2 / 模式 1 及类别掩码（信号 `Effector`；轴 `Drivetrain1D|Effector`）断言成立；信号推力加速度符合设计；轴驱动两车均产生正向速度增量且负载使发动机 RPM 明显低于空载；双端口与未知锚点提交被拒绝且不改变已接受计划与修订号；锚点 JSON 往返无损。
+
+注：本机未安装 UE 5.8，T34 尚未编译运行；阈值按设计保守设定，待在装有引擎的环境实测确认。
+
+### T35 控制图
+
+单台空中静置载具（`ChassisMassKg=1000`，无气动/原生悬挂、重力关闭、初始零速）挂载一个 `Thruster`（`StableId=42`，`TriggerChannel=T35Drive`，`ThrustN=6000`，本地 +X），验证宿主侧控制图文档、编译、求值、热替换、反馈与 JSON 原子校验：
+
+- 主图：`Input Throttle`、常量 `0.25`/`0.25` 加法得阈值 `0.5`、`Clamp(Throttle,0,1)`、`Compare` 判油门超阈、`Input EngineRPM` 与常量 `100` 比较、`Multiply` 门控、`PID`（目标=钳制油门、测量=0、`KP=1`、`KI=0`、`KD=0`、输出 [0, 0.75]、积分 [-10, 10]）、乘 `1.0`、`Select` 门控与 `Output(Channel=T35Drive)`。提交成功后设输入 `(0.25, 0, 0, 1)` 等 0.5 s：输出存在且约 0（低于阈值时门控关闭），0.45 s 窗口内本地/世界线速度增量均 < 0.3 m/s（推力未开启）。随后设 `(1.0, 0, 0, 1)`，4 s 内轮询到输出 `|V - 0.75| ≤ 0.02` 且 `GetEngineRPM() > 100`；0.45 s 窗口（≥ 4 样本）内本地与世界 +X 速度增量均 > 0.8 m/s，侧向加速度 ≤ 0.5 m/s²，且输出为钳制值 0.75 而非 1.0。再将油门降回 0.25 等 0.35 s，输出回到 `|V| ≤ 0.02`，随后 0.45 s 窗口的本地/世界速度增量均 < 0.3 m/s。
+- Delay 反馈：替换为 `Delay(InitialValue=0.4, Steps=1)`、常量 `0.4`/`0.5`、`Multiply`、`Add`、`Clamp[0,1]` 与 `Output`，反馈经 `Delay` 断点，递推 `x_next = clamp(0.4 + 0.5·x, 0, 1)` 收敛到 0.8。提交成功后旧 Output ID 不再可查；2.0 s 内每帧采样输出，全部有限、最小 ≥ -1e-3、最大 ≤ 1.0 + 1e-3，1.5 s 时 `|V - 0.8| ≤ 0.04`，采样数 ≥ 10，遥测有限。
+- 无 Delay 环拒绝与保活：构造 `Add` 与 `Multiply` 互相输入的反馈环（含常量与 Output，全部输入端点已绑定，`Validate` 通过但 `Compile` 应因环无 `Delay` 失败）。记录旧 Delay 输出后提交，断言返回 false、错误非空且含 Delay/环/cycle 诊断、`HasControlGraph()` 仍为 true、`GetLastControlGraphError()` 非空、Delay 输出仍可查且变化 ≤ 0.1。
+- JSON 往返：`DelayDoc.ToJson` 成功；`FromJson` 到新文档后节点/边数保持 7/7，`Validate` 通过，再次 `ToJson` 与原 JSON 大小写敏感逐字节相等；`TrySaveControlGraphJson` 成功且输出非空。
+- 非法文档原子拒绝（均返回 false、错误非空、`HasControlGraph()` 保持 true、Delay 输出仍在 [0,1] 且相对基准变化 ≤ 0.1）：改常量为未知运算 `Bogus`、边目标节点改为悬垂 ID `99999`、重复节点 StableId、常量为 `NaN`、Delay `Steps=99`（超 `MaxDelaySteps`）、常量为无穷大、重复 Output 绑定同一 `T35Drive` 通道（七类）。
+- 非法 JSON 原子拒绝（同上保活条件）：在规范 JSON 的 `"schema_version":0` 后注入未知字段 `"unknown":1`（先断言字符串确实发生变化），以及截断为前半段的 JSON；`TryLoadControlGraphJson` 均失败且不改变已接受图与输出。
+- 移除与终态：所有非法提交后 Delay 输出仍可查且在 0.8 附近；`ClearControlGraph()` 后 `HasControlGraph()` 为 false 且 `GetControlOutput(DelayId, ...)` 为 false；全程遥测有限，已注册载具数为 1。
+
+通过标准：主图低/高/回落三阶段输出与加速度断言成立；Delay 递推有界并收敛到 0.8 容差 0.04；无 Delay 环拒绝且旧图/输出保活；JSON 确定往返；七类非法文档与两类非法 JSON 均原子拒绝；清除 API 生效。
+
+注：本机未安装 UE 5.8，T35 尚未编译运行；推力加速度阈值（保守下限 0.8 m/s 增量/0.45 s；设计值约 6000 N / 1000 kg = 6 m/s²，输出 0.75 > 0.5 仅作电平置位）与收敛时限待 UE 实测校准。
+
+### T36 控制图第二切片
+
+单台空中静置载具（`ChassisMassKg=1000`，无气动/原生悬挂、重力关闭、初始零速）上先执行不依赖组件的直接求值/校验检查，再通过组件验证控制图第二切片：
+
+- 直接求值（Math/Logic/Control/FSM）：常量图直接验证 Subtract、Divide（含零与近零分母输出 0）、Min、Max、Abs、Sin、Cos、Remap（钳制高/低、线性、默认恒等）、Curve（分段线性、两端钳制）；输入图验证 `WheelSpeed`/`SlipRatio`/`SlipAngle`；`Sensor` 节点验证同名传感器取值、缺失/NaN/Inf 与空表回退 0；状态图序列验证 And/Or/Not、Hysteresis、Latch（复位优先）、Timer（持续高电平累计后才置 1）、Counter（上升沿计数、限幅与复位到 Initial）、Sequencer（上升沿循环）；Control 验证 Memory 反馈断点（输出上一拍输入）、RateLimit、Filter 与 StateMachine（按转移数组顺序、单次求值至多一次转移、当前状态输出与初始状态）。
+- 校验与 JSON：非法 Curve（X 非严格递增）与非法 StateMachine 转移（越界或非法输入编号）被 `Validate` 拒绝；JSON 严格读取拒绝未知/缺失/重复/错误类型/非整数/非有限/尾随字段与非法字段放置（如非 StateMachine 携带 `transitions`），规范写出与再读取往返一致且保持 `transitions` 顺序；旧 T35 风格（无 `sensor`/`transitions`）JSON 仍可接受。
+- 迁移与重置：同 StableId + 同运算热替换时，PID 跨增益保留状态；Delay 仅 `Steps` 不变时保留缓冲/游标；Filter/RateLimit/Timer/Counter/Sequencer/Hysteresis 仅相关参数一致时保留；StateMachine 仅 `States`/`InitialState`/`transitions` 完全一致时保留，否则重置到 InitialState；Memory/Latch 状态长度匹配时保留；其余匹配节点保留输出；移除/新增节点按初始值；`ClearControlGraph` 后无图。
+- 组件传感器 API：`SetControlSensor(T36Sensor, 0.75)` 成功并驱动 `Sensor` 节点输出 0.75；`NAME_None`、超长名称、NaN、+Inf 写入均返回 false、记录 `GetLastControlGraphError()` 且保留已有值 0.75；随后覆盖写 0.25 生效。`ClearControlSensor` 首次返回 true、再次返回 false；`ClearControlSensors` 清空全部键，Sensor 输出回落到 0。
+- 组件轮端遥测：提交读取 `WheelSpeed`/`SlipRatio`/`SlipAngle` 的图，输出有限且非负，并与组件 `GetWheelStates()` 的有限 `SurfaceSpeed` 均值、|`SlipRatio`| 最大值、|`SlipAngleDegrees`| 最大值在容差内一致。
+- 组件原子拒绝与 JSON 往返：提交非法 Curve、非法转移 StateMachine、未知运算、悬垂边端点、重复节点 StableId、重复输出通道及 NaN/+Inf 参数文档均返回 false、错误非空、`HasControlGraph()` 保持 true、已接受图与 Sensor 输出保活；`TrySaveControlGraphJson` 输出含 `sensor` 且 `TryLoadControlGraphJson` 可回读；非法 JSON（未知顶层字段、错误类型/缺失 sensor 字段、非 Sensor 节点携带 sensor、非 StateMachine 携带 transitions、分数/越界/缺失 transition 输入、截断与畸形 JSON）均被原子拒绝且不改变已接受图、错误记录与输出。
+- 清理与遥测：所有阶段遥测有限；已注册载具数为 1。
+
+通过标准：直接求值与状态序列输出在容差内符合设计；传感器合法/非法写入、覆盖与清除语义成立；轮端派生输入与组件遥测一致；迁移保留与参数/转移变化时的确定性重置符合预期；所有非法文档/JSON 原子拒绝且旧图、状态、输出与错误状态保活；`ClearControlGraph` 生效。
+
+注：本机未安装 UE 5.8，T36 尚未编译运行；纯求值与组件轮端遥测对比容差为初值，待 UE 5.8 实测校准。
+
 ## 5. 数据回传
 
 每个测试至少保留：
@@ -453,8 +568,11 @@ MSYS_NO_PATHCONV=1 "<UE>/Engine/Binaries/Win64/UnrealEditor-Cmd.exe" \
 
 - `VehicleEditor Win64 Development`：Succeeded
 - `Vehicle Win64 Development`：Succeeded
-- `cargo test`：72 passed
-- 自动化 T0–T24：25/25 PASS，无 `LogCirrova` Warning/Error
+- `cargo test`：94 passed（ABI 7 与状态快照后；此前 T0–T28 基线为 82 passed）
+- 自动化 T0–T28：29/29 PASS，无 `LogCirrova` Warning/Error（ABI 7 前基线）
+- T29–T36 与 ABI 7 / 模块描述符 / PTO 锚点 / 控制图第一、第二切片改动后的 UE 全量回归待在装有 UE 5.8 的环境复跑
+- T33（模块描述符与参数 schema）与 T34（螺旋桨双模式/PTO 锚点）尚未在本机 UE 编译或运行；待安装 UE 5.8 后纳入全量回归
+- T35（控制图第一切片）与 T36（控制图第二切片）尚未在本机 UE 编译或运行；控制图文档/编译/求值/组件接入、传感器 API 与 T35/T36 阈值均待 UE 5.8 实测确认
 - 无头运行：4 车 16 个轮胎约束槽、8 车 32 个，物理步平均 0.08 ms、峰值 < 1 ms
 - 启动：原生悬挂 4/4、AWD 前轴 2 / 后轴 2、圆柱包络、松弛 0.30 m、气动启用、位置迭代 8
 - 默认关卡冒烟（旧）仍可用于初始化链路检查：2 辆车、约束槽 8、步墙钟 0.05–0.29 ms
@@ -480,5 +598,8 @@ MSYS_NO_PATHCONV=1 "<UE>/Engine/Binaries/Win64/UnrealEditor-Cmd.exe" \
 - 手刹扭矩独立于脚刹基础容量（转向节容量取二者较大值）；默认仅后轴。需要更大手刹力矩时调高 `MaxHandbrakeTorque`。
 - 发动机制动曲线由适配层注入（启用时 liminal 内置线性制动置 0）；仅油门关闭且转速高于怠速时生效，不建模缸压/温度。
 - 换挡瞬态尚未建模：挡位信号直接切换传动比，无离合器接合过程。
-- FluidFuel 与能耗/热模型未实现：liminal 缺少单元逐物理步状态钩子，需 ABI 4 与发动机燃料门控设计；待燃料玩法需求明确后实施。
+- FluidFuel 与能耗/热模型未实现：liminal ABI 4/7 已用于通用外部模块、执行模式与状态快照；FluidFuel 仍需单元逐物理步状态钩子与发动机燃料门控；待燃料玩法需求明确后实施。
+- ABI 7 的执行模式、能力协商已接入 Cirrova 模块注册表与组合体编译（描述符与参数 schema 同步、`GetModuleExecutionMode` 查询），状态快照尚未接入载具存档流程；T33 覆盖描述符与参数 schema，T34 覆盖螺旋桨轴/信号双模式与 PTO 锚点，T35 覆盖控制图第一切片，T36 覆盖控制图第二切片，但本机无 UE 5.8 均未运行。
+- 宿主控制图为第二切片：已覆盖完整输入/主题传感器、Math/Logic/Control 运算（含 Memory/RateLimit/Filter）与有限状态机；尚无图形化编辑器、控制图状态持久化/网络同步与完整状态快照接入；Output 仍只能映射到载具已存在的命名触发通道（无模拟量/模块参数输出）；T35/T36 阈值待 UE 实测校准。
+- `Propeller` 首版由 `PreSolve` 使用上一步轴角速度预测推力与负载扭矩；负载扭矩写入轴端口后在下一 liminal 一维步消费，外力回退子步在首个子步施加该扭矩；首版无无源模式（未接轴且未触发时零输出）。
 - 未包含网络同步、回放与游戏侧视觉/音频。
