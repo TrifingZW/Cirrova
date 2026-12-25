@@ -1669,6 +1669,10 @@ void FCirrovaControlGraph::Evaluate(const float DeltaTime, const FCirrovaControl
 		}
 		Node.Op->Evaluate(Node, InputValues, Sanitized, DeltaTime);
 		if (!FMath::IsFinite(Node.Output)) { Node.Output = 0.0f; }
+		for (float& StateValue : Node.State)
+		{
+			if (!FMath::IsFinite(StateValue)) { StateValue = 0.0f; }
+		}
 	}
 
 	for (int32 Index = 0; Index < NodeCount; ++Index)
