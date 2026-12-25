@@ -313,8 +313,8 @@ void UCirrovaVehicleComponent::BeginPlay()
 	}
 
 	UCirrovaSchedulerSubsystem* Scheduler = GetWorld()
-		                                        ? GetWorld()->GetSubsystem<UCirrovaSchedulerSubsystem>()
-		                                        : nullptr;
+		? GetWorld()->GetSubsystem<UCirrovaSchedulerSubsystem>()
+		: nullptr;
 	if (!Scheduler)
 	{
 		UE_LOG(LogCirrova, Error, TEXT("Cirrova 载具组件：未找到调度器子系统，组件已停用。"));
@@ -410,8 +410,8 @@ void UCirrovaVehicleComponent::BeginPlay()
 void UCirrovaVehicleComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	if (UCirrovaSchedulerSubsystem* Scheduler = GetWorld()
-		                                            ? GetWorld()->GetSubsystem<UCirrovaSchedulerSubsystem>()
-		                                            : nullptr) { Scheduler->UnregisterVehicle(this); }
+		? GetWorld()->GetSubsystem<UCirrovaSchedulerSubsystem>()
+		: nullptr) { Scheduler->UnregisterVehicle(this); }
 
 	ModuleAssembly.Reset();
 	AppliedModuleRevision = 0;
@@ -454,14 +454,14 @@ void UCirrovaVehicleComponent::TickComponent(
 
 	if (!bDrawDebug || !ChassisPrimitive.IsValid()) { return; }
 
-		const FTransform ChassisToWorld = ChassisPrimitive->GetComponentTransform();
-		for (int32 Index = 0; Index < WheelStates.Num(); ++Index)
-		{
-			const FVector MountWorld = WheelMountLocations.IsValidIndex(Index)
-				                           ? ChassisToWorld.TransformPosition(WheelMountLocations[Index])
-				                           : ChassisToWorld.GetLocation();
-			DrawWheelDebug(WheelStates[Index], MountWorld, ChassisToWorld);
-		}
+	const FTransform ChassisToWorld = ChassisPrimitive->GetComponentTransform();
+	for (int32 Index = 0; Index < WheelStates.Num(); ++Index)
+	{
+		const FVector MountWorld = WheelMountLocations.IsValidIndex(Index)
+			? ChassisToWorld.TransformPosition(WheelMountLocations[Index])
+			: ChassisToWorld.GetLocation();
+		DrawWheelDebug(WheelStates[Index], MountWorld, ChassisToWorld);
+	}
 }
 
 void UCirrovaVehicleComponent::SetThrottle(float Value)
@@ -1851,7 +1851,6 @@ bool UCirrovaVehicleComponent::BuildTopology(FCirrovaVehicleRuntime& Runtime)
 	ModuleAssembly = MoveTemp(Assembly);
 	return true;
 }
-
 
 bool UCirrovaVehicleComponent::ReadSpatialLinks(
 	FCirrovaVehicleRuntime& Runtime,

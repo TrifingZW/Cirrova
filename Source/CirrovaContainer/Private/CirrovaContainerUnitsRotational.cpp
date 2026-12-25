@@ -8,7 +8,6 @@
 
 namespace CirrovaContainer
 {
-
 	FEngine::FEngine(const float InMaxTorque, const float InMaxAngularVelocity, const float Inertia)
 		: FEngine(FEngineParams::Make(InMaxTorque, InMaxAngularVelocity, Inertia))
 	{
