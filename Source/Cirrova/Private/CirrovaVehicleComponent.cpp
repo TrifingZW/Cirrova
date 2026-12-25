@@ -790,10 +790,14 @@ bool UCirrovaVehicleComponent::IsGrounded() const { return bWasGrounded; }
 
 void UCirrovaVehicleComponent::ProduceAsyncInput(FCirrovaVehicleAsyncInput& Out, const float DeltaTime)
 {
-	Out.Throttle = ThrottleInput;
-	Out.Steering = SteeringInput;
-	Out.Brake = BrakeInput;
-	Out.Handbrake = HandbrakeInput;
+	const auto ClampFinite = [](const float Value, const float Min, const float Max)
+	{
+		return FMath::IsFinite(Value) ? FMath::Clamp(Value, Min, Max) : 0.0f;
+	};
+	Out.Throttle = ClampFinite(ThrottleInput, 0.0f, 1.0f);
+	Out.Steering = ClampFinite(SteeringInput, -1.0f, 1.0f);
+	Out.Brake = ClampFinite(BrakeInput, 0.0f, 1.0f);
+	Out.Handbrake = ClampFinite(HandbrakeInput, 0.0f, 1.0f);
 	Out.Gear = GearInput;
 	Out.BlockingObjects.Reset();
 
@@ -801,10 +805,10 @@ void UCirrovaVehicleComponent::ProduceAsyncInput(FCirrovaVehicleAsyncInput& Out,
 	if (ControlGraph.IsValid())
 	{
 		FCirrovaControlInputs Inputs;
-		Inputs.Throttle = ThrottleInput;
-		Inputs.Steer = SteeringInput;
-		Inputs.Brake = BrakeInput;
-		Inputs.Handbrake = HandbrakeInput;
+		Inputs.Throttle = Out.Throttle;
+		Inputs.Steer = Out.Steering;
+		Inputs.Brake = Out.Brake;
+		Inputs.Handbrake = Out.Handbrake;
 		Inputs.Gear = static_cast<float>(GearInput);
 		Inputs.EngineRPM = GetEngineRPM();
 		Inputs.Speed = ChassisPrimitive.IsValid()
