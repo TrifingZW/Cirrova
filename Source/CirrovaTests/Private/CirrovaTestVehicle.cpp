@@ -1,8 +1,6 @@
 #include "CirrovaTestVehicle.h"
 
-#include "CirrovaLog.h"
 #include "Components/BoxComponent.h"
-#include "Engine/World.h"
 #include "PhysicsEngine/BodyInstance.h"
 
 ACirrovaTestVehicle::ACirrovaTestVehicle()
