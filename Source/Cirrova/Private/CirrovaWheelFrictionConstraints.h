@@ -188,6 +188,7 @@ public:
 		);
 	}
 
+	/** Chaos 索引约束句柄的 SetEnabled 会回调此入口。 */
 	void SetConstraintEnabled(int32 ConstraintIndex, bool bEnabled);
 	bool IsConstraintEnabled(int32 ConstraintIndex) const;
 
