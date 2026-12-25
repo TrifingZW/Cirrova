@@ -1,5 +1,6 @@
 #pragma once
 
+#include "CirrovaMountedForce.h"
 #include "CirrovaModule.h"
 #include "CirrovaModuleConfig.h"
 
@@ -7,28 +8,30 @@ struct FCirrovaMountedThrust
 {
 	explicit FCirrovaMountedThrust(const FCirrovaModuleConfig& Config)
 		: Axis(Config.LocalTransform.GetUnitAxis(EAxis::X))
-		, MountCm(Config.LocalTransform.GetLocation())
+		, Mount(Config)
 		, ThrustN(FMath::Clamp(Config.GetParameter(TEXT("ThrustN"), 0.0f), 0.0f, 1.0e7f))
 	{
 	}
 
 	bool Apply(const FCirrovaModuleContext& Context, FCirrovaCommandBuffer& Commands, double StepFraction = 1.0) const
 	{
-		const FVector Direction = Context.ChassisToWorld.TransformVectorNoScale(Axis).GetSafeNormal();
-		if (ThrustN <= 0.0f || Direction.IsNearlyZero())
+		if (!FCirrovaMountedForce::IsUsableStep(Context)
+			|| ThrustN <= 0.0f
+			|| !FMath::IsFinite(StepFraction)
+			|| StepFraction <= 0.0)
 		{
 			return false;
 		}
-		Commands.AddForce(
-			Direction * (ThrustN * StepFraction),
-			Context.ChassisToWorld.TransformPosition(MountCm),
-			Context.ModuleIndex
-		);
-		return true;
+		const FVector Direction = Context.ChassisToWorld.TransformVectorNoScale(Axis).GetSafeNormal();
+		if (Direction.IsNearlyZero())
+		{
+			return false;
+		}
+		return Mount.TrySubmit(Context, Commands, Direction * (ThrustN * StepFraction));
 	}
 
 private:
 	FVector Axis;
-	FVector MountCm;
+	FCirrovaMountedForce Mount;
 	float ThrustN;
 };
