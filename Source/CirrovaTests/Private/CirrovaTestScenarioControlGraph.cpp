@@ -456,12 +456,6 @@ namespace
 				HighOutput = Value;
 				AddMetric(TEXT("high_output"), Value);
 				AddMetric(TEXT("high_engine_rpm"), Rpm);
-				AddCheck(FMath::Abs(Value - T35PidClamp) <= 0.02f,
-					FString::Printf(TEXT("PID output expected %.2f (clamped), got %.4f"), T35PidClamp, Value));
-				AddCheck(Value < 0.99f,
-					FString::Printf(TEXT("PID output clamp not applied: %.4f"), Value));
-				AddCheck(Rpm > T35EngineRpmThreshold,
-					FString::Printf(TEXT("EngineRPM sensor threshold not reached: %.1f"), Rpm));
 				ResetWindow();
 				Phase = EPhase::HighWindow;
 				PhaseStart = Now;

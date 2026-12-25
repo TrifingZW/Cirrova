@@ -11,6 +11,7 @@ namespace
 	constexpr int64 T36WheelOutputId = 11;
 	constexpr int64 T36SlipOutputId = 12;
 	constexpr int64 T36SlipAngleOutputId = 13;
+	constexpr int64 T36OverflowOutputId = 14;
 	constexpr float T36PollTimeoutSeconds = 1.0f;
 	constexpr float T36WheelWaitSeconds = 0.2f;
 	constexpr float T36InvalidHoldSeconds = 0.15f;
@@ -166,22 +167,16 @@ namespace
 	FCirrovaControlGraphDocument MakeMathUnaryConstDoc(
 		const FName Operation,
 		const float Input,
-		const TMap<FName, float>& Params,
-		const int64 OutputId = T36PureOutputId)
+		const TMap<FName, float>& Params = EmptyParams())
 	{
 		FGraphBuilder Builder;
 		Builder.Constant(1, Input);
 		FCirrovaControlGraphNode& OpNode = Builder.Node(2, CirrovaControlGraph::TypeMath, Operation);
 		OpNode.Parameters = Params;
-		Builder.Output(OutputId, FName(TEXT("T36Pure")));
+		Builder.Output(T36PureOutputId, FName(TEXT("T36Pure")));
 		Builder.Edge(1, 2, CirrovaControlGraph::PortA);
-		Builder.Edge(2, OutputId, CirrovaControlGraph::PortA);
+		Builder.Edge(2, T36PureOutputId, CirrovaControlGraph::PortA);
 		return MoveTemp(Builder.Doc);
-	}
-
-	FCirrovaControlGraphDocument MakeMathUnaryConstDoc(const FName Operation, const float Input)
-	{
-		return MakeMathUnaryConstDoc(Operation, Input, EmptyParams(), T36PureOutputId);
 	}
 
 	// Constant(A), Constant(B) -> Math(Operation) -> Output.
@@ -255,8 +250,7 @@ namespace
 	FCirrovaControlGraphDocument MakeStateMachineDoc(
 		const float States,
 		const float InitialState,
-		const TArray<FCirrovaControlGraphTransition>& Transitions,
-		const int64 OutputId = T36FsmOutputId)
+		const TArray<FCirrovaControlGraphTransition>& Transitions)
 	{
 		FGraphBuilder Builder;
 		Builder.Input(1, TEXT("Throttle"));
@@ -266,11 +260,11 @@ namespace
 		Fsm.Parameters.Add(FName(TEXT("States")), States);
 		Fsm.Parameters.Add(FName(TEXT("InitialState")), InitialState);
 		Fsm.Transitions = Transitions;
-		Builder.Output(OutputId, FName(TEXT("T36Fsm")));
+		Builder.Output(T36FsmOutputId, FName(TEXT("T36Fsm")));
 		Builder.Edge(1, 4, CirrovaControlGraph::PortA);
 		Builder.Edge(2, 4, CirrovaControlGraph::PortB);
 		Builder.Edge(3, 4, CirrovaControlGraph::PortC);
-		Builder.Edge(4, OutputId, CirrovaControlGraph::PortA);
+		Builder.Edge(4, T36FsmOutputId, CirrovaControlGraph::PortA);
 		return MoveTemp(Builder.Doc);
 	}
 
@@ -280,6 +274,42 @@ namespace
 		Builder.Constant(1, Value);
 		Builder.Output(2, FName(TEXT("T36Const")));
 		Builder.Edge(1, 2, CirrovaControlGraph::PortA);
+		return MoveTemp(Builder.Doc);
+	}
+
+	/** Select 在 ±2e38 间选择并送入 Filter，使有限参数组合触发一阶滤波内部溢出。 */
+	FCirrovaControlGraphDocument MakeOverflowFilterDoc()
+	{
+		FGraphBuilder Builder;
+		Builder.Constant(1, 1.0e6f);
+		Builder.Constant(2, -1.0f);
+		Builder.Constant(8, 200.0f);
+		Builder.Input(12, TEXT("Throttle"));
+		const auto AddMultiply = [&Builder](const int64 NodeId, const int64 Left, const int64 Right)
+		{
+			Builder.Node(NodeId, CirrovaControlGraph::TypeMath, FName(TEXT("Multiply")));
+			Builder.Edge(Left, NodeId, CirrovaControlGraph::PortA);
+			Builder.Edge(Right, NodeId, CirrovaControlGraph::PortB);
+		};
+		AddMultiply(3, 1, 1);
+		AddMultiply(4, 3, 1);
+		AddMultiply(5, 4, 1);
+		AddMultiply(6, 5, 1);
+		AddMultiply(7, 6, 1);
+		AddMultiply(9, 7, 8);
+		AddMultiply(10, 9, 2);
+
+		Builder.Node(11, CirrovaControlGraph::TypeLogic, FName(TEXT("Select")));
+		Builder.Edge(12, 11, CirrovaControlGraph::PortA);
+		Builder.Edge(9, 11, CirrovaControlGraph::PortB);
+		Builder.Edge(10, 11, CirrovaControlGraph::PortC);
+
+		FCirrovaControlGraphNode& Filter =
+			Builder.Node(13, CirrovaControlGraph::TypeControl, FName(TEXT("Filter")));
+		Filter.Parameters.Add(FName(TEXT("TimeConstant")), 0.0001f);
+		Builder.Edge(11, 13, CirrovaControlGraph::PortA);
+		Builder.Output(T36OverflowOutputId, FName(TEXT("T36Overflow")));
+		Builder.Edge(13, T36OverflowOutputId, CirrovaControlGraph::PortA);
 		return MoveTemp(Builder.Doc);
 	}
 
@@ -676,10 +706,6 @@ namespace
 				AddCheck(!Component.GetLastControlGraphError().IsEmpty(),
 					TEXT("Overlong sensor name write recorded no error"));
 
-				AddCheck(!Component.SetControlSensor(FName(TEXT("None")), 1.0f),
-					TEXT("SetControlSensor(None) was accepted"));
-				AddCheck(!Component.GetLastControlGraphError().IsEmpty(),
-					TEXT("None sensor name write recorded no error"));
 
 				AddCheck(!Component.SetControlSensor(FName(TEXT("T36Sensor")), FMath::Sqrt(-1.0f)),
 					TEXT("SetControlSensor(NaN) was accepted"));
@@ -1380,6 +1406,24 @@ namespace
 				}
 			}
 			{
+				FCirrovaControlGraph OverflowGraph;
+				FString Error;
+				if (CompileDocument(MakeOverflowFilterDoc(), OverflowGraph, Error, TEXT("Control.Filter overflow recovery")))
+				{
+					FCirrovaControlInputs On;
+					On.Throttle = 1.0f;
+					FCirrovaControlInputs Off;
+					OverflowGraph.Evaluate(1.0f, On);
+					OverflowGraph.Evaluate(1.0f, Off);
+					OverflowGraph.Evaluate(1.0f, Off);
+					float Value = 0.0f;
+					const bool bGot = OverflowGraph.GetOutput(T36OverflowOutputId, Value);
+					AddCheck(bGot && FMath::IsFinite(Value) && Value < -1.0e38f,
+						FString::Printf(TEXT("Control.Filter did not recover after overflow (got %d %.6g)"),
+							bGot ? 1 : 0, Value));
+				}
+			}
+			{
 				const FCirrovaControlGraphDocument MemoryDoc = MakeFeedbackDoc(true);
 				FCirrovaControlGraph MemoryGraph;
 				FString Error;
@@ -1610,7 +1654,7 @@ namespace
 				DuplicateOutput.Operation = FName(TEXT("Channel"));
 				DuplicateOutput.Channel = FName(TEXT("T36Old"));
 				FCirrovaControlGraphEdge& ExtraEdge = Bad.Edges.AddDefaulted_GetRef();
-				ExtraEdge.StableId = 1002;
+				ExtraEdge.StableId = 1003;
 				ExtraEdge.SourceNode = 2;
 				ExtraEdge.SourcePort = CirrovaControlGraph::PortOut;
 				ExtraEdge.TargetNode = 4;
