@@ -144,7 +144,8 @@ namespace
 		const float DeltaTime
 	)
 	{
-		const float Target = -FMath::Clamp(SteeringInput, -1.0f, 1.0f) * Runtime.MaxSteeringAngle;
+		const float SafeInput = FMath::IsFinite(SteeringInput) ? SteeringInput : 0.0f;
+		const float Target = -FMath::Clamp(SafeInput, -1.0f, 1.0f) * Runtime.MaxSteeringAngle;
 		if (Runtime.SteeringRateLimitRad > KINDA_SMALL_NUMBER && DeltaTime > 0.0f)
 		{
 			const float MaxDelta = Runtime.SteeringRateLimitRad * DeltaTime;
@@ -209,8 +210,12 @@ namespace
 		const FCirrovaVehicleAsyncInput& Input
 	)
 	{
-		const float Brake = FMath::Clamp(Input.Brake, 0.0f, 1.0f);
-		const float Handbrake = FMath::Clamp(Input.Handbrake, 0.0f, 1.0f);
+		const float Brake = FMath::IsFinite(Input.Brake)
+			? FMath::Clamp(Input.Brake, 0.0f, 1.0f)
+			: 0.0f;
+		const float Handbrake = FMath::IsFinite(Input.Handbrake)
+			? FMath::Clamp(Input.Handbrake, 0.0f, 1.0f)
+			: 0.0f;
 		for (int32 Index = 0; Index < Runtime.Wheels.Num(); ++Index)
 		{
 			FCirrovaWheelRuntime& Wheel = Runtime.Wheels[Index];
@@ -375,7 +380,9 @@ namespace
 		}
 
 		const float SpeedMs = LinearVelocity.Size() * CentimeterToMeter;
-		const float Brake = FMath::Clamp(BrakeInput, 0.0f, 1.0f);
+		const float Brake = FMath::IsFinite(BrakeInput)
+			? FMath::Clamp(BrakeInput, 0.0f, 1.0f)
+			: 0.0f;
 		for (int32 Index = 0; Index < Runtime.Wheels.Num(); ++Index)
 		{
 			const FCirrovaWheelRuntime& Wheel = Runtime.Wheels[Index];
@@ -629,7 +636,8 @@ namespace
 				);
 				if (bHit)
 				{
-					if (!IsFiniteVector(Hit.WorldNormal)
+					if (!IsFiniteVector(Hit.WorldPosition)
+						|| !IsFiniteVector(Hit.WorldNormal)
 						|| !IsGroundContactNormal(Hit.WorldNormal, ChassisUp))
 					{
 						bHit = false;
@@ -957,6 +965,10 @@ namespace
 		Wheel.SurfaceSpeed = Wheel.Omega * Wheel.Radius;
 		Wheel.bTireConstraintApplied = false;
 		Wheel.bWheelLocked = false;
+		Wheel.LongitudinalImpulse = 0.0f;
+		Wheel.LateralImpulse = 0.0f;
+		Wheel.ImpulseWindow = 0.0f;
+		Wheel.ConstraintWheelInverseMass = 0.0f;
 		if (!Wheel.bInContact || Wheel.NormalLoad <= 0.0f) { return; }
 
 		const float LongitudinalSpeed = Wheel.ContactLongitudinalSpeed;
@@ -1467,9 +1479,15 @@ namespace
 		// 驾驶输入正值为左转；容器车辆坐标系 X=右，转向信号正值为右转，故取反。
 		// 参考转向角受速率限制；阿克曼转角逐轮计算，信号逐轮直写。
 		UpdateSteeringAngle(Runtime, Input.Steering, DeltaTime);
-		const float BrakeInput = FMath::Clamp(Input.Brake, 0.0f, 1.0f);
-		Runtime.LastThrottleInput = FMath::Clamp(Input.Throttle, 0.0f, 1.0f);
-		Runtime.LastSteeringInput = FMath::Clamp(Input.Steering, -1.0f, 1.0f);
+		const float BrakeInput = FMath::IsFinite(Input.Brake)
+			? FMath::Clamp(Input.Brake, 0.0f, 1.0f)
+			: 0.0f;
+		Runtime.LastThrottleInput = FMath::IsFinite(Input.Throttle)
+			? FMath::Clamp(Input.Throttle, 0.0f, 1.0f)
+			: 0.0f;
+		Runtime.LastSteeringInput = FMath::IsFinite(Input.Steering)
+			? FMath::Clamp(Input.Steering, -1.0f, 1.0f)
+			: 0.0f;
 		// ABS/TCS 逐轮调制：输入为上一步遥测，物理线程每步更新。
 		UpdateTractionControls(Runtime, LinearVelocity, BrakeInput, DeltaTime);
 		// 逐轮制动信号与容量：脚刹（含 ABS 调制）与手刹取较大值。
@@ -1618,30 +1636,33 @@ namespace
 			{
 				const float DynamicPressure =
 					0.5f * Runtime.AeroAirDensity * Speed * Speed;
-				const FVector DragForce = -VelocityMs.GetSafeNormal()
-					* (DynamicPressure * Runtime.AeroDragCoefficient * Runtime.AeroFrontalArea);
-				const FVector Downforce = -ChassisToWorld.GetUnitAxis(EAxis::Z)
-					* (DynamicPressure * Runtime.AeroDownforceCoefficient * Runtime.AeroFrontalArea);
-				const FVector CenterOfPressureWorld =
-					ChassisToWorld.TransformPosition(Runtime.AeroCenterOfPressure);
-
-				auto ApplyAeroForce = [&Particle, &CenterOfMassChaos](
-					const FVector& Force,
-					const FVector& Position
-				)
+				if (FMath::IsFinite(DynamicPressure))
 				{
-					if (Force.IsNearlyZero()) { return; }
-					const FVec3 ForceChaos(Force * MeterToCentimeter);
-					const FVec3 TorqueChaos = FVec3::CrossProduct(
-						FVec3(Position) - CenterOfMassChaos,
-						ForceChaos
-					);
-					Particle.AddForce(ForceChaos);
-					Particle.AddTorque(TorqueChaos);
-				};
+					const FVector DragForce = -VelocityMs.GetSafeNormal()
+						* (DynamicPressure * Runtime.AeroDragCoefficient * Runtime.AeroFrontalArea);
+					const FVector Downforce = -ChassisToWorld.GetUnitAxis(EAxis::Z)
+						* (DynamicPressure * Runtime.AeroDownforceCoefficient * Runtime.AeroFrontalArea);
+					const FVector CenterOfPressureWorld =
+						ChassisToWorld.TransformPosition(Runtime.AeroCenterOfPressure);
 
-				ApplyAeroForce(DragForce, FVector(CenterOfMassChaos));
-				ApplyAeroForce(Downforce, CenterOfPressureWorld);
+					auto ApplyAeroForce = [&Particle, &CenterOfMassChaos](
+						const FVector& Force,
+						const FVector& Position
+					)
+					{
+						if (!IsFiniteVector(Force) || Force.IsNearlyZero()) { return; }
+						const FVec3 ForceChaos(Force * MeterToCentimeter);
+						const FVec3 TorqueChaos = FVec3::CrossProduct(
+							FVec3(Position) - CenterOfMassChaos,
+							ForceChaos
+						);
+						Particle.AddForce(ForceChaos);
+						Particle.AddTorque(TorqueChaos);
+					};
+
+					ApplyAeroForce(DragForce, FVector(CenterOfMassChaos));
+					ApplyAeroForce(Downforce, CenterOfPressureWorld);
+				}
 			}
 		}
 
@@ -1733,7 +1754,7 @@ namespace
 				const FVector& Position
 			)
 			{
-				if (Force.IsNearlyZero()) { return; }
+				if (!IsFiniteVector(Force) || Force.IsNearlyZero()) { return; }
 				const FVec3 ForceChaos(Force);
 				const FVec3 TorqueChaos = FVec3::CrossProduct(
 					FVec3(Position) - CenterOfMassChaos,
@@ -1913,7 +1934,7 @@ void FCirrovaAsyncCallback::OnPreSimulate_Internal()
 	if (!Input) { return; }
 
 	const float DeltaTime = GetDeltaTime_Internal();
-	if (DeltaTime <= 0.0f) { return; }
+	if (!FMath::IsFinite(DeltaTime) || DeltaTime <= 0.0f) { return; }
 
 	// 输出统一在 PostSolve 产出；此处清空避免求解未收尾时残留上一物理步数据。
 	FCirrovaAsyncOutput& Output = GetProducerOutputData_Internal();
