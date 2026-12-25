@@ -106,17 +106,16 @@ void CirrovaTest::GetScenarioNames(TArray<FString>& OutNames)
 		TEXT("T23"),
 		TEXT("T24"),
 		TEXT("T25"),
-		TEXT("T26"),
 		TEXT("T27"),
 		TEXT("T28"),
 		TEXT("T29"),
 		TEXT("T30"),
 		TEXT("T31"),
-		TEXT("T32"),
 		TEXT("T33"),
 		TEXT("T34"),
 		TEXT("T35"),
-		TEXT("T36")
+		TEXT("T36"),
+		TEXT("CORE")
 	};
 }
 
@@ -129,6 +128,7 @@ bool CirrovaTest::IsKnownScenario(const FString& Name)
 
 TUniquePtr<FCirrovaTestScenario> CirrovaTest::CreateScenario(const FString& Name)
 {
+	if (Name == TEXT("CORE")) { return CreateCoreSelfTestScenario(); }
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateStaticScenario(Name)) { return Scenario; }
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateSlopeScenario(Name)) { return Scenario; }
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateDrivetrainScenario(Name)) { return Scenario; }
@@ -139,7 +139,6 @@ TUniquePtr<FCirrovaTestScenario> CirrovaTest::CreateScenario(const FString& Name
 	if (Name == TEXT("T28")) { return CreateModuleEditScenario(); }
 	if (Name == TEXT("T29")) { return CreateModuleGraphScenario(); }
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateDistributedScenario(Name)) { return Scenario; }
-	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateAbi7Scenario(Name)) { return Scenario; }
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateModuleSchemaScenario(Name)) { return Scenario; }
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreatePropellerScenario(Name)) { return Scenario; }
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateControlGraphScenario(Name)) { return Scenario; }

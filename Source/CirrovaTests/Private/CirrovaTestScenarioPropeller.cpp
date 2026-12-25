@@ -1,6 +1,6 @@
 #include "CirrovaTestScenarios.h"
 
-#include "CirrovaLiminalApi.h"
+#include "CirrovaContainerTypes.h"
 #include "CirrovaModuleGraphDocument.h"
 
 namespace
@@ -22,9 +22,9 @@ namespace
 	constexpr double T34RpmMargin = 1.0;
 
 	constexpr uint32 T34EffectorMask =
-		1u << static_cast<uint32>(ELiminalExecutionClass::Effector);
+		1u << static_cast<uint32>(CirrovaContainer::EExecutionClass::Effector);
 	constexpr uint32 T34DrivetrainMask =
-		1u << static_cast<uint32>(ELiminalExecutionClass::Drivetrain1D);
+		1u << static_cast<uint32>(CirrovaContainer::EExecutionClass::Drivetrain1D);
 	constexpr uint32 T34ShaftMask = T34DrivetrainMask | T34EffectorMask;
 
 	constexpr int64 T34SignalAssemblyId = 3401;

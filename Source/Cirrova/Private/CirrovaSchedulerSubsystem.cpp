@@ -114,7 +114,7 @@ void UCirrovaSchedulerSubsystem::PostInitialize()
 
 void UCirrovaSchedulerSubsystem::Deinitialize()
 {
-	// 先摘除物理回调，再释放运行态，避免物理线程访问已销毁的 liminal 句柄。
+	// 先摘除物理回调，再释放运行态，避免物理线程访问已销毁的仿真器。
 	UnbindEvent();
 
 	for (FRegisteredVehicle& Entry : Vehicles)
@@ -144,7 +144,7 @@ bool UCirrovaSchedulerSubsystem::RegisterVehicle(
 	TUniquePtr<FCirrovaVehicleRuntime> Runtime
 )
 {
-	if (!Component || !Runtime || !Runtime->Graph || !Runtime->Graph->Handle || !AsyncCallback) { return false; }
+	if (!Component || !Runtime || !Runtime->Graph || !Runtime->Graph->Simulator || !AsyncCallback) { return false; }
 
 	FRegisteredVehicle& Entry = Vehicles.AddDefaulted_GetRef();
 	Entry.Component = Component;
@@ -213,7 +213,7 @@ void UCirrovaSchedulerSubsystem::ReleasePendingRuntimes()
 {
 	if (PendingRelease.IsEmpty()) { return; }
 
-	// 物理线程可能仍在执行在飞帧：销毁命令入队到求解器，避免跨线程释放 liminal 句柄。
+	// 物理线程可能仍在执行在飞帧：销毁命令入队到求解器，避免跨线程释放仿真器。
 	Chaos::FPhysicsSolver* Solver = PhysicsScene ? PhysicsScene->GetSolver() : nullptr;
 	if (Solver)
 	{

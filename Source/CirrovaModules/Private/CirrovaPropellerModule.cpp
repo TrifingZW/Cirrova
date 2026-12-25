@@ -155,26 +155,26 @@ namespace
 
 void RegisterCirrovaPropellerModule(FCirrovaModuleRegistry& Registry)
 {
-	constexpr uint32 EffectorBit = 1u << static_cast<uint32>(ELiminalExecutionClass::Effector);
-	constexpr uint32 DrivetrainBit = 1u << static_cast<uint32>(ELiminalExecutionClass::Drivetrain1D);
+	constexpr uint32 EffectorBit = 1u << static_cast<uint32>(CirrovaContainer::EExecutionClass::Effector);
+	constexpr uint32 DrivetrainBit = 1u << static_cast<uint32>(CirrovaContainer::EExecutionClass::Drivetrain1D);
 
 	FCirrovaModuleTypeDescriptor Descriptor;
 	Descriptor.TypeId = FName(TEXT("Propeller"));
 	Descriptor.GraphTypeId = 5;
-	Descriptor.ExecutionClass = ELiminalExecutionClass::Effector;
+	Descriptor.ExecutionClass = CirrovaContainer::EExecutionClass::Effector;
 
 	// Declared order: port 0 Trigger (SignalScalar/Input), port 1 Shaft (Rotational1D/Bidirectional).
 	FCirrovaPortSchema TriggerPort;
 	TriggerPort.Name = FName(TEXT("Trigger"));
-	TriggerPort.Domain = ELiminalPortDomain::SignalScalar;
-	TriggerPort.Direction = ELiminalPortDirection::Input;
+	TriggerPort.Domain = CirrovaContainer::EDomain::SignalScalar;
+	TriggerPort.Direction = CirrovaContainer::EDirection::Input;
 	TriggerPort.MaxConnections = 1;
 	Descriptor.Ports.Add(TriggerPort);
 
 	FCirrovaPortSchema ShaftPort;
 	ShaftPort.Name = FName(TEXT("Shaft"));
-	ShaftPort.Domain = ELiminalPortDomain::Rotational1D;
-	ShaftPort.Direction = ELiminalPortDirection::Bidirectional;
+	ShaftPort.Domain = CirrovaContainer::EDomain::Rotational1D;
+	ShaftPort.Direction = CirrovaContainer::EDirection::Bidirectional;
 	ShaftPort.MaxConnections = 1;
 	Descriptor.Ports.Add(ShaftPort);
 

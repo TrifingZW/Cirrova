@@ -27,7 +27,7 @@ class CIRROVA_API UCirrovaSchedulerSubsystem : public UWorldSubsystem
 	// 已注册载具（仅游戏线程访问）。
 	TArray<FRegisteredVehicle> Vehicles;
 
-	// 已注销载具的运行态，待物理步进结束后释放 liminal 句柄。
+	// 已注销载具的运行态，待物理步进结束后释放仿真器。
 	TArray<TUniquePtr<FCirrovaVehicleRuntime>> PendingRelease;
 
 	// 注册在 Chaos Solver 上的异步回调。

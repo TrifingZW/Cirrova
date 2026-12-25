@@ -1,21 +1,24 @@
 #pragma once
 
+#include "CirrovaContainerSimulator.h"
 #include "CirrovaModuleConfig.h"
 #include "CirrovaVehicleRuntime.h"
 
+#include <memory>
+
 struct FCirrovaModuleGraphDocument;
 
-/** GT 的模块编辑会话。模板只含固定车体拓扑；发布后不再访问任何 PT 句柄或执行器状态。 */
+/** GT 的模块编辑会话。模板只含固定车体拓扑；发布后不再访问任何 PT 仿真器或执行器状态。 */
 class FCirrovaModuleAssembly final
 {
 public:
 	FCirrovaModuleAssembly() = default;
 	FCirrovaModuleAssembly(const FCirrovaModuleAssembly&) = delete;
 	FCirrovaModuleAssembly& operator=(const FCirrovaModuleAssembly&) = delete;
-	~FCirrovaModuleAssembly() { liminal_vehicle_free(BaseHandle); }
+	~FCirrovaModuleAssembly() = default;
 
-	/** 仅初始化固定动力链与空间链时使用，之后仅作 fork 的只读源。 */
-	FLiminalVehicleHandle GetBaseHandle() const { return BaseHandle; }
+	/** 固定车体拓扑模板；仅 BuildTopology 阶段写入，之后仅作 fork 的只读源。 */
+	CirrovaContainer::FSimulator* GetBase() const { return Base.get(); }
 	/** 最近一次接受的计划；PT 可以在多个 GT 修订之后才采用它。 */
 	const TSharedPtr<FCirrovaModulePlan, ESPMode::ThreadSafe>& GetPlan() const { return Plan; }
 
@@ -34,7 +37,7 @@ public:
 	/** 查询效果器上次编译解析出的执行模式与类别掩码；无匹配效应器返回 false。 */
 	bool GetResolvedMode(int64 StableId, uint32& OutModeId, uint32& OutClassMask) const;
 	/** 注册车体拓扑的轴锚点端口；在游戏线程 Submit 前调用。 */
-	void SetAnchorPort(FName Name, uint64 Port);
+	void SetAnchorPort(FName Name, CirrovaContainer::FPortId Port);
 
 private:
 	bool CompileAndPublish(const TArray<FCirrovaModuleConfig>& Candidate,
@@ -56,12 +59,13 @@ private:
 		TSharedPtr<FCirrovaModuleExecutor, ESPMode::ThreadSafe> Executor;
 	};
 
-	FLiminalVehicleHandle const BaseHandle = liminal_vehicle_new();
+	std::unique_ptr<CirrovaContainer::FSimulator> Base = std::make_unique<CirrovaContainer::FSimulator>();
 	TSharedPtr<FCirrovaModulePlan, ESPMode::ThreadSafe> Plan;
 	// 0 仅标识旧列表模式；文档身份由 Validate 保证为正。
 	int64 AssemblyId = 0;
 	TArray<FCirrovaModuleConfig> Configs;
 	TMap<int64, FInstance> Instances;
 	FInputs Inputs;
+	// 锚点端口以原始 ID 保存，避免 TMap 依赖核心 ID 的哈希特化。
 	TMap<FName, uint64> AnchorPorts;
 };

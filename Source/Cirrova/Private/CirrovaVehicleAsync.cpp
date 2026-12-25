@@ -1,5 +1,6 @@
 #include "CirrovaVehicleAsync.h"
 
+#include "CirrovaEngineSuspension.h"
 #include "CirrovaLog.h"
 #include "CirrovaWheelFrictionConstraints.h"
 #include "Chaos/PBDRigidsEvolutionGBF.h"
@@ -89,7 +90,7 @@ namespace
 	 *
 	 * 静摩擦倍率同时包含地面静/动摩擦比，供适配层在低滑移速度下使用。
 	 */
-	FLiminalTireModel MakeTireModel(
+	CirrovaEngine::FTireModel MakeTireModel(
 		const FCirrovaVehicleRuntime& Runtime,
 		const FCirrovaWheelRuntime& Wheel
 	)
@@ -104,7 +105,7 @@ namespace
 			? FMath::Sqrt(GroundStatic / GroundFriction)
 			: 1.0f;
 
-		FLiminalTireModel Model{};
+		CirrovaEngine::FTireModel Model;
 		Model.FrictionCoefficient = Runtime.TireFriction * SurfaceScale;
 		Model.LateralFrictionCoefficient = Runtime.TireFriction
 			* FMath::Clamp(Runtime.TireLateralFrictionScale, 0.0f, 2.0f)
@@ -136,7 +137,7 @@ namespace
 		return Curve.Last().Torque;
 	}
 
-	/** 参考转向角更新：驾驶输入正值为左转，liminal 信号正值为右转，故取反。 */
+	/** 参考转向角更新：驾驶输入正值为左转，容器信号正值为右转，故取反。 */
 	void UpdateSteeringAngle(
 		FCirrovaVehicleRuntime& Runtime,
 		const float SteeringInput,
@@ -162,7 +163,7 @@ namespace
 	/**
 	 * 单轮转向角：阿克曼分配按转弯半径给出内外轮差；关闭时所有可转向轮同角。
 	 *
-	 * 参考自行车模型：`tan(δ) = L / R`；liminal 约定正值为右转。
+	 * 参考自行车模型：`tan(δ) = L / R`；容器约定正值为右转。
 	 * 内侧轮用较小转弯半径，故转角幅值更大。
 	 */
 	float ComputeWheelSteeringAngle(
@@ -264,12 +265,11 @@ namespace
 	/** 发动机制动曲线注入：仅在油门关闭且转速高于怠速时施加反向扭矩。 */
 	void ApplyEngineBrakingCurve(FCirrovaVehicleRuntime& Runtime, const float ThrottleInput)
 	{
-		if (!Runtime.bUseEngineBrakingCurve || Runtime.EngineShaftPort == 0) { return; }
+		if (!Runtime.bUseEngineBrakingCurve || !Runtime.EngineShaftPort.IsValid()) { return; }
 		if (FMath::Clamp(ThrottleInput, 0.0f, 1.0f) > 0.02f) { return; }
 
 		float Omega = 0.0f;
-		if (liminal_vehicle_read_omega(Runtime.Graph->Handle, Runtime.EngineShaftPort, &Omega)
-			!= ELiminalStatus::Ok)
+		if (!Runtime.Graph->Simulator || !Runtime.Graph->Simulator->ReadOmega(Runtime.EngineShaftPort, Omega))
 		{
 			return;
 		}
@@ -282,8 +282,7 @@ namespace
 		const float Torque = EvaluateEngineBrakingCurve(Runtime, RPM);
 		if (Torque <= 0.0f || !FMath::IsFinite(Torque)) { return; }
 
-		liminal_vehicle_write_torque(
-			Runtime.Graph->Handle,
+		Runtime.Graph->Simulator->WriteTorque(
 			Runtime.EngineShaftPort,
 			-FMath::Sign(Omega) * Torque
 		);
@@ -444,14 +443,14 @@ namespace
 		for (int32 Index = 0; Index < Runtime.Wheels.Num(); ++Index)
 		{
 			const FCirrovaWheelRuntime& Wheel = Runtime.Wheels[Index];
-			const uint64 Port = Runtime.BrakeSignalPorts[Index];
-			if (Port == 0) { continue; }
+			const CirrovaContainer::FPortId Port = Runtime.BrakeSignalPorts[Index];
+			if (!Port.IsValid()) { continue; }
 
 			// 求解器制动行承担的轮写 0，其余（离地、载荷为零、外力回退）
 			// 由一维域转向节摩擦约束承担制动。
 			const bool bSolverOwnsBrake = bConstraintCoupling && Wheel.bTireConstraintApplied;
-			liminal_vehicle_write_signal(
-				Runtime.Graph->Handle,
+			if (!Runtime.Graph->Simulator) { return; }
+			Runtime.Graph->Simulator->WriteSignal(
 				Port,
 				bSolverOwnsBrake ? 0.0f : Wheel.BrakeSignal
 			);
@@ -858,7 +857,7 @@ namespace
 			);
 			const float EffectiveStiffness = Wheel.SuspensionStiffness * StiffnessScale;
 			const float EffectiveDamping = SelectSuspensionDamping(Wheel, CompressionVelocity);
-			Force = liminal_suspension_force(
+			Force = CirrovaEngine::SuspensionNormalForce(
 				EffectiveStiffness,
 				EffectiveDamping,
 				Compression,
@@ -888,7 +887,7 @@ namespace
 			FCirrovaWheelRuntime& WheelB = Runtime.Wheels[Bar.WheelB];
 			if (!WheelA.bInContact || !WheelB.bInContact) { continue; }
 
-			const float Force = liminal_anti_roll_force(
+			const float Force = CirrovaEngine::AntiRollForce(
 				Bar.Stiffness,
 				WheelA.Compression,
 				WheelB.Compression
@@ -941,7 +940,7 @@ namespace
 		int32 GroundedWheelCount
 	)
 	{
-		Wheel.TireForces = FLiminalTireForces{};
+		Wheel.TireForces = CirrovaEngine::FTireForces{};
 		Wheel.TireFrictionLongitudinal = 0.0f;
 		Wheel.TireFrictionLateral = 0.0f;
 		Wheel.WheelTorque = 0.0f;
@@ -968,19 +967,20 @@ namespace
 			SlipReferenceSpeed
 		);
 
-		const FLiminalTireModel Model = MakeTireModel(Runtime, Wheel);
+		const CirrovaEngine::FTireModel Model = MakeTireModel(Runtime, Wheel);
 		const float EffectiveInertia = Wheel.EffectiveInertia > 0.0f
 			                               ? Wheel.EffectiveInertia
 			                               : Runtime.WheelInertia;
 		const float RelaxedOmega = Wheel.Radius > KINDA_SMALL_NUMBER
 			? Wheel.RelaxedSurfaceSpeed / Wheel.Radius
 			: Wheel.Omega;
-		Wheel.TireForces = liminal_tire_impulse_forces(
-			&Model,
-			RelaxedOmega,
-			LongitudinalSpeed,
-			Wheel.Radius,
-			EffectiveInertia,
+		CirrovaEngine::FWheelMotion Motion;
+		Motion.AngularVelocity = RelaxedOmega;
+		Motion.GroundSpeed = LongitudinalSpeed;
+		Motion.Radius = Wheel.Radius;
+		Motion.Inertia = EffectiveInertia;
+		Wheel.TireForces = Model.ImpulseForces(
+			Motion,
 			SlipAngle,
 			LateralSpeed,
 			Wheel.NormalLoad,
@@ -991,13 +991,12 @@ namespace
 			|| !FMath::IsFinite(Wheel.TireForces.Lateral)
 			|| !FMath::IsFinite(Wheel.TireForces.WheelTorque))
 		{
-			Wheel.TireForces = FLiminalTireForces{};
+			Wheel.TireForces = CirrovaEngine::FTireForces{};
 			return;
 		}
 
 		// 遥测：摩擦椭圆界、侧向界与模型滚动阻力；纯函数求值，不参与本步力解。
-		const FLiminalTireConstraint Constraint = liminal_tire_constraint(
-			&Model,
+		const CirrovaEngine::FTireConstraint Constraint = Model.ConstraintForces(
 			LongitudinalSpeed,
 			SlipAngle,
 			LateralSpeed,
@@ -1052,11 +1051,13 @@ namespace
 		Wheel.TireForce += Wheel.LongitudinalAxis * Wheel.TireForces.Longitudinal
 			+ Wheel.LateralAxis * Wheel.TireForces.Lateral;
 
-		liminal_vehicle_write_torque(
-			Runtime.Graph->Handle,
-			Wheel.ShaftPort,
-			Wheel.TireForces.WheelTorque + ComputeVectoringTorque(Runtime, Wheel, WheelIndex)
-		);
+		if (Runtime.Graph->Simulator)
+		{
+			Runtime.Graph->Simulator->WriteTorque(
+				Wheel.ShaftPort,
+				Wheel.TireForces.WheelTorque + ComputeVectoringTorque(Runtime, Wheel, WheelIndex)
+			);
+		}
 	}
 
 	/** 为当前载具的车轮分配共享容器中的约束槽位。 */
@@ -1082,7 +1083,7 @@ namespace
 		FCirrovaWheelRuntime& Wheel
 	)
 	{
-		Wheel.TireForces = FLiminalTireForces{};
+		Wheel.TireForces = CirrovaEngine::FTireForces{};
 		Wheel.TireFrictionLongitudinal = 0.0f;
 		Wheel.TireFrictionLateral = 0.0f;
 		Wheel.WheelTorque = 0.0f;
@@ -1178,9 +1179,8 @@ namespace
 				SlipReferenceSpeed
 			);
 
-			const FLiminalTireModel Model = MakeTireModel(Runtime, Wheel);
-			const FLiminalTireConstraint Constraint = liminal_tire_constraint(
-				&Model,
+			const CirrovaEngine::FTireModel Model = MakeTireModel(Runtime, Wheel);
+			const CirrovaEngine::FTireConstraint Constraint = Model.ConstraintForces(
 				LongitudinalSpeed,
 				SlipAngle,
 				LateralSpeed,
@@ -1254,14 +1254,15 @@ namespace
 
 		if (Candidate->Revision > Runtime.Graph->Revision)
 		{
-			const ELiminalStatus Status = liminal_vehicle_inherit_payloads(Candidate->Handle, Runtime.Graph->Handle);
-			if (Status != ELiminalStatus::Ok)
+			if (!Candidate->Simulator || !Runtime.Graph->Simulator) { return; }
+			const CirrovaContainer::EInheritResult Status = Candidate->Simulator->InheritPayloads(*Runtime.Graph->Simulator);
+			if (Status != CirrovaContainer::EInheritResult::Ok)
 			{
 				if (!Candidate->bReportedInheritFailure)
 				{
 					Candidate->bReportedInheritFailure = true;
 					UE_LOG(LogCirrova, Warning,
-						TEXT("载具 %d：模块图 %llu 无法继承修订 %llu 的载荷（liminal 状态 %d），继续使用旧图。"),
+						TEXT("载具 %d：模块图 %llu 无法继承修订 %llu 的载荷（容器状态 %d），继续使用旧图。"),
 						Input.VehicleId, Candidate->Revision, Runtime.Graph->Revision, static_cast<int32>(Status));
 				}
 				return;
@@ -1283,7 +1284,7 @@ namespace
 		if (ShaftTorques.IsEmpty()) { return; }
 		for (const FCirrovaBoundEffector& Binding : Graph.Effectors)
 		{
-			if (!Binding.bShaftConnected || Binding.ShaftPort == 0) { continue; }
+			if (!Binding.bShaftConnected || !Binding.ShaftPort.IsValid()) { continue; }
 			float TotalTorque = 0.0f;
 			for (const FCirrovaShaftTorqueCommand& Command : ShaftTorques)
 			{
@@ -1292,9 +1293,9 @@ namespace
 					TotalTorque += Command.TorqueNm;
 				}
 			}
-			if (FMath::IsFinite(TotalTorque) && !FMath::IsNearlyZero(TotalTorque))
+			if (FMath::IsFinite(TotalTorque) && !FMath::IsNearlyZero(TotalTorque) && Graph.Simulator)
 			{
-				liminal_vehicle_write_torque(Graph.Handle, Binding.ShaftPort, TotalTorque);
+				Graph.Simulator->WriteTorque(Binding.ShaftPort, TotalTorque);
 			}
 		}
 	}
@@ -1309,13 +1310,14 @@ namespace
 	{
 		const FCirrovaModulePlan& Graph = *Runtime.Graph;
 		Runtime.CommandBuffer.Reset();
+		if (!Graph.Simulator) { return; }
 		if (Graph.Effectors.IsEmpty() || Graph.AppliedTriggerLevels.Num() != Graph.TriggerSourcePorts.Num()) { return; }
 		for (int32 Channel = 0; Channel < Graph.AppliedTriggerLevels.Num(); ++Channel)
 		{
-			if (liminal_vehicle_write_signal(Graph.Handle, Graph.TriggerSourcePorts[Channel],
-				Graph.AppliedTriggerLevels[Channel] ? 1.0f : 0.0f) != ELiminalStatus::Ok) { return; }
+			if (!Graph.Simulator->WriteSignal(Graph.TriggerSourcePorts[Channel],
+				Graph.AppliedTriggerLevels[Channel] ? 1.0f : 0.0f)) { return; }
 		}
-		if (liminal_vehicle_sync_signals(Graph.Handle) != ELiminalStatus::Ok) { return; }
+		if (!Graph.Simulator->SyncSignals()) { return; }
 
 		FCirrovaModuleContext Context;
 		Context.DeltaTime = DeltaTime;
@@ -1328,16 +1330,15 @@ namespace
 		{
 			float Signal = 0.0f;
 			if (Binding.bTriggerConnected &&
-				liminal_vehicle_read_signal(Graph.Handle, Binding.TriggerPort, &Signal) != ELiminalStatus::Ok) { continue; }
+				!Graph.Simulator->ReadSignal(Binding.TriggerPort, Signal)) { continue; }
 			Context.ModuleIndex = Binding.ConfigIndex;
 			Context.ResolvedModeId = Binding.ResolvedModeId;
 			Context.bShaftConnected = false;
 			Context.ShaftOmegaRad = 0.0f;
-			if (Binding.bShaftConnected && Binding.ShaftPort != 0)
+			if (Binding.bShaftConnected && Binding.ShaftPort.IsValid())
 			{
 				float Omega = 0.0f;
-				if (liminal_vehicle_read_omega(Graph.Handle, Binding.ShaftPort, &Omega) == ELiminalStatus::Ok
-					&& FMath::IsFinite(Omega))
+				if (Graph.Simulator->ReadOmega(Binding.ShaftPort, Omega) && FMath::IsFinite(Omega))
 				{
 					Context.bShaftConnected = true;
 					Context.ShaftOmegaRad = Omega;
@@ -1463,7 +1464,7 @@ namespace
 			Particle.GetX() + Particle.GetR().RotateVector(Particle.CenterOfMass());
 		const FVector CenterOfMass(CenterOfMassChaos);
 
-		// 驾驶输入正值为左转；liminal 车辆坐标系 X=右，转向信号正值为右转，故取反。
+		// 驾驶输入正值为左转；容器车辆坐标系 X=右，转向信号正值为右转，故取反。
 		// 参考转向角受速率限制；阿克曼转角逐轮计算，信号逐轮直写。
 		UpdateSteeringAngle(Runtime, Input.Steering, DeltaTime);
 		const float BrakeInput = FMath::Clamp(Input.Brake, 0.0f, 1.0f);
@@ -1474,14 +1475,13 @@ namespace
 		// 逐轮制动信号与容量：脚刹（含 ABS 调制）与手刹取较大值。
 		ComputeBrakeSignals(Runtime, Input);
 		// 油门经 TCS 调制；挡位直写；转向逐轮直写（阿克曼）。
-		const FLiminalVehicleHandle Handle = Runtime.Graph->Handle;
-		liminal_vehicle_write_signal(
-			Handle,
+		CirrovaContainer::FSimulator* Simulator = Runtime.Graph->Simulator.Get();
+		if (!Simulator) { return; }
+		Simulator->WriteSignal(
 			Runtime.ThrottleSignalPort,
 			Runtime.LastThrottleInput * Runtime.TCSModulation
 		);
-		liminal_vehicle_write_signal(
-			Handle,
+		Simulator->WriteSignal(
 			Runtime.GearSignalPort,
 			static_cast<float>(Input.Gear)
 		);
@@ -1490,10 +1490,9 @@ namespace
 			FCirrovaWheelRuntime& Wheel = Runtime.Wheels[Index];
 			Wheel.SteeringAngleRad = ComputeWheelSteeringAngle(Runtime, Wheel);
 			if (Runtime.SteeringSignalPorts.IsValidIndex(Index)
-				&& Runtime.SteeringSignalPorts[Index] != 0)
+				&& Runtime.SteeringSignalPorts[Index].IsValid())
 			{
-				liminal_vehicle_write_signal(
-					Handle,
+				Simulator->WriteSignal(
 					Runtime.SteeringSignalPorts[Index],
 					Wheel.SteeringAngleRad
 				);
@@ -1707,16 +1706,12 @@ namespace
 					Runtime.LastThrottleInput * Runtime.TCSModulation
 				);
 				ApplyEffectorShaftTorques(*Runtime.Graph, Runtime.CommandBuffer);
-				liminal_vehicle_step(Handle, SubDeltaTime);
+				Runtime.Graph->Simulator->Step(SubDeltaTime);
 				for (FCirrovaWheelRuntime& Wheel : Runtime.Wheels)
 				{
-					liminal_vehicle_read_omega(Handle, Wheel.ShaftPort, &Wheel.Omega);
+					Runtime.Graph->Simulator->ReadOmega(Wheel.ShaftPort, Wheel.Omega);
 					float EffectiveInertia = 0.0f;
-					if (liminal_vehicle_effective_inertia(
-							Handle,
-							Wheel.ShaftPort,
-							&EffectiveInertia
-						) == ELiminalStatus::Ok
+					if (Runtime.Graph->Simulator->EffectiveInertia(Wheel.ShaftPort, EffectiveInertia)
 						&& EffectiveInertia > 0.0f) { Wheel.EffectiveInertia = EffectiveInertia; }
 					else { Wheel.EffectiveInertia = Runtime.WheelInertia; }
 				}
@@ -1791,32 +1786,28 @@ namespace
 			{
 				FCirrovaWheelRuntime& Wheel = Runtime.Wheels[Index];
 				ReadTireConstraint(Container, Wheel);
-				if (Wheel.TireConstraintIndex != INDEX_NONE)
+				if (Wheel.TireConstraintIndex != INDEX_NONE && Graph.Simulator)
 				{
-					liminal_vehicle_write_torque(
-						Graph.Handle,
+					Graph.Simulator->WriteTorque(
 						Wheel.ShaftPort,
 						Wheel.TireForces.WheelTorque + ComputeVectoringTorque(Runtime, Wheel, Index)
 					);
 				}
 			}
 
-			// 发动机制动曲线在推进一维域前注入（liminal 内置线性制动已关闭）。
+			// 发动机制动曲线在推进一维域前注入（容器内置线性制动已关闭）。
 			ApplyEngineBrakingCurve(
 				Runtime,
 				Runtime.LastThrottleInput * Runtime.TCSModulation
 			);
 			ApplyEffectorShaftTorques(Graph, Runtime.CommandBuffer);
-			liminal_vehicle_step(Graph.Handle, DeltaTime);
+			if (Graph.Simulator) { Graph.Simulator->Step(DeltaTime); }
 			for (FCirrovaWheelRuntime& Wheel : Runtime.Wheels)
 			{
-				liminal_vehicle_read_omega(Graph.Handle, Wheel.ShaftPort, &Wheel.Omega);
+				if (Graph.Simulator) { Graph.Simulator->ReadOmega(Wheel.ShaftPort, Wheel.Omega); }
 				float EffectiveInertia = 0.0f;
-				if (liminal_vehicle_effective_inertia(
-						Graph.Handle,
-						Wheel.ShaftPort,
-						&EffectiveInertia
-					) == ELiminalStatus::Ok
+				if (Graph.Simulator
+					&& Graph.Simulator->EffectiveInertia(Wheel.ShaftPort, EffectiveInertia)
 					&& EffectiveInertia > 0.0f) { Wheel.EffectiveInertia = EffectiveInertia; }
 				else { Wheel.EffectiveInertia = Runtime.WheelInertia; }
 			}
@@ -1905,9 +1896,8 @@ namespace
 		}
 
 		float EngineOmega = 0.0f;
-		if (Runtime.EngineShaftPort != 0
-			&& liminal_vehicle_read_omega(Graph.Handle, Runtime.EngineShaftPort, &EngineOmega)
-			== ELiminalStatus::Ok) { Output.EngineOmega = EngineOmega; }
+		if (Runtime.EngineShaftPort.IsValid() && Graph.Simulator
+			&& Graph.Simulator->ReadOmega(Runtime.EngineShaftPort, EngineOmega)) { Output.EngineOmega = EngineOmega; }
 	}
 }
 
@@ -1939,7 +1929,7 @@ void FCirrovaAsyncCallback::OnPreSimulate_Internal()
 	for (const FCirrovaVehicleAsyncInput& VehicleInput : Input->Vehicles)
 	{
 		FCirrovaVehicleRuntime* Runtime = VehicleInput.Runtime;
-		if (!Runtime || !Runtime->Graph || !Runtime->Graph->Handle) { continue; }
+		if (!Runtime || !Runtime->Graph || !Runtime->Graph->Simulator) { continue; }
 
 		FPBDRigidParticleHandle* Particle = ResolveParticle(VehicleInput.Proxy);
 		if (!Particle) { continue; }
@@ -1998,7 +1988,7 @@ void FCirrovaAsyncCallback::OnPostSolve_Internal()
 
 	for (const FPendingVehicle& Pending : PendingVehicles)
 	{
-		if (!Pending.Runtime || !Pending.Runtime->Graph || !Pending.Runtime->Graph->Handle) { continue; }
+		if (!Pending.Runtime || !Pending.Runtime->Graph || !Pending.Runtime->Graph->Simulator) { continue; }
 		FPBDRigidParticleHandle* Particle = ResolveParticle(Pending.Proxy);
 		if (!Particle) { continue; }
 

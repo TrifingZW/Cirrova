@@ -37,7 +37,7 @@ struct FCirrovaAsyncOutput : Chaos::FSimCallbackOutput
 };
 
 /**
- * Chaos 物理线程回调：在求解器步内准备并收尾 liminal 载具。
+ * Chaos 物理线程回调：在求解器步内准备并收尾容器载具。
  *
  * Presimulate 完成接触、悬挂目标与轮胎约束输入；PostSolve 消费同一物理步
  * 求解出的轮胎冲量，回注轮端力矩并推进一维动力流，使轮速不再跨帧滞后。

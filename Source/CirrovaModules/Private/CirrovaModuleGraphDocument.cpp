@@ -45,7 +45,7 @@ namespace CirrovaGraphFormat
 	bool HasPort(
 		const FCirrovaModuleTypeDescriptor& Descriptor,
 		const FName Name,
-		const ELiminalPortDomain Domain
+		const CirrovaContainer::EDomain Domain
 	)
 	{
 		return Descriptor.Ports.FindByPredicate(
@@ -172,7 +172,7 @@ bool FCirrovaModuleGraphDocument::Validate(FString& OutError) const
 			const FCirrovaModuleTypeDescriptor* TypeDescriptor = ModuleDescriptors.Find(Edge.Target.NodeId);
 			if (Edge.Source.Port != CirrovaModuleGraph::SourcePort || !TypeDescriptor
 				|| Edge.Target.Port != CirrovaModuleGraph::SinkPort
-				|| !HasPort(*TypeDescriptor, CirrovaModuleGraph::SinkPort, ELiminalPortDomain::SignalScalar))
+				|| !HasPort(*TypeDescriptor, CirrovaModuleGraph::SinkPort, CirrovaContainer::EDomain::SignalScalar))
 			{
 				return Fail(OutError, FString::Printf(TEXT("Edge %lld must bind an existing source output to an existing module input."), Edge.StableId));
 			}
@@ -190,7 +190,7 @@ bool FCirrovaModuleGraphDocument::Validate(FString& OutError) const
 			const FCirrovaModuleTypeDescriptor* TypeDescriptor = ModuleDescriptors.Find(Edge.Target.NodeId);
 			if (Edge.Source.Port != CirrovaModuleGraph::ShaftPort || !TypeDescriptor
 				|| Edge.Target.Port != CirrovaModuleGraph::ShaftPort
-				|| !HasPort(*TypeDescriptor, CirrovaModuleGraph::ShaftPort, ELiminalPortDomain::Rotational1D))
+				|| !HasPort(*TypeDescriptor, CirrovaModuleGraph::ShaftPort, CirrovaContainer::EDomain::Rotational1D))
 			{
 				return Fail(OutError, FString::Printf(TEXT("Edge %lld must bind an existing anchor shaft to an existing module shaft input."), Edge.StableId));
 			}

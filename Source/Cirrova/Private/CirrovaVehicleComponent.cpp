@@ -1,9 +1,11 @@
 #include "CirrovaVehicleComponent.h"
 
 #include "CirrovaLog.h"
+#include "CirrovaContainerUnits.h"
 #include "CirrovaModuleAssembly.h"
 #include "CirrovaSchedulerSubsystem.h"
 #include "CirrovaVehicleRuntime.h"
+#include "Containers/StringConv.h"
 #include "CollisionQueryParams.h"
 #include "CollisionShape.h"
 #include "DrawDebugHelpers.h"
@@ -33,24 +35,24 @@ namespace
 		ECVF_Default
 	);
 
-	// liminal 基（X 右，Y 上，Z 前）→ UE 基（X 前，Y 右，Z 上）的循环置换。
-	const FQuat LiminalToUE(0.5f, 0.5f, 0.5f, 0.5f);
+	// 容器基（X 右，Y 上，Z 前）→ UE 基（X 前，Y 右，Z 上）的循环置换。
+	const FQuat CoreToUE(0.5f, 0.5f, 0.5f, 0.5f);
 
 	// 方向向量基变换（不缩放）。
-	FVector LiminalDirectionToUE(const FLiminalVec3& Vector)
+	FVector CoreDirectionToUE(const float (&Vector)[3])
 	{
-		return LiminalToUE.RotateVector(FVector(Vector.X, Vector.Y, Vector.Z));
+		return CoreToUE.RotateVector(FVector(Vector[0], Vector[1], Vector[2]));
 	}
 
-	FVector UEDirectionToLiminal(const FVector& Vector) { return LiminalToUE.Inverse().RotateVector(Vector); }
+	FVector UEDirectionToCore(const FVector& Vector) { return CoreToUE.Inverse().RotateVector(Vector); }
 
-	// liminal 位姿（m）→ UE 位姿（cm）。
-	FTransform LiminalPoseToUE(const FLiminalFrame& Pose)
+	// 容器位姿（m）→ UE 位姿（cm）。
+	FTransform CorePoseToUE(const CirrovaContainer::FFrame& Pose)
 	{
 		FTransform Result = FTransform::Identity;
-		Result.SetTranslation(LiminalDirectionToUE(Pose.Translation) * 100.0f);
+		Result.SetTranslation(CoreDirectionToUE(Pose.Translation) * 100.0f);
 		Result.SetRotation(
-			LiminalToUE * FQuat(Pose.Rotation[0], Pose.Rotation[1], Pose.Rotation[2], Pose.Rotation[3])
+			CoreToUE * FQuat(Pose.Rotation[0], Pose.Rotation[1], Pose.Rotation[2], Pose.Rotation[3])
 		);
 		return Result;
 	}
@@ -157,7 +159,7 @@ UCirrovaVehicleComponent::UCirrovaVehicleComponent()
 	WheelConfigs[2].MountLocation = FVector(-140.0f, -80.0f, 0.0f);
 	WheelConfigs[3].MountLocation = FVector(-140.0f, 80.0f, 0.0f);
 
-	// 默认发动机制动曲线（启用时覆盖 liminal 的线性制动）。
+	// 默认发动机制动曲线（启用时覆盖容器的线性制动）。
 	EngineBrakingCurve.Reset();
 	{
 		FCirrovaEngineBrakingPoint Point;
@@ -996,7 +998,7 @@ void UCirrovaVehicleComponent::InitializeSuspensionConstraints(FCirrovaVehicleRu
 				* SolverDeltaTime * IterationScale
 		);
 		// Chaos 悬挂约束的行程是相对自由长度的有符号量：压缩为负、伸展为正。
-		// liminal 弹簧在自由长度以上不产生伸展力，因此上限取 0（自由长度），
+		// 容器弹簧在自由长度以上不产生伸展力，因此上限取 0（自由长度），
 		// 约束行程仅覆盖压缩区间 [−(rest−min), 0]。
 		const float CompressionTravel =
 			FMath::Max(Wheel.RestLength - Wheel.MinLength, 0.0f) * 100.0f;
@@ -1237,18 +1239,6 @@ bool UCirrovaVehicleComponent::ValidateConfiguration(FString& OutError) const
 		return false;
 	};
 
-	const uint32 RuntimeAbiVersion = liminal_abi_version();
-	if (RuntimeAbiVersion != LiminalAbiVersion)
-	{
-		return Fail(
-			FString::Printf(
-				TEXT("liminal ABI 版本不匹配：头文件 %u，静态库 %u；请重新构建 ThirdParty/liminal"),
-				LiminalAbiVersion,
-				RuntimeAbiVersion
-			)
-		);
-	}
-
 	if (WheelConfigs.IsEmpty()) { return Fail(TEXT("未配置车轮")); }
 	if (GearRatios.IsEmpty()) { return Fail(TEXT("未配置变速箱传动比")); }
 
@@ -1486,12 +1476,12 @@ void UCirrovaVehicleComponent::BuildAntiRollBars(FCirrovaVehicleRuntime& Runtime
 bool UCirrovaVehicleComponent::BuildTopology(FCirrovaVehicleRuntime& Runtime)
 {
 	auto Assembly = MakeShared<FCirrovaModuleAssembly>();
-	const auto Handle = Assembly->GetBaseHandle();
-	if (!Handle)
+	if (!Assembly->GetBase())
 	{
-		UE_LOG(LogCirrova, Error, TEXT("Cirrova 载具组件：liminal 句柄创建失败。"));
+		UE_LOG(LogCirrova, Error, TEXT("Cirrova 载具组件：仿真器创建失败。"));
 		return false;
 	}
+	CirrovaContainer::FGraph& Graph = Assembly->GetBase()->Graph();
 
 	const int32 WheelCount = WheelConfigs.Num();
 	if (WheelCount == 0 || GearRatios.Num() == 0)
@@ -1516,8 +1506,8 @@ bool UCirrovaVehicleComponent::BuildTopology(FCirrovaVehicleRuntime& Runtime)
 	// 逐轮制动容量：基础扭矩 × 前后轴比例（挂点 X ≥ 0 为前轴）。
 	Runtime.MaxBrakeTorquePerWheel.SetNum(WheelCount);
 	Runtime.KnuckleBrakeTorquePerWheel.SetNum(WheelCount);
-	Runtime.BrakeSignalPorts.SetNumZeroed(WheelCount);
-	Runtime.SteeringSignalPorts.SetNumZeroed(WheelCount);
+	Runtime.BrakeSignalPorts.SetNum(WheelCount);
+	Runtime.SteeringSignalPorts.SetNum(WheelCount);
 	Runtime.ABSModulation.Init(1.0f, WheelCount);
 	Runtime.DrivenWheels.Init(false, WheelCount);
 	for (int32 Index = 0; Index < WheelCount; ++Index)
@@ -1588,66 +1578,53 @@ bool UCirrovaVehicleComponent::BuildTopology(FCirrovaVehicleRuntime& Runtime)
 		bEnableAerodynamics ? TEXT("启用") : TEXT("关闭")
 	);
 
-	uint64 Cockpit = 0;
-	uint64 Chassis = 0;
-	uint64 Engine = 0;
-	uint64 Gearbox = 0;
+	CirrovaContainer::FNodeId Cockpit;
+	CirrovaContainer::FNodeId Chassis;
+	CirrovaContainer::FNodeId Engine;
+	CirrovaContainer::FNodeId Gearbox;
 
-	liminal_vehicle_add_cockpit(Handle, &Cockpit);
+	Cockpit = Graph.AddNode(std::make_shared<CirrovaContainer::FCockpitInput>());
 
-	// 挂点：UE cm → liminal m 并做基变换。
-	TArray<FLiminalFrame> Mounts;
-	Mounts.Reserve(WheelCount);
+	// 挂点：UE cm → 容器 m 并做基变换。
+	std::vector<CirrovaContainer::FFrame> Mounts;
+	Mounts.reserve(static_cast<size_t>(WheelCount));
 	for (const FCirrovaWheelConfig& Config : WheelConfigs)
 	{
-		const FVector Liminal = UEDirectionToLiminal(Config.MountLocation) * 0.01f;
-		FLiminalFrame& Mount = Mounts.AddDefaulted_GetRef();
-		Mount.Translation = {
-			static_cast<float>(Liminal.X),
-			static_cast<float>(Liminal.Y),
-			static_cast<float>(Liminal.Z)
-		};
-		Mount.Rotation[0] = 0.0f;
-		Mount.Rotation[1] = 0.0f;
-		Mount.Rotation[2] = 0.0f;
-		Mount.Rotation[3] = 1.0f;
+		const FVector Core = UEDirectionToCore(Config.MountLocation) * 0.01f;
+		CirrovaContainer::FFrame Mount = CirrovaContainer::FFrame::Identity();
+		Mount.Translation[0] = static_cast<float>(Core.X);
+		Mount.Translation[1] = static_cast<float>(Core.Y);
+		Mount.Translation[2] = static_cast<float>(Core.Z);
+		Mounts.push_back(Mount);
 	}
-	liminal_vehicle_add_chassis(Handle, Mounts.GetData(), Mounts.Num(), &Chassis);
+	Chassis = Graph.AddNode(std::make_shared<CirrovaContainer::FChassis>(std::move(Mounts)));
 
-	// 扭矩曲线：RPM → 归一化转速；为空时 liminal 退化为线性衰减。
+	// 扭矩曲线：RPM → 归一化转速；为空时容器退化为线性衰减。
 	constexpr float RpmToRadiansPerSecond = 2.0 * PI / 60.0;
-	TArray<FLiminalEngineCurvePoint> EngineCurvePoints;
-	EngineCurvePoints.Reserve(EngineTorqueCurve.Num());
-	for (const FCirrovaEngineCurvePoint& Point : EngineTorqueCurve)
-	{
-		FLiminalEngineCurvePoint& Converted = EngineCurvePoints.AddDefaulted_GetRef();
-		Converted.SpeedRatio = EngineMaxAngularVelocity > KINDA_SMALL_NUMBER
-			                       ? Point.RPM * RpmToRadiansPerSecond / EngineMaxAngularVelocity
-			                       : 0.0f;
-		Converted.TorqueScale = Point.TorqueScale;
-	}
-
-	FLiminalEngineParams EngineParams{};
-	EngineParams.MaxTorque = EngineMaxTorque;
-	EngineParams.MaxAngularVelocity = EngineMaxAngularVelocity;
-	EngineParams.Inertia = EngineInertia;
+	CirrovaContainer::FEngineParams EngineParams = CirrovaContainer::FEngineParams::Make(
+		EngineMaxTorque,
+		EngineMaxAngularVelocity,
+		EngineInertia
+	);
 	EngineParams.IdleAngularVelocity = EngineIdleRPM * RpmToRadiansPerSecond;
 	EngineParams.IdleTorqueLimit = EngineIdleTorque;
 	EngineParams.EngineBrakingTorque = bUseEngineBrakingCurve ? 0.0f : EngineBrakingTorque;
-	EngineParams.Curve = EngineCurvePoints.Num() > 0 ? EngineCurvePoints.GetData() : nullptr;
-	EngineParams.CurveCount = static_cast<size_t>(EngineCurvePoints.Num());
-	liminal_vehicle_add_engine_with_params(Handle, &EngineParams, &Engine);
-	liminal_vehicle_add_gearbox(
-		Handle,
-		GearRatios.GetData(),
-		static_cast<size_t>(GearRatios.Num()),
-		GearboxInertia,
-		&Gearbox
-	);
+	for (const FCirrovaEngineCurvePoint& Point : EngineTorqueCurve)
+	{
+		CirrovaContainer::FTorqueCurvePoint Converted;
+		Converted.SpeedRatio = EngineMaxAngularVelocity > KINDA_SMALL_NUMBER
+			? Point.RPM * RpmToRadiansPerSecond / EngineMaxAngularVelocity
+			: 0.0f;
+		Converted.TorqueScale = Point.TorqueScale;
+		EngineParams.Curve.push_back(Converted);
+	}
+	Engine = Graph.AddNode(std::make_shared<CirrovaContainer::FEngine>(EngineParams));
+	std::vector<float> Ratios(GearRatios.GetData(), GearRatios.GetData() + GearRatios.Num());
+	Gearbox = Graph.AddNode(std::make_shared<CirrovaContainer::FGearbox>(std::move(Ratios), GearboxInertia));
 	// 零惯量 PTO 取力轴：发动机轴经它刚性地通往变速箱，同时引出轴锚点供模块搭接，
 	// 不改变传动链的有效惯量与发动机制动行为。输出口 1 接变速箱，输出口 2..4 作锚点。
-	uint64 PtoTap = 0;
-	if (liminal_vehicle_add_axle(Handle, 4, 0.0f, &PtoTap) != ELiminalStatus::Ok || PtoTap == 0)
+	const CirrovaContainer::FNodeId PtoTap = Graph.AddNode(std::make_shared<CirrovaContainer::FAxle>(4, 0.0f));
+	if (!PtoTap.IsValid())
 	{
 		UE_LOG(LogCirrova, Error, TEXT("Cirrova 载具组件：无法创建取力轴节点。"));
 		return false;
@@ -1687,31 +1664,24 @@ bool UCirrovaVehicleComponent::BuildTopology(FCirrovaVehicleRuntime& Runtime)
 		);
 	}
 
-	auto AddDriveUnit = [this, Handle](
+	auto AddDriveUnit = [this, &Graph](
 		int32 OutputCount,
 		float MaxTorque,
 		float Inertia,
-		uint64& OutNode
+		CirrovaContainer::FNodeId& OutNode
 	) -> bool
 	{
 		if (OutputCount <= 0) { return false; }
-		const ELiminalStatus Status = bUseDifferential
-			? liminal_vehicle_add_differential(
-				Handle,
-				static_cast<size_t>(OutputCount),
-				MaxTorque,
-				Inertia,
-				&OutNode)
-			: liminal_vehicle_add_axle(
-				Handle,
-				static_cast<size_t>(OutputCount),
-				Inertia,
-				&OutNode);
-		return Status == ELiminalStatus::Ok;
+		OutNode = bUseDifferential
+			? Graph.AddNode(std::make_shared<CirrovaContainer::FDifferential>(
+				static_cast<size_t>(OutputCount), MaxTorque, Inertia))
+			: Graph.AddNode(std::make_shared<CirrovaContainer::FAxle>(
+				static_cast<size_t>(OutputCount), Inertia));
+		return OutNode.IsValid();
 	};
 
-	uint64 FrontAxle = 0;
-	uint64 RearAxle = 0;
+	CirrovaContainer::FNodeId FrontAxle;
+	CirrovaContainer::FNodeId RearAxle;
 	if (bDriveFront
 		&& !AddDriveUnit(FrontWheels.Num(), FrontDifferentialMaxTorque, AxleInertia, FrontAxle))
 	{
@@ -1723,50 +1693,50 @@ bool UCirrovaVehicleComponent::BuildTopology(FCirrovaVehicleRuntime& Runtime)
 		return false;
 	}
 
-	uint64 DriveInput = 0;
+	CirrovaContainer::FPortId DriveInput;
 	if (bDriveFront && bDriveRear)
 	{
-		uint64 CenterDrive = 0;
+		CirrovaContainer::FNodeId CenterDrive;
 		if (!AddDriveUnit(2, CenterDifferentialMaxTorque, CenterAxleInertia, CenterDrive)
 			|| !Connect(
-				Handle,
-				PortOf(Handle, CenterDrive, 1),
-				PortOf(Handle, FrontAxle, 0))
+				Graph,
+				PortOf(Graph, CenterDrive, 1),
+				PortOf(Graph, FrontAxle, 0))
 			|| !Connect(
-				Handle,
-				PortOf(Handle, CenterDrive, 2),
-				PortOf(Handle, RearAxle, 0)))
+				Graph,
+				PortOf(Graph, CenterDrive, 2),
+				PortOf(Graph, RearAxle, 0)))
 		{
 			return false;
 		}
-		DriveInput = PortOf(Handle, CenterDrive, 0);
+		DriveInput = PortOf(Graph, CenterDrive, 0);
 	}
 	else if (bDriveFront)
 	{
-		DriveInput = PortOf(Handle, FrontAxle, 0);
+		DriveInput = PortOf(Graph, FrontAxle, 0);
 	}
 	else if (bDriveRear)
 	{
-		DriveInput = PortOf(Handle, RearAxle, 0);
+		DriveInput = PortOf(Graph, RearAxle, 0);
 	}
-	if (DriveInput == 0) { return false; }
+	if (!DriveInput.IsValid()) { return false; }
 
 	// 逐轮驱动端口：未驱动车轮仅保留转向节制动连接。
-	TArray<uint64> WheelDrivePorts;
-	WheelDrivePorts.Init(0, WheelCount);
-	auto AssignAxleOutputs = [this, Handle, &WheelDrivePorts](
+	TArray<CirrovaContainer::FPortId> WheelDrivePorts;
+	WheelDrivePorts.Init(CirrovaContainer::FPortId{}, WheelCount);
+	auto AssignAxleOutputs = [this, &Graph, &WheelDrivePorts](
 		const TArray<int32>& Group,
-		uint64 Axle
+		CirrovaContainer::FNodeId Axle
 	) -> bool
 	{
 		for (int32 OutputIndex = 0; OutputIndex < Group.Num(); ++OutputIndex)
 		{
-			const uint64 Port = PortOf(
-				Handle,
+			const CirrovaContainer::FPortId Port = PortOf(
+				Graph,
 				Axle,
 				static_cast<uint32>(OutputIndex) + 1
 			);
-			if (Port == 0) { return false; }
+			if (!Port.IsValid()) { return false; }
 			WheelDrivePorts[Group[OutputIndex]] = Port;
 		}
 		return true;
@@ -1775,27 +1745,27 @@ bool UCirrovaVehicleComponent::BuildTopology(FCirrovaVehicleRuntime& Runtime)
 	if (bDriveRear && !AssignAxleOutputs(RearWheels, RearAxle)) { return false; }
 
 	// 驾驶舱信号：油门/挡位直达；转向与制动逐轮直写（见逐轮循环）。
-	Runtime.ThrottleSignalPort = PortOf(Handle, Cockpit, 0);
-	Runtime.GearSignalPort = PortOf(Handle, Cockpit, 2);
-	Runtime.EngineShaftPort = PortOf(Handle, Engine, 1);
-	if (!Connect(Handle, Runtime.ThrottleSignalPort, PortOf(Handle, Engine, 0))
-		|| !Connect(Handle, Runtime.GearSignalPort, PortOf(Handle, Gearbox, 0)))
+	Runtime.ThrottleSignalPort = PortOf(Graph, Cockpit, 0);
+	Runtime.GearSignalPort = PortOf(Graph, Cockpit, 2);
+	Runtime.EngineShaftPort = PortOf(Graph, Engine, 1);
+	if (!Connect(Graph, Runtime.ThrottleSignalPort, PortOf(Graph, Engine, 0))
+		|| !Connect(Graph, Runtime.GearSignalPort, PortOf(Graph, Gearbox, 0)))
 	{
 		return false;
 	}
 
 	// 动力链：发动机 → PTO 取力轴 → 变速箱 → 驱动轴/中央差速器。
-	if (!Connect(Handle, PortOf(Handle, Engine, 1), PortOf(Handle, PtoTap, 0))
-		|| !Connect(Handle, PortOf(Handle, PtoTap, 1), PortOf(Handle, Gearbox, 1))
-		|| !Connect(Handle, PortOf(Handle, Gearbox, 2), DriveInput))
+	if (!Connect(Graph, PortOf(Graph, Engine, 1), PortOf(Graph, PtoTap, 0))
+		|| !Connect(Graph, PortOf(Graph, PtoTap, 1), PortOf(Graph, Gearbox, 1))
+		|| !Connect(Graph, PortOf(Graph, Gearbox, 2), DriveInput))
 	{
 		return false;
 	}
 
 	// 逐轮：空间链（底盘 → 悬挂 → 转向节 → 车轮）、动力与制动、信号分发。
-	TArray<uint64> SuspensionNodes;
-	TArray<uint64> KnuckleNodes;
-	TArray<uint64> WheelNodes;
+	TArray<CirrovaContainer::FNodeId> SuspensionNodes;
+	TArray<CirrovaContainer::FNodeId> KnuckleNodes;
+	TArray<CirrovaContainer::FNodeId> WheelNodes;
 	SuspensionNodes.Reserve(WheelCount);
 	KnuckleNodes.Reserve(WheelCount);
 	WheelNodes.Reserve(WheelCount);
@@ -1804,56 +1774,51 @@ bool UCirrovaVehicleComponent::BuildTopology(FCirrovaVehicleRuntime& Runtime)
 	{
 		const FCirrovaWheelConfig& Config = WheelConfigs[Index];
 
-		uint64 Suspension = 0;
-		uint64 Knuckle = 0;
-		uint64 Wheel = 0;
-		liminal_vehicle_add_suspension(
-			Handle,
+		const CirrovaContainer::FNodeId Suspension = Graph.AddNode(std::make_shared<CirrovaContainer::FSuspension>(
 			Config.SuspensionStiffness,
 			Config.SuspensionDamping,
 			Config.SuspensionRestLength,
 			Config.SuspensionMinLength,
-			Config.SuspensionMaxLength,
-			&Suspension
-		);
-		liminal_vehicle_add_knuckle(Handle, Runtime.KnuckleBrakeTorquePerWheel[Index], &Knuckle);
-		liminal_vehicle_add_wheel(
-			Handle,
+			Config.SuspensionMaxLength
+		));
+		const CirrovaContainer::FNodeId Knuckle = Graph.AddNode(std::make_shared<CirrovaContainer::FSteeringKnuckle>(
+			Runtime.KnuckleBrakeTorquePerWheel[Index]
+		));
+		const CirrovaContainer::FNodeId Wheel = Graph.AddNode(std::make_shared<CirrovaContainer::FWheel>(
 			WheelInertia,
 			WheelFrictionTorque,
-			Config.Radius * 0.01f,
-			&Wheel
-		);
+			Config.Radius * 0.01f
+		));
 
-		if (!Connect(Handle, PortOf(Handle, Chassis, Index), PortOf(Handle, Suspension, 0))
-			|| !Connect(Handle, PortOf(Handle, Suspension, 1), PortOf(Handle, Knuckle, 0))
-			|| !Connect(Handle, PortOf(Handle, Knuckle, 1), PortOf(Handle, Wheel, 1))
-			|| !Connect(Handle, PortOf(Handle, Knuckle, 4), PortOf(Handle, Wheel, 0)))
+		if (!Connect(Graph, PortOf(Graph, Chassis, Index), PortOf(Graph, Suspension, 0))
+			|| !Connect(Graph, PortOf(Graph, Suspension, 1), PortOf(Graph, Knuckle, 0))
+			|| !Connect(Graph, PortOf(Graph, Knuckle, 1), PortOf(Graph, Wheel, 1))
+			|| !Connect(Graph, PortOf(Graph, Knuckle, 4), PortOf(Graph, Wheel, 0)))
 		{
 			return false;
 		}
 
 		// 驱动轮才连接轮轴/差速器输出；非驱动轮仅由转向节制动与车轮惯量构成独立岛。
-		if (WheelDrivePorts[Index] != 0
-			&& !Connect(Handle, WheelDrivePorts[Index], PortOf(Handle, Wheel, 0)))
+		if (WheelDrivePorts[Index].IsValid()
+			&& !Connect(Graph, WheelDrivePorts[Index], PortOf(Graph, Wheel, 0)))
 		{
 			return false;
 		}
 
 		// 转向与制动信号逐轮直写：捕获端口；不可转向轮转向端口保持零值。
-		Runtime.SteeringSignalPorts[Index] = PortOf(Handle, Knuckle, 2);
-		Runtime.BrakeSignalPorts[Index] = PortOf(Handle, Knuckle, 3);
-		Runtime.DrivenWheels[Index] = WheelDrivePorts[Index] != 0;
+		Runtime.SteeringSignalPorts[Index] = PortOf(Graph, Knuckle, 2);
+		Runtime.BrakeSignalPorts[Index] = PortOf(Graph, Knuckle, 3);
+		Runtime.DrivenWheels[Index] = WheelDrivePorts[Index].IsValid();
 
 		SuspensionNodes.Add(Suspension);
 		KnuckleNodes.Add(Knuckle);
 		WheelNodes.Add(Wheel);
 	}
 
-	const uint64 Pto1 = PortOf(Handle, PtoTap, 2);
-	const uint64 Pto2 = PortOf(Handle, PtoTap, 3);
-	const uint64 Pto3 = PortOf(Handle, PtoTap, 4);
-	if (Pto1 == 0 || Pto2 == 0 || Pto3 == 0)
+	const CirrovaContainer::FPortId Pto1 = PortOf(Graph, PtoTap, 2);
+	const CirrovaContainer::FPortId Pto2 = PortOf(Graph, PtoTap, 3);
+	const CirrovaContainer::FPortId Pto3 = PortOf(Graph, PtoTap, 4);
+	if (!Pto1.IsValid() || !Pto2.IsValid() || !Pto3.IsValid())
 	{
 		UE_LOG(LogCirrova, Error, TEXT("Cirrova 载具组件：取力轴锚点端口读取失败。"));
 		return false;
@@ -1886,9 +1851,9 @@ bool UCirrovaVehicleComponent::BuildTopology(FCirrovaVehicleRuntime& Runtime)
 
 bool UCirrovaVehicleComponent::ReadSpatialLinks(
 	FCirrovaVehicleRuntime& Runtime,
-	const TArray<uint64>& SuspensionNodes,
-	const TArray<uint64>& KnuckleNodes,
-	const TArray<uint64>& WheelNodes
+	const TArray<CirrovaContainer::FNodeId>& SuspensionNodes,
+	const TArray<CirrovaContainer::FNodeId>& KnuckleNodes,
+	const TArray<CirrovaContainer::FNodeId>& WheelNodes
 )
 {
 	if (WheelConfigs.Num() != WheelNodes.Num())
@@ -1906,20 +1871,16 @@ bool UCirrovaVehicleComponent::ReadSpatialLinks(
 	KnuckleSeen.Init(false, WheelNodes.Num());
 	WheelSeen.Init(false, WheelNodes.Num());
 
-	size_t LinkCount = 0;
-	if (liminal_vehicle_spatial_link_count(Runtime.Graph->Handle, &LinkCount) != ELiminalStatus::Ok) { return false; }
-
-	for (size_t Index = 0; Index < LinkCount; ++Index)
+	if (!Runtime.Graph || !Runtime.Graph->Simulator) { return false; }
+	for (const CirrovaContainer::FSpatialLink& Link : Runtime.Graph->Simulator->Compiled().SpatialLinks())
 	{
-		FLiminalSpatialLink Link;
-		if (liminal_vehicle_spatial_link(Runtime.Graph->Handle, Index, &Link) != ELiminalStatus::Ok) { continue; }
 
 		// 悬挂链接（子 = 悬挂节点）：弹簧参数、上挂点位姿与悬挂轴。
 		int32 WheelIndex = SuspensionNodes.IndexOfByKey(Link.Child);
 		if (WheelIndex != INDEX_NONE)
 		{
 			FCirrovaWheelRuntime& Wheel = Runtime.Wheels[WheelIndex];
-			const FTransform Pose = LiminalPoseToUE(Link.PoseInRoot);
+			const FTransform Pose = CorePoseToUE(Link.PoseInRoot);
 			if (Pose.GetTranslation().ContainsNaN())
 			{
 				UE_LOG(LogCirrova, Error, TEXT("Cirrova 载具组件：车轮 %d 的悬挂挂点位姿无效。"), WheelIndex);
@@ -1953,14 +1914,14 @@ bool UCirrovaVehicleComponent::ReadSpatialLinks(
 			Wheel.MinLength = Link.Joint.MinLength;
 			Wheel.MaxLength = Link.Joint.MaxLength;
 			Wheel.MountLocation = Pose.GetTranslation();
-			// 关节轴在子节点本地系（liminal）；Pose.GetRotation() 已含基变换与子到根旋转。
-			const FVector AxisLiminal(
-				Link.Joint.Axis.X,
-				Link.Joint.Axis.Y,
-				Link.Joint.Axis.Z
+			// 关节轴在子节点本地系（容器）；Pose.GetRotation() 已含基变换与子到根旋转。
+			const FVector AxisCore(
+				Link.Joint.Axis[0],
+				Link.Joint.Axis[1],
+				Link.Joint.Axis[2]
 			);
 			Wheel.SuspensionAxis =
-				Pose.GetRotation().RotateVector(AxisLiminal).GetSafeNormal();
+				Pose.GetRotation().RotateVector(AxisCore).GetSafeNormal();
 			if (Wheel.SuspensionAxis.ContainsNaN())
 			{
 				UE_LOG(LogCirrova, Error, TEXT("Cirrova 载具组件：车轮 %d 的悬挂轴无效。"), WheelIndex);
@@ -1976,15 +1937,15 @@ bool UCirrovaVehicleComponent::ReadSpatialLinks(
 		if (WheelIndex != INDEX_NONE)
 		{
 			FCirrovaWheelRuntime& Wheel = Runtime.Wheels[WheelIndex];
-			const FTransform Pose = LiminalPoseToUE(Link.PoseInRoot);
-			// 关节轴在子节点本地系（liminal）；Pose.GetRotation() 已含基变换与子到根旋转。
-			const FVector AxisLiminal(
-				Link.Joint.Axis.X,
-				Link.Joint.Axis.Y,
-				Link.Joint.Axis.Z
+			const FTransform Pose = CorePoseToUE(Link.PoseInRoot);
+			// 关节轴在子节点本地系（容器）；Pose.GetRotation() 已含基变换与子到根旋转。
+			const FVector AxisCore(
+				Link.Joint.Axis[0],
+				Link.Joint.Axis[1],
+				Link.Joint.Axis[2]
 			);
 			Wheel.SteeringAxis =
-				Pose.GetRotation().RotateVector(AxisLiminal).GetSafeNormal();
+				Pose.GetRotation().RotateVector(AxisCore).GetSafeNormal();
 			if (Wheel.SteeringAxis.ContainsNaN())
 			{
 				UE_LOG(LogCirrova, Error, TEXT("Cirrova 载具组件：车轮 %d 的转向轴无效。"), WheelIndex);
@@ -2014,8 +1975,9 @@ bool UCirrovaVehicleComponent::ReadSpatialLinks(
 		}
 
 		FCirrovaWheelRuntime& Wheel = Runtime.Wheels[Index];
-		Wheel.ShaftPort = PortOf(Runtime.Graph->Handle, WheelNodes[Index], 0);
-		if (Wheel.ShaftPort == 0)
+		if (!Runtime.Graph || !Runtime.Graph->Simulator) { return false; }
+		Wheel.ShaftPort = PortOf(Runtime.Graph->Simulator->Graph(), WheelNodes[Index], 0);
+		if (!Wheel.ShaftPort.IsValid())
 		{
 			UE_LOG(LogCirrova, Error, TEXT("Cirrova 载具组件：车轮 %d 的旋转端口读取失败。"), Index);
 			return false;
@@ -2089,41 +2051,40 @@ void UCirrovaVehicleComponent::DrawWheelDebug(
 	}
 }
 
-uint64 UCirrovaVehicleComponent::PortOf(
-	FLiminalVehicleHandle Handle,
-	uint64 Node,
-	uint32 Index
+CirrovaContainer::FPortId UCirrovaVehicleComponent::PortOf(
+	CirrovaContainer::FGraph& Graph,
+	CirrovaContainer::FNodeId Node,
+	const uint32 Index
 ) const
 {
-	uint64 Port = 0;
-	if (liminal_vehicle_port(Handle, Node, Index, &Port) != ELiminalStatus::Ok)
+	const CirrovaContainer::FPortId Port = Graph.GetNodePort(Node, Index);
+	if (!Port.IsValid())
 	{
 		UE_LOG(
 			LogCirrova,
 			Error,
 			TEXT("Cirrova 载具组件读取端口失败：节点 %llu 索引 %u。"),
-			Node,
+			Node.Raw(),
 			Index
 		);
-		return 0;
 	}
 	return Port;
 }
 
 bool UCirrovaVehicleComponent::Connect(
-	FLiminalVehicleHandle Handle,
-	uint64 SourcePort,
-	uint64 TargetPort
+	CirrovaContainer::FGraph& Graph,
+	const CirrovaContainer::FPortId SourcePort,
+	const CirrovaContainer::FPortId TargetPort
 ) const
 {
-	const ELiminalStatus Status = liminal_vehicle_connect(Handle, SourcePort, TargetPort, nullptr);
-	if (Status != ELiminalStatus::Ok)
+	std::string Error;
+	if (!Graph.Connect(SourcePort, TargetPort, nullptr, &Error))
 	{
 		UE_LOG(
 			LogCirrova,
 			Error,
-			TEXT("Cirrova 载具组件拓扑连接失败，状态码 %d。"),
-			static_cast<int32>(Status)
+			TEXT("Cirrova 载具组件拓扑连接失败：%s"),
+			*FString(UTF8_TO_TCHAR(Error.c_str()))
 		);
 		return false;
 	}

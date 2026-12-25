@@ -553,7 +553,7 @@ void FCirrovaWheelFrictionConstraints::GatherSingle(int32 ConstraintIndex, float
 		: 0.0f;
 	if (!FMath::IsFinite(Slot.WheelInverseMass)) { Slot.WheelInverseMass = 0.0f; }
 
-	// 本地轮速副本：迭代内被制动行与轮胎反作用实时更新；步初值来自 liminal。
+	// 本地轮速副本：迭代内被制动行与轮胎反作用实时更新；步初值来自容器上一步回读。
 	Slot.LocalOmega = FMath::IsFinite(Slot.Settings.WheelAngularVelocity)
 		? Slot.Settings.WheelAngularVelocity
 		: 0.0f;

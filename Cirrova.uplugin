@@ -21,17 +21,22 @@
     ],
     "Modules": [
         {
+            "Name": "CirrovaContainer",
+            "Type": "Runtime",
+            "LoadingPhase": "Default"
+        },
+        {
+            "Name": "CirrovaEngine",
+            "Type": "Runtime",
+            "LoadingPhase": "Default"
+        },
+        {
             "Name": "CirrovaModules",
             "Type": "Runtime",
             "LoadingPhase": "Default"
         },
         {
             "Name": "Cirrova",
-            "Type": "Runtime",
-            "LoadingPhase": "Default"
-        },
-        {
-            "Name": "CirrovaEngine",
             "Type": "Runtime",
             "LoadingPhase": "Default"
         },

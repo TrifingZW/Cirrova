@@ -30,7 +30,7 @@ struct FCirrovaWheelFrictionSettings
 	// 接触点地面速度（cm/s），含地面刚体的平动与转动贡献。
 	Chaos::FVec3 GroundVelocity{0.0f, 0.0f, 0.0f};
 
-	// 本物理步开始时的轮端角速度（rad/s），来自 liminal 上一步回读；
+	// 本物理步开始时的轮端角速度（rad/s），来自容器上一步回读；
 	// 约束在迭代内维护本地副本，制动与轮胎反作用实时更新它。
 	float WheelAngularVelocity = 0.0f;
 
