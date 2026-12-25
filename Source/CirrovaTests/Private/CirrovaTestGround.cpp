@@ -26,7 +26,6 @@ void ACirrovaTestGround::ConfigureSurface(const float Friction, const float Stat
 		: SurfaceFriction;
 }
 
-
 void ACirrovaTestGround::PostInitializeComponents()
 {
 	Super::PostInitializeComponents();
