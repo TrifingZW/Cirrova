@@ -2,6 +2,8 @@
 
 #include "CoreMinimal.h"
 #include "CirrovaLiminalApi.h"
+#include "CirrovaCommandBuffer.h"
+#include "CirrovaModule.h"
 #include "CirrovaTypes.h"
 #include "Chaos/ChaosEngineInterface.h"
 #include "Chaos/PhysicsObject.h"
@@ -263,6 +265,41 @@ struct FCirrovaAntiRollBarRuntime
 	float Stiffness = 0.0f;
 };
 
+/** 已编译效应器的端口与宿主行为，按 liminal 编译顺序保存。 */
+struct FCirrovaBoundEffector
+{
+	uint64 TriggerPort = 0;
+	int32 ConfigIndex = INDEX_NONE;
+	TSharedPtr<FCirrovaModuleExecutor, ESPMode::ThreadSafe> Executor;
+	// 断线只将输入置零；正在自主运行的执行器仍须 PreSolve。
+	bool bTriggerConnected = false;
+	// 编译计划解析出的模式与类别掩码；未声明显式模式时均为 0。
+	uint32 ResolvedModeId = 0;
+	uint32 ResolvedClassMask = 0;
+	// 模块的轴端口与锚点连接状态；未连接时不读写轴。
+	uint64 ShaftPort = 0;
+	bool bShaftConnected = false;
+};
+
+/** 每个修订对应一个编译计划。发布后 GT 只读修订、绑定与端口，不访问句柄或执行器状态。 */
+struct FCirrovaModulePlan
+{
+	FCirrovaModulePlan() = default;
+	FCirrovaModulePlan(const FCirrovaModulePlan&) = delete;
+	FCirrovaModulePlan& operator=(const FCirrovaModulePlan&) = delete;
+	~FCirrovaModulePlan() { if (Handle) { liminal_vehicle_free(Handle); } }
+
+	FLiminalVehicleHandle Handle = nullptr;
+	uint64 Revision = 0;
+	TArray<FCirrovaBoundEffector> Effectors;
+	TArray<uint64> TriggerSourcePorts;
+
+	// 编译时按通道初始化，发布后仅 PT 读写；保留最近一次匹配本修订的电平。
+	TArray<uint8> AppliedTriggerLevels;
+	// PT 按计划记录失败；同一修订的快照交错重放也只告警一次。
+	bool bReportedInheritFailure = false;
+};
+
 /** 载具物理运行态：构建完成后归物理线程所有。 */
 struct FCirrovaVehicleRuntime
 {
@@ -270,11 +307,11 @@ struct FCirrovaVehicleRuntime
 	FCirrovaVehicleRuntime(const FCirrovaVehicleRuntime&) = delete;
 	FCirrovaVehicleRuntime& operator=(const FCirrovaVehicleRuntime&) = delete;
 
-	~FCirrovaVehicleRuntime() { if (Handle) { liminal_vehicle_free(Handle); } }
+	// 注册后仅 PT 在求解步边界切换此指针；GT 持有自己的计划引用。
+	TSharedPtr<FCirrovaModulePlan, ESPMode::ThreadSafe> Graph = MakeShared<FCirrovaModulePlan, ESPMode::ThreadSafe>();
 
-	// liminal 句柄。构建于游戏线程，注册后仅由物理线程访问；
-	// 销毁经求解器命令队列在物理线程执行，全程无并发访问。
-	FLiminalVehicleHandle Handle = nullptr;
+	// 单物理步模块命令缓冲；物理线程内重置与消费。
+	FCirrovaCommandBuffer CommandBuffer;
 
 	TArray<FCirrovaWheelRuntime> Wheels;
 
@@ -407,6 +444,9 @@ struct FCirrovaVehicleAsyncInput
 	IPhysicsProxyBase* Proxy = nullptr;
 	// 游戏线程收集的宽相候选，物理线程只做窄相查询。
 	TArray<Chaos::FConstPhysicsObjectHandle> BlockingObjects;
+	// 计划与电平作为同一个快照发布，电平按该计划的 TriggerSourcePorts 排列。
+	TSharedPtr<FCirrovaModulePlan, ESPMode::ThreadSafe> ModulePlan;
+	TArray<uint8> TriggerLevels;
 	float Throttle = 0.0f;
 	float Steering = 0.0f;
 	float Brake = 0.0f;
@@ -473,6 +513,7 @@ struct FCirrovaWheelOutput
 struct FCirrovaVehicleOutput
 {
 	int32 VehicleId = INDEX_NONE;
+	uint64 ModuleRevision = 0;
 	bool bGrounded = false;
 	bool bSubstepBudgetExceeded = false;
 	bool bTireConstraintCoupling = false;

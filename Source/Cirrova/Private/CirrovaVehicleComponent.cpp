@@ -1,6 +1,7 @@
 #include "CirrovaVehicleComponent.h"
 
 #include "CirrovaLog.h"
+#include "CirrovaModuleAssembly.h"
 #include "CirrovaSchedulerSubsystem.h"
 #include "CirrovaVehicleRuntime.h"
 #include "CollisionQueryParams.h"
@@ -119,6 +120,26 @@ namespace
 			Seen.Add(Overlap.PhysicsObject);
 			OutObjects.Add(Overlap.PhysicsObject);
 		}
+	}
+
+	// 与控制图 IsNameText 规则一致：拒绝 None、空串、超长、控制字符与纯空白名称。
+	bool IsControlSensorName(const FName Name)
+	{
+		if (Name.IsNone()) { return false; }
+		const FString Text = Name.ToString();
+		if (Text.IsEmpty() || Text.Len() > CirrovaControlGraph::MaxNameChars
+			|| Text.Equals(TEXT("None"), ESearchCase::IgnoreCase))
+		{
+			return false;
+		}
+		bool bHasVisibleChar = false;
+		for (int32 Index = 0; Index < Text.Len(); ++Index)
+		{
+			const TCHAR Ch = Text[Index];
+			if (Ch < TEXT(' ') || Ch == 0x7f) { return false; }
+			bHasVisibleChar |= !FChar::IsWhitespace(Ch);
+		}
+		return bHasVisibleChar;
 	}
 }
 
@@ -378,6 +399,7 @@ void UCirrovaVehicleComponent::BeginPlay()
 
 	if (!Scheduler->RegisterVehicle(this, MoveTemp(Runtime)))
 	{
+		ModuleAssembly.Reset();
 		UE_LOG(LogCirrova, Error, TEXT("Cirrova 载具组件：注册到调度器失败，组件已停用。"));
 		SetComponentTickEnabled(false);
 	}
@@ -389,6 +411,13 @@ void UCirrovaVehicleComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 		                                            ? GetWorld()->GetSubsystem<UCirrovaSchedulerSubsystem>()
 		                                            : nullptr) { Scheduler->UnregisterVehicle(this); }
 
+	ModuleAssembly.Reset();
+	AppliedModuleRevision = 0;
+	ControlGraph.Reset();
+	AcceptedControlGraph = FCirrovaControlGraphDocument();
+	bHasAcceptedControlGraph = false;
+	LastControlGraphError.Reset();
+	ControlSensors.Reset();
 	Super::EndPlay(EndPlayReason);
 }
 
@@ -461,6 +490,212 @@ void UCirrovaVehicleComponent::SetGear(int32 Gear)
 {
 	GearInput = Gear;
 	if (ChassisPrimitive.IsValid() && Gear != 0) { ChassisPrimitive->WakeRigidBody(); }
+}
+
+void UCirrovaVehicleComponent::SetModuleTrigger(const int32 ModuleIndex, const bool bTriggered)
+{
+	if (ModuleAssembly && ModuleAssembly->SetTrigger(ModuleIndex, bTriggered)
+		&& bTriggered && ChassisPrimitive.IsValid()) { ChassisPrimitive->WakeRigidBody(); }
+}
+
+bool UCirrovaVehicleComponent::SetTriggerChannel(const FName Channel, const bool bTriggered)
+{
+	if (!ModuleAssembly || !ModuleAssembly->SetTrigger(Channel, bTriggered)) { return false; }
+	if (bTriggered && ChassisPrimitive.IsValid()) { ChassisPrimitive->WakeRigidBody(); }
+	return true;
+}
+
+void UCirrovaVehicleComponent::ResetModuleTriggers()
+{
+	if (ModuleAssembly) { ModuleAssembly->ResetLevels(); }
+}
+
+bool UCirrovaVehicleComponent::CanSubmitModuleEdit(FString& OutError) const
+{
+	if (!IsInGameThread() || !ModuleAssembly)
+	{
+		OutError = TEXT("只能在游戏线程编辑已注册载具的模块。");
+		return false;
+	}
+	return true;
+}
+
+bool UCirrovaVehicleComponent::TrySetModules(
+	const TArray<FCirrovaModuleConfig>& NewModules,
+	FString& OutError
+)
+{
+	if (!CanSubmitModuleEdit(OutError) || !ModuleAssembly->Submit(NewModules, false, OutError)) { return false; }
+	Modules = NewModules;
+	AcceptedModuleGraph.Reset();
+	return true;
+}
+
+bool UCirrovaVehicleComponent::TrySetModuleGraph(const FCirrovaModuleGraphDocument& Document, FString& OutError)
+{
+	if (!CanSubmitModuleEdit(OutError) || !ModuleAssembly->Submit(Document, false, OutError)) { return false; }
+	AcceptedModuleGraph = Document;
+	Modules.Reset();
+	return true;
+}
+
+bool UCirrovaVehicleComponent::TryLoadModuleGraphJson(const FString& Json, FString& OutError)
+{
+	if (!CanSubmitModuleEdit(OutError)) { return false; }
+	FCirrovaModuleGraphDocument Document;
+	return FCirrovaModuleGraphDocument::FromJson(Json, Document, OutError) && TrySetModuleGraph(Document, OutError);
+}
+
+bool UCirrovaVehicleComponent::TrySaveModuleGraphJson(FString& OutJson, FString& OutError) const
+{
+	if (!IsInGameThread() || !AcceptedModuleGraph.IsSet())
+	{
+		OutError = TEXT("只能在游戏线程保存最近接受的显式模块图；不能从旧模块列表推断稳定接线。");
+		return false;
+	}
+	return AcceptedModuleGraph->ToJson(OutJson, OutError);
+}
+
+bool UCirrovaVehicleComponent::GetModuleExecutionMode(
+	const int64 StableId,
+	uint32& OutModeId,
+	uint32& OutClassMask
+) const
+{
+	if (!IsInGameThread() || !ModuleAssembly) { return false; }
+	return ModuleAssembly->GetResolvedMode(StableId, OutModeId, OutClassMask);
+}
+
+bool UCirrovaVehicleComponent::TrySetControlGraph(
+	const FCirrovaControlGraphDocument& Document,
+	FString& OutError
+)
+{
+	if (!IsInGameThread())
+	{
+		LastControlGraphError = TEXT("只能在游戏线程提交控制图。");
+		OutError = LastControlGraphError;
+		return false;
+	}
+
+	TUniquePtr<FCirrovaControlGraph> NewGraph = MakeUnique<FCirrovaControlGraph>();
+	FString CompileError;
+	if (!NewGraph->Compile(Document, CompileError))
+	{
+		// 编译失败保留上一份已接受文档、运行图（含状态与输出）。
+		LastControlGraphError = CompileError;
+		OutError = CompileError;
+		return false;
+	}
+
+	if (ControlGraph.IsValid()) { NewGraph->MigrateStateFrom(*ControlGraph); }
+	ControlGraph = MoveTemp(NewGraph);
+	AcceptedControlGraph = Document;
+	bHasAcceptedControlGraph = true;
+	LastControlGraphError.Reset();
+	OutError.Reset();
+	return true;
+}
+
+bool UCirrovaVehicleComponent::TryLoadControlGraphJson(const FString& Json, FString& OutError)
+{
+	if (!IsInGameThread())
+	{
+		LastControlGraphError = TEXT("只能在游戏线程加载控制图。");
+		OutError = LastControlGraphError;
+		return false;
+	}
+
+	FCirrovaControlGraphDocument Document;
+	if (!FCirrovaControlGraphDocument::FromJson(Json, Document, OutError))
+	{
+		LastControlGraphError = OutError;
+		return false;
+	}
+	return TrySetControlGraph(Document, OutError);
+}
+
+bool UCirrovaVehicleComponent::TrySaveControlGraphJson(FString& OutJson, FString& OutError) const
+{
+	if (!IsInGameThread())
+	{
+		OutError = TEXT("只能在游戏线程保存控制图。");
+		return false;
+	}
+	if (!bHasAcceptedControlGraph)
+	{
+		OutError = TEXT("没有已接受的控制图。");
+		return false;
+	}
+	return AcceptedControlGraph.ToJson(OutJson, OutError);
+}
+
+void UCirrovaVehicleComponent::ClearControlGraph()
+{
+	if (!IsInGameThread()) { return; }
+
+	// 已映射的通道恢复为低电平，避免移除后残留触发。
+	if (ControlGraph.IsValid())
+	{
+		ControlGraph->ForEachOutput([this](FName Channel, float)
+		{
+			if (ModuleAssembly) { ModuleAssembly->SetTrigger(Channel, false); }
+		});
+	}
+
+	ControlGraph.Reset();
+	AcceptedControlGraph = FCirrovaControlGraphDocument();
+	bHasAcceptedControlGraph = false;
+	LastControlGraphError.Reset();
+}
+
+bool UCirrovaVehicleComponent::HasControlGraph() const
+{
+	return IsInGameThread() && bHasAcceptedControlGraph && ControlGraph.IsValid();
+}
+
+FString UCirrovaVehicleComponent::GetLastControlGraphError() const
+{
+	return IsInGameThread() ? LastControlGraphError : FString();
+}
+
+bool UCirrovaVehicleComponent::GetControlOutput(const int64 OutputStableId, float& OutValue) const
+{
+	if (!IsInGameThread() || !ControlGraph.IsValid()) { return false; }
+	return ControlGraph->GetOutput(OutputStableId, OutValue);
+}
+
+bool UCirrovaVehicleComponent::SetControlSensor(const FName Name, const float Value)
+{
+	if (!IsInGameThread())
+	{
+		LastControlGraphError = TEXT("只能在游戏线程写入控制传感器。");
+		return false;
+	}
+	if (!IsControlSensorName(Name))
+	{
+		LastControlGraphError = TEXT("控制传感器名称非法。");
+		return false;
+	}
+	if (!FMath::IsFinite(Value))
+	{
+		LastControlGraphError = FString::Printf(TEXT("控制传感器 '%s' 的值非有限。"), *Name.ToString());
+		return false;
+	}
+	ControlSensors.Add(Name, Value);
+	return true;
+}
+
+bool UCirrovaVehicleComponent::ClearControlSensor(const FName Name)
+{
+	if (!IsInGameThread() || !IsControlSensorName(Name)) { return false; }
+	return ControlSensors.Remove(Name) > 0;
+}
+
+void UCirrovaVehicleComponent::ClearControlSensors()
+{
+	if (!IsInGameThread()) { return; }
+	ControlSensors.Reset();
 }
 
 float UCirrovaVehicleComponent::GetEngineRPM() const { return EngineOmega * 60.0f / static_cast<float>(2.0 * PI); }
@@ -551,7 +786,7 @@ float UCirrovaVehicleComponent::GetWheelAngularVelocity(int32 WheelIndex) const
 
 bool UCirrovaVehicleComponent::IsGrounded() const { return bWasGrounded; }
 
-void UCirrovaVehicleComponent::ProduceAsyncInput(FCirrovaVehicleAsyncInput& Out) const
+void UCirrovaVehicleComponent::ProduceAsyncInput(FCirrovaVehicleAsyncInput& Out, const float DeltaTime)
 {
 	Out.Throttle = ThrottleInput;
 	Out.Steering = SteeringInput;
@@ -559,6 +794,65 @@ void UCirrovaVehicleComponent::ProduceAsyncInput(FCirrovaVehicleAsyncInput& Out)
 	Out.Handbrake = HandbrakeInput;
 	Out.Gear = GearInput;
 	Out.BlockingObjects.Reset();
+
+	// 控制图在 GT 求值，输出映射为物理图命名触发通道；物理线程只消费随后的快照。
+	if (ControlGraph.IsValid())
+	{
+		FCirrovaControlInputs Inputs;
+		Inputs.Throttle = ThrottleInput;
+		Inputs.Steer = SteeringInput;
+		Inputs.Brake = BrakeInput;
+		Inputs.Handbrake = HandbrakeInput;
+		Inputs.Gear = static_cast<float>(GearInput);
+		Inputs.EngineRPM = GetEngineRPM();
+		Inputs.Speed = ChassisPrimitive.IsValid()
+			               ? static_cast<float>(ChassisPrimitive->GetPhysicsLinearVelocity().Size() * 0.01)
+			               : 0.0f;
+		Inputs.Grounded = IsGrounded() ? 1.0f : 0.0f;
+
+		// 遥测派生输入：只统计有限值，缺失时回退为 0。
+		float SurfaceSpeedSum = 0.0f;
+		int32 SurfaceSpeedCount = 0;
+		float MaxAbsSlipRatio = 0.0f;
+		float MaxAbsSlipAngle = 0.0f;
+		for (const FCirrovaWheelState& Wheel : WheelStates)
+		{
+			if (FMath::IsFinite(Wheel.SurfaceSpeed))
+			{
+				SurfaceSpeedSum += Wheel.SurfaceSpeed;
+				++SurfaceSpeedCount;
+			}
+			if (FMath::IsFinite(Wheel.SlipRatio))
+			{
+				MaxAbsSlipRatio = FMath::Max(MaxAbsSlipRatio, FMath::Abs(Wheel.SlipRatio));
+			}
+			if (FMath::IsFinite(Wheel.SlipAngleDegrees))
+			{
+				MaxAbsSlipAngle = FMath::Max(MaxAbsSlipAngle, FMath::Abs(Wheel.SlipAngleDegrees));
+			}
+		}
+		const float WheelSpeed = SurfaceSpeedCount > 0
+			                         ? SurfaceSpeedSum / static_cast<float>(SurfaceSpeedCount)
+			                         : 0.0f;
+		Inputs.WheelSpeed = FMath::IsFinite(WheelSpeed) ? WheelSpeed : 0.0f;
+		Inputs.SlipRatio = FMath::IsFinite(MaxAbsSlipRatio) ? MaxAbsSlipRatio : 0.0f;
+		Inputs.SlipAngle = FMath::IsFinite(MaxAbsSlipAngle) ? MaxAbsSlipAngle : 0.0f;
+		Inputs.Sensors = &ControlSensors;
+
+		ControlGraph->Evaluate(DeltaTime, Inputs);
+
+		bool bAnyHigh = false;
+		ControlGraph->ForEachOutput([&](FName Channel, float Value)
+		{
+			const bool bLevel = FMath::IsFinite(Value) && Value > 0.5f;
+			bAnyHigh |= bLevel;
+			// 未绑定到当前模块装配的通道返回 false，标量输出仍可按 StableId 查询。
+			if (ModuleAssembly) { ModuleAssembly->SetTrigger(Channel, bLevel); }
+		});
+		if (bAnyHigh && ChassisPrimitive.IsValid()) { ChassisPrimitive->WakeRigidBody(); }
+	}
+
+	if (ModuleAssembly) { ModuleAssembly->Snapshot(Out); }
 
 	const UPrimitiveComponent* Chassis = ChassisPrimitive.Get();
 	if (!Chassis) { return; }
@@ -739,6 +1033,7 @@ void UCirrovaVehicleComponent::InitializeSuspensionConstraints(FCirrovaVehicleRu
 
 void UCirrovaVehicleComponent::ConsumeAsyncOutput(const FCirrovaVehicleOutput& In)
 {
+	AppliedModuleRevision = FMath::Max(AppliedModuleRevision, static_cast<int64>(In.ModuleRevision));
 	EngineOmega = In.EngineOmega;
 	if (WheelStates.Num() != In.Wheels.Num()) { WheelStates.SetNum(In.Wheels.Num()); }
 
@@ -1190,8 +1485,9 @@ void UCirrovaVehicleComponent::BuildAntiRollBars(FCirrovaVehicleRuntime& Runtime
 
 bool UCirrovaVehicleComponent::BuildTopology(FCirrovaVehicleRuntime& Runtime)
 {
-	Runtime.Handle = liminal_vehicle_new();
-	if (!Runtime.Handle)
+	auto Assembly = MakeShared<FCirrovaModuleAssembly>();
+	const auto Handle = Assembly->GetBaseHandle();
+	if (!Handle)
 	{
 		UE_LOG(LogCirrova, Error, TEXT("Cirrova 载具组件：liminal 句柄创建失败。"));
 		return false;
@@ -1297,7 +1593,7 @@ bool UCirrovaVehicleComponent::BuildTopology(FCirrovaVehicleRuntime& Runtime)
 	uint64 Engine = 0;
 	uint64 Gearbox = 0;
 
-	liminal_vehicle_add_cockpit(Runtime.Handle, &Cockpit);
+	liminal_vehicle_add_cockpit(Handle, &Cockpit);
 
 	// 挂点：UE cm → liminal m 并做基变换。
 	TArray<FLiminalFrame> Mounts;
@@ -1316,7 +1612,7 @@ bool UCirrovaVehicleComponent::BuildTopology(FCirrovaVehicleRuntime& Runtime)
 		Mount.Rotation[2] = 0.0f;
 		Mount.Rotation[3] = 1.0f;
 	}
-	liminal_vehicle_add_chassis(Runtime.Handle, Mounts.GetData(), Mounts.Num(), &Chassis);
+	liminal_vehicle_add_chassis(Handle, Mounts.GetData(), Mounts.Num(), &Chassis);
 
 	// 扭矩曲线：RPM → 归一化转速；为空时 liminal 退化为线性衰减。
 	constexpr float RpmToRadiansPerSecond = 2.0 * PI / 60.0;
@@ -1340,14 +1636,22 @@ bool UCirrovaVehicleComponent::BuildTopology(FCirrovaVehicleRuntime& Runtime)
 	EngineParams.EngineBrakingTorque = bUseEngineBrakingCurve ? 0.0f : EngineBrakingTorque;
 	EngineParams.Curve = EngineCurvePoints.Num() > 0 ? EngineCurvePoints.GetData() : nullptr;
 	EngineParams.CurveCount = static_cast<size_t>(EngineCurvePoints.Num());
-	liminal_vehicle_add_engine_with_params(Runtime.Handle, &EngineParams, &Engine);
+	liminal_vehicle_add_engine_with_params(Handle, &EngineParams, &Engine);
 	liminal_vehicle_add_gearbox(
-		Runtime.Handle,
+		Handle,
 		GearRatios.GetData(),
 		static_cast<size_t>(GearRatios.Num()),
 		GearboxInertia,
 		&Gearbox
 	);
+	// 零惯量 PTO 取力轴：发动机轴经它刚性地通往变速箱，同时引出轴锚点供模块搭接，
+	// 不改变传动链的有效惯量与发动机制动行为。输出口 1 接变速箱，输出口 2..4 作锚点。
+	uint64 PtoTap = 0;
+	if (liminal_vehicle_add_axle(Handle, 4, 0.0f, &PtoTap) != ELiminalStatus::Ok || PtoTap == 0)
+	{
+		UE_LOG(LogCirrova, Error, TEXT("Cirrova 载具组件：无法创建取力轴节点。"));
+		return false;
+	}
 	// 按挂点前后坐标划分前/后轴（UE +X 为前）。
 	TArray<int32> FrontWheels;
 	TArray<int32> RearWheels;
@@ -1383,7 +1687,7 @@ bool UCirrovaVehicleComponent::BuildTopology(FCirrovaVehicleRuntime& Runtime)
 		);
 	}
 
-	auto AddDriveUnit = [this, &Runtime](
+	auto AddDriveUnit = [this, Handle](
 		int32 OutputCount,
 		float MaxTorque,
 		float Inertia,
@@ -1393,13 +1697,13 @@ bool UCirrovaVehicleComponent::BuildTopology(FCirrovaVehicleRuntime& Runtime)
 		if (OutputCount <= 0) { return false; }
 		const ELiminalStatus Status = bUseDifferential
 			? liminal_vehicle_add_differential(
-				Runtime.Handle,
+				Handle,
 				static_cast<size_t>(OutputCount),
 				MaxTorque,
 				Inertia,
 				&OutNode)
 			: liminal_vehicle_add_axle(
-				Runtime.Handle,
+				Handle,
 				static_cast<size_t>(OutputCount),
 				Inertia,
 				&OutNode);
@@ -1425,32 +1729,32 @@ bool UCirrovaVehicleComponent::BuildTopology(FCirrovaVehicleRuntime& Runtime)
 		uint64 CenterDrive = 0;
 		if (!AddDriveUnit(2, CenterDifferentialMaxTorque, CenterAxleInertia, CenterDrive)
 			|| !Connect(
-				Runtime.Handle,
-				PortOf(Runtime.Handle, CenterDrive, 1),
-				PortOf(Runtime.Handle, FrontAxle, 0))
+				Handle,
+				PortOf(Handle, CenterDrive, 1),
+				PortOf(Handle, FrontAxle, 0))
 			|| !Connect(
-				Runtime.Handle,
-				PortOf(Runtime.Handle, CenterDrive, 2),
-				PortOf(Runtime.Handle, RearAxle, 0)))
+				Handle,
+				PortOf(Handle, CenterDrive, 2),
+				PortOf(Handle, RearAxle, 0)))
 		{
 			return false;
 		}
-		DriveInput = PortOf(Runtime.Handle, CenterDrive, 0);
+		DriveInput = PortOf(Handle, CenterDrive, 0);
 	}
 	else if (bDriveFront)
 	{
-		DriveInput = PortOf(Runtime.Handle, FrontAxle, 0);
+		DriveInput = PortOf(Handle, FrontAxle, 0);
 	}
 	else if (bDriveRear)
 	{
-		DriveInput = PortOf(Runtime.Handle, RearAxle, 0);
+		DriveInput = PortOf(Handle, RearAxle, 0);
 	}
 	if (DriveInput == 0) { return false; }
 
 	// 逐轮驱动端口：未驱动车轮仅保留转向节制动连接。
 	TArray<uint64> WheelDrivePorts;
 	WheelDrivePorts.Init(0, WheelCount);
-	auto AssignAxleOutputs = [this, &Runtime, &WheelDrivePorts](
+	auto AssignAxleOutputs = [this, Handle, &WheelDrivePorts](
 		const TArray<int32>& Group,
 		uint64 Axle
 	) -> bool
@@ -1458,7 +1762,7 @@ bool UCirrovaVehicleComponent::BuildTopology(FCirrovaVehicleRuntime& Runtime)
 		for (int32 OutputIndex = 0; OutputIndex < Group.Num(); ++OutputIndex)
 		{
 			const uint64 Port = PortOf(
-				Runtime.Handle,
+				Handle,
 				Axle,
 				static_cast<uint32>(OutputIndex) + 1
 			);
@@ -1471,18 +1775,19 @@ bool UCirrovaVehicleComponent::BuildTopology(FCirrovaVehicleRuntime& Runtime)
 	if (bDriveRear && !AssignAxleOutputs(RearWheels, RearAxle)) { return false; }
 
 	// 驾驶舱信号：油门/挡位直达；转向与制动逐轮直写（见逐轮循环）。
-	Runtime.ThrottleSignalPort = PortOf(Runtime.Handle, Cockpit, 0);
-	Runtime.GearSignalPort = PortOf(Runtime.Handle, Cockpit, 2);
-	Runtime.EngineShaftPort = PortOf(Runtime.Handle, Engine, 1);
-	if (!Connect(Runtime.Handle, Runtime.ThrottleSignalPort, PortOf(Runtime.Handle, Engine, 0))
-		|| !Connect(Runtime.Handle, Runtime.GearSignalPort, PortOf(Runtime.Handle, Gearbox, 0)))
+	Runtime.ThrottleSignalPort = PortOf(Handle, Cockpit, 0);
+	Runtime.GearSignalPort = PortOf(Handle, Cockpit, 2);
+	Runtime.EngineShaftPort = PortOf(Handle, Engine, 1);
+	if (!Connect(Handle, Runtime.ThrottleSignalPort, PortOf(Handle, Engine, 0))
+		|| !Connect(Handle, Runtime.GearSignalPort, PortOf(Handle, Gearbox, 0)))
 	{
 		return false;
 	}
 
-	// 动力链：发动机 → 变速箱 → 驱动轴/中央差速器。
-	if (!Connect(Runtime.Handle, PortOf(Runtime.Handle, Engine, 1), PortOf(Runtime.Handle, Gearbox, 1))
-		|| !Connect(Runtime.Handle, PortOf(Runtime.Handle, Gearbox, 2), DriveInput))
+	// 动力链：发动机 → PTO 取力轴 → 变速箱 → 驱动轴/中央差速器。
+	if (!Connect(Handle, PortOf(Handle, Engine, 1), PortOf(Handle, PtoTap, 0))
+		|| !Connect(Handle, PortOf(Handle, PtoTap, 1), PortOf(Handle, Gearbox, 1))
+		|| !Connect(Handle, PortOf(Handle, Gearbox, 2), DriveInput))
 	{
 		return false;
 	}
@@ -1503,7 +1808,7 @@ bool UCirrovaVehicleComponent::BuildTopology(FCirrovaVehicleRuntime& Runtime)
 		uint64 Knuckle = 0;
 		uint64 Wheel = 0;
 		liminal_vehicle_add_suspension(
-			Runtime.Handle,
+			Handle,
 			Config.SuspensionStiffness,
 			Config.SuspensionDamping,
 			Config.SuspensionRestLength,
@@ -1511,33 +1816,33 @@ bool UCirrovaVehicleComponent::BuildTopology(FCirrovaVehicleRuntime& Runtime)
 			Config.SuspensionMaxLength,
 			&Suspension
 		);
-		liminal_vehicle_add_knuckle(Runtime.Handle, Runtime.KnuckleBrakeTorquePerWheel[Index], &Knuckle);
+		liminal_vehicle_add_knuckle(Handle, Runtime.KnuckleBrakeTorquePerWheel[Index], &Knuckle);
 		liminal_vehicle_add_wheel(
-			Runtime.Handle,
+			Handle,
 			WheelInertia,
 			WheelFrictionTorque,
 			Config.Radius * 0.01f,
 			&Wheel
 		);
 
-		if (!Connect(Runtime.Handle, PortOf(Runtime.Handle, Chassis, Index), PortOf(Runtime.Handle, Suspension, 0))
-			|| !Connect(Runtime.Handle, PortOf(Runtime.Handle, Suspension, 1), PortOf(Runtime.Handle, Knuckle, 0))
-			|| !Connect(Runtime.Handle, PortOf(Runtime.Handle, Knuckle, 1), PortOf(Runtime.Handle, Wheel, 1))
-			|| !Connect(Runtime.Handle, PortOf(Runtime.Handle, Knuckle, 4), PortOf(Runtime.Handle, Wheel, 0)))
+		if (!Connect(Handle, PortOf(Handle, Chassis, Index), PortOf(Handle, Suspension, 0))
+			|| !Connect(Handle, PortOf(Handle, Suspension, 1), PortOf(Handle, Knuckle, 0))
+			|| !Connect(Handle, PortOf(Handle, Knuckle, 1), PortOf(Handle, Wheel, 1))
+			|| !Connect(Handle, PortOf(Handle, Knuckle, 4), PortOf(Handle, Wheel, 0)))
 		{
 			return false;
 		}
 
 		// 驱动轮才连接轮轴/差速器输出；非驱动轮仅由转向节制动与车轮惯量构成独立岛。
 		if (WheelDrivePorts[Index] != 0
-			&& !Connect(Runtime.Handle, WheelDrivePorts[Index], PortOf(Runtime.Handle, Wheel, 0)))
+			&& !Connect(Handle, WheelDrivePorts[Index], PortOf(Handle, Wheel, 0)))
 		{
 			return false;
 		}
 
 		// 转向与制动信号逐轮直写：捕获端口；不可转向轮转向端口保持零值。
-		Runtime.SteeringSignalPorts[Index] = PortOf(Runtime.Handle, Knuckle, 2);
-		Runtime.BrakeSignalPorts[Index] = PortOf(Runtime.Handle, Knuckle, 3);
+		Runtime.SteeringSignalPorts[Index] = PortOf(Handle, Knuckle, 2);
+		Runtime.BrakeSignalPorts[Index] = PortOf(Handle, Knuckle, 3);
 		Runtime.DrivenWheels[Index] = WheelDrivePorts[Index] != 0;
 
 		SuspensionNodes.Add(Suspension);
@@ -1545,19 +1850,39 @@ bool UCirrovaVehicleComponent::BuildTopology(FCirrovaVehicleRuntime& Runtime)
 		WheelNodes.Add(Wheel);
 	}
 
-	if (liminal_vehicle_recompile(Runtime.Handle) != ELiminalStatus::Ok)
+	const uint64 Pto1 = PortOf(Handle, PtoTap, 2);
+	const uint64 Pto2 = PortOf(Handle, PtoTap, 3);
+	const uint64 Pto3 = PortOf(Handle, PtoTap, 4);
+	if (Pto1 == 0 || Pto2 == 0 || Pto3 == 0)
 	{
-		UE_LOG(LogCirrova, Error, TEXT("Cirrova 载具组件：liminal 拓扑编译失败。"));
+		UE_LOG(LogCirrova, Error, TEXT("Cirrova 载具组件：取力轴锚点端口读取失败。"));
 		return false;
 	}
+	Assembly->SetAnchorPort(FName(TEXT("Pto1")), Pto1);
+	Assembly->SetAnchorPort(FName(TEXT("Pto2")), Pto2);
+	Assembly->SetAnchorPort(FName(TEXT("Pto3")), Pto3);
+
+	FString Error;
+	const bool bAccepted = AcceptedModuleGraph.IsSet()
+		? Assembly->Submit(AcceptedModuleGraph.GetValue(), true, Error)
+		: Assembly->Submit(Modules, true, Error);
+	if (!bAccepted)
+	{
+		UE_LOG(LogCirrova, Error, TEXT("Cirrova 载具组件：未注册载具：%s"), *Error);
+		return false;
+	}
+	Runtime.Graph = Assembly->GetPlan();
+	Runtime.CommandBuffer.Reserve(Runtime.CommandBuffer.GetBudget());
 	if (!ReadSpatialLinks(Runtime, SuspensionNodes, KnuckleNodes, WheelNodes)
 		|| Runtime.Wheels.Num() != WheelCount)
 	{
 		UE_LOG(LogCirrova, Error, TEXT("Cirrova 载具组件：空间装配读取失败。"));
 		return false;
 	}
+	ModuleAssembly = MoveTemp(Assembly);
 	return true;
 }
+
 
 bool UCirrovaVehicleComponent::ReadSpatialLinks(
 	FCirrovaVehicleRuntime& Runtime,
@@ -1582,12 +1907,12 @@ bool UCirrovaVehicleComponent::ReadSpatialLinks(
 	WheelSeen.Init(false, WheelNodes.Num());
 
 	size_t LinkCount = 0;
-	if (liminal_vehicle_spatial_link_count(Runtime.Handle, &LinkCount) != ELiminalStatus::Ok) { return false; }
+	if (liminal_vehicle_spatial_link_count(Runtime.Graph->Handle, &LinkCount) != ELiminalStatus::Ok) { return false; }
 
 	for (size_t Index = 0; Index < LinkCount; ++Index)
 	{
 		FLiminalSpatialLink Link;
-		if (liminal_vehicle_spatial_link(Runtime.Handle, Index, &Link) != ELiminalStatus::Ok) { continue; }
+		if (liminal_vehicle_spatial_link(Runtime.Graph->Handle, Index, &Link) != ELiminalStatus::Ok) { continue; }
 
 		// 悬挂链接（子 = 悬挂节点）：弹簧参数、上挂点位姿与悬挂轴。
 		int32 WheelIndex = SuspensionNodes.IndexOfByKey(Link.Child);
@@ -1689,7 +2014,7 @@ bool UCirrovaVehicleComponent::ReadSpatialLinks(
 		}
 
 		FCirrovaWheelRuntime& Wheel = Runtime.Wheels[Index];
-		Wheel.ShaftPort = PortOf(Runtime.Handle, WheelNodes[Index], 0);
+		Wheel.ShaftPort = PortOf(Runtime.Graph->Handle, WheelNodes[Index], 0);
 		if (Wheel.ShaftPort == 0)
 		{
 			UE_LOG(LogCirrova, Error, TEXT("Cirrova 载具组件：车轮 %d 的旋转端口读取失败。"), Index);
