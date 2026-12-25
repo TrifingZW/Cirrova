@@ -52,6 +52,7 @@ namespace
 			// v0：静置。
 			{
 				const TArray<FCirrovaTestVehicleSample>& Samples = Harness.GetSamples(0);
+				AddCheck(!Samples.IsEmpty(), VehicleMetricName(0, TEXT("no_samples")));
 				if (!Samples.IsEmpty())
 				{
 					const FVehicleStat Stat = ComputeVehicleStat(Samples, End - 1.0, End, FVector::UpVector);
@@ -91,6 +92,7 @@ namespace
 			// v1：0.5 m 落地收敛。
 			{
 				const TArray<FCirrovaTestVehicleSample>& Samples = Harness.GetSamples(1);
+				AddCheck(!Samples.IsEmpty(), VehicleMetricName(1, TEXT("no_samples")));
 				if (!Samples.IsEmpty())
 				{
 					const double DropEnd = Samples.Last().Time;
@@ -145,6 +147,7 @@ namespace
 			// v2：25° 侧向斜坡静态保持。
 			{
 				const TArray<FCirrovaTestVehicleSample>& Samples = Harness.GetSamples(2);
+				AddCheck(!Samples.IsEmpty(), VehicleMetricName(2, TEXT("no_samples")));
 				if (!Samples.IsEmpty())
 				{
 					const double SlopeEnd = Samples.Last().Time;

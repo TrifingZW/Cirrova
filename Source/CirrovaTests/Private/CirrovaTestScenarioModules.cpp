@@ -1,9 +1,5 @@
 #include "CirrovaTestScenarios.h"
 
-#include "CirrovaTestSupport.h"
-
-using namespace CirrovaTestSupport;
-
 namespace
 {
 	/** T25：空中触发烟花模块，验证模块命令缓冲把推力施加到刚体。 */
@@ -166,10 +162,12 @@ namespace
 			ACirrovaTestVehicle* ControlRig = Harness.GetVehicle(1);
 			if (!IsValid(Rig) || !IsValid(ControlRig)) { Fail(TEXT("Lost a thruster rig")); return; }
 			UCirrovaVehicleComponent* Test = Rig->GetVehicleComponent();
+			UCirrovaVehicleComponent* Control = ControlRig->GetVehicleComponent();
+			if (!Test || !Control) { Fail(TEXT("Thruster rig is missing its vehicle component")); return; }
 			if (Phase == EPhase::Warmup)
 			{
 				if (Elapsed < 0.25f || Harness.GetRegisteredVehicleCount() != 2) { return; }
-				ControlRig->GetVehicleComponent()->SetModuleTrigger(1, true);
+				Control->SetModuleTrigger(1, true);
 				Test->SetModuleTrigger(0, true);
 				Phase = EPhase::Shared;
 				PhaseStart = Now;

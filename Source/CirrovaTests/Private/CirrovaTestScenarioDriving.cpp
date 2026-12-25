@@ -93,7 +93,11 @@ namespace
 			for (int32 Index = 0; Index < 3; ++Index)
 			{
 				const TArray<FCirrovaTestVehicleSample>& Samples = Harness.GetSamples(Index);
-				if (Samples.IsEmpty()) { continue; }
+				if (Samples.IsEmpty())
+				{
+					AddFailure(VehicleMetricName(Index, TEXT("no_samples")));
+					continue;
+				}
 
 				const double End = Samples.Last().Time;
 				const FVehicleStat Stat = ComputeVehicleStat(Samples, 4.0, End, FVector::UpVector);
@@ -178,7 +182,7 @@ namespace
 		void OnTick(FCirrovaTestHarness& Harness, float) override
 		{
 			ACirrovaTestVehicle* Vehicle = Harness.GetVehicle(0);
-			if (!Vehicle) { return; }
+			if (!Vehicle) { Fail(TEXT("未找到手刹测试载具")); return; }
 
 			if (!bLaunched && Elapsed >= 3.5f)
 			{
@@ -269,7 +273,7 @@ namespace
 		void OnTick(FCirrovaTestHarness& Harness, float) override
 		{
 			ACirrovaTestVehicle* Vehicle = Harness.GetVehicle(0);
-			if (!Vehicle) { return; }
+			if (!Vehicle) { Fail(TEXT("未找到双移线测试载具")); return; }
 
 			if (!bLaunched && Elapsed >= 2.0f)
 			{
@@ -371,7 +375,11 @@ namespace
 			for (int32 Index = 0; Index < 2; ++Index)
 			{
 				const TArray<FCirrovaTestVehicleSample>& Samples = Harness.GetSamples(Index);
-				if (Samples.IsEmpty()) { continue; }
+				if (Samples.IsEmpty())
+				{
+					AddFailure(VehicleMetricName(Index, TEXT("no_samples")));
+					continue;
+				}
 				const FVehicleStat Stat = ComputeVehicleStat(Samples, 2.0, Samples.Last().Time, FVector::UpVector);
 				AddCheck(Stat.bAllFinite, VehicleMetricName(Index, TEXT("non_finite")));
 				const FCirrovaTestVehicleSample* Latest = Harness.GetLatest(Index);
@@ -448,7 +456,11 @@ namespace
 			for (int32 Index = 0; Index < 2; ++Index)
 			{
 				const TArray<FCirrovaTestVehicleSample>& Samples = Harness.GetSamples(Index);
-				if (Samples.IsEmpty()) { continue; }
+				if (Samples.IsEmpty())
+				{
+					AddFailure(VehicleMetricName(Index, TEXT("no_samples")));
+					continue;
+				}
 
 				const FVehicleStat Stat = ComputeVehicleStat(
 					Samples,

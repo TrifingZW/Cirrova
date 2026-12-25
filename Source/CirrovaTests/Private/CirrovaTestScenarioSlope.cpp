@@ -40,7 +40,16 @@ namespace
 			for (int32 Index = 0; Index < 3; ++Index)
 			{
 				const TArray<FCirrovaTestVehicleSample>& Samples = Harness.GetSamples(Index);
-				if (Samples.IsEmpty() || !GroundTransforms.IsValidIndex(Index)) { continue; }
+				if (Samples.IsEmpty())
+				{
+					AddFailure(VehicleMetricName(Index, TEXT("no_samples")));
+					continue;
+				}
+				if (!GroundTransforms.IsValidIndex(Index))
+				{
+					AddFailure(VehicleMetricName(Index, TEXT("no_ground")));
+					continue;
+				}
 
 				const FTransform& Ground = GroundTransforms[Index];
 				const FVector Normal = Ground.GetUnitAxis(EAxis::Z);
@@ -142,7 +151,16 @@ namespace
 			for (int32 Index = 0; Index < 3; ++Index)
 			{
 				const TArray<FCirrovaTestVehicleSample>& Samples = Harness.GetSamples(Index);
-				if (Samples.IsEmpty() || !GroundTransforms.IsValidIndex(Index)) { continue; }
+				if (Samples.IsEmpty())
+				{
+					AddFailure(VehicleMetricName(Index, TEXT("no_samples")));
+					continue;
+				}
+				if (!GroundTransforms.IsValidIndex(Index))
+				{
+					AddFailure(VehicleMetricName(Index, TEXT("no_ground")));
+					continue;
+				}
 
 				const FTransform& Ground = GroundTransforms[Index];
 				const FVector Normal = Ground.GetUnitAxis(EAxis::Z);
@@ -239,7 +257,16 @@ namespace
 			for (int32 Index = 0; Index < 3; ++Index)
 			{
 				const TArray<FCirrovaTestVehicleSample>& Samples = Harness.GetSamples(Index);
-				if (Samples.IsEmpty() || !GroundTransforms.IsValidIndex(Index)) { continue; }
+				if (Samples.IsEmpty())
+				{
+					AddFailure(VehicleMetricName(Index, TEXT("no_samples")));
+					continue;
+				}
+				if (!GroundTransforms.IsValidIndex(Index))
+				{
+					AddFailure(VehicleMetricName(Index, TEXT("no_ground")));
+					continue;
+				}
 
 				const FTransform& Ground = GroundTransforms[Index];
 				const FVector Normal = Ground.GetUnitAxis(EAxis::Z);
@@ -379,9 +406,15 @@ namespace
 			for (int32 Index = 0; Index < Harness.GetVehicleCount(); ++Index)
 			{
 				const TArray<FCirrovaTestVehicleSample>& Samples = Harness.GetSamples(Index);
-				if (Samples.IsEmpty() || !LaneYs.IsValidIndex(Index) || !StepHeights.IsValidIndex(Index)
+				if (Samples.IsEmpty())
+				{
+					AddFailure(VehicleMetricName(Index, TEXT("no_samples")));
+					continue;
+				}
+				if (!LaneYs.IsValidIndex(Index) || !StepHeights.IsValidIndex(Index)
 					|| !bEnforcedModes.IsValidIndex(Index))
 				{
+					AddFailure(VehicleMetricName(Index, TEXT("missing_case_data")));
 					continue;
 				}
 

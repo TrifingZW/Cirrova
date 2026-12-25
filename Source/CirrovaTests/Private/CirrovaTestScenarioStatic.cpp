@@ -22,7 +22,16 @@ namespace
 
 			FCirrovaTestVehicleSetup Setup;
 			ACirrovaTestVehicle* Vehicle = Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f), Setup);
-			if (Vehicle) { Vehicle->SetInputs(0.0f, 0.0f, 1.0f, 0); }
+			if (Vehicle)
+			{
+				Vehicle->SetInputs(0.0f, 0.0f, 1.0f, 0);
+				if (UCirrovaVehicleComponent* Component = Vehicle->GetVehicleComponent())
+				{
+					Component->SetThrottle(FMath::Sqrt(-1.0f));
+					Component->SetSteering(FMath::Sqrt(-1.0f));
+					Component->SetHandbrake(FMath::Sqrt(-1.0f));
+				}
+			}
 			Harness.SetVehicleLabel(0, TEXT("static"));
 		}
 
@@ -236,7 +245,7 @@ namespace
 		void OnTick(FCirrovaTestHarness& Harness, float) override
 		{
 			ACirrovaTestVehicle* Vehicle = Harness.GetVehicle(0);
-			if (!Vehicle) { return; }
+			if (!Vehicle) { Fail(TEXT("未找到制动测试载具")); return; }
 
 			if (!bLaunched && Elapsed >= 3.0f)
 			{
@@ -328,7 +337,7 @@ namespace
 		void OnTick(FCirrovaTestHarness& Harness, float) override
 		{
 			ACirrovaTestVehicle* Vehicle = Harness.GetVehicle(0);
-			if (!Vehicle) { return; }
+			if (!Vehicle) { Fail(TEXT("未找到加速测试载具")); return; }
 
 			if (!bLaunched && Elapsed >= 3.0f)
 			{

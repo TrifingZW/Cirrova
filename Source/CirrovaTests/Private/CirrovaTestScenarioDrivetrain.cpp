@@ -58,7 +58,11 @@ namespace
 			for (int32 Index = 0; Index < 3; ++Index)
 			{
 				const TArray<FCirrovaTestVehicleSample>& Samples = Harness.GetSamples(Index);
-				if (Samples.IsEmpty()) { continue; }
+				if (Samples.IsEmpty())
+				{
+					AddFailure(VehicleMetricName(Index, TEXT("no_samples")));
+					continue;
+				}
 
 				const double End = Samples.Last().Time;
 				const FVehicleStat Stat = ComputeVehicleStat(Samples, 2.7, End, FVector::UpVector);
@@ -156,12 +160,16 @@ namespace
 
 			if (Elapsed < 5.5f) { return; }
 
-			float Lag[3] = {0.0f, 0.0f, 0.0f};
-			float ForceRise[3] = {0.0f, 0.0f, 0.0f};
+			float Lag[3] = {99.0f, 99.0f, 99.0f};
+			float ForceRise[3] = {99.0f, 99.0f, 99.0f};
 			for (int32 Index = 0; Index < 3; ++Index)
 			{
 				const TArray<FCirrovaTestVehicleSample>& Samples = Harness.GetSamples(Index);
-				if (Samples.IsEmpty()) { continue; }
+				if (Samples.IsEmpty())
+				{
+					AddFailure(VehicleMetricName(Index, TEXT("no_samples")));
+					continue;
+				}
 
 				const double End = Samples.Last().Time;
 				const FVehicleStat Stat = ComputeVehicleStat(Samples, 2.5, End, FVector::UpVector);
@@ -204,6 +212,8 @@ namespace
 				if (StepTime < 0.0)
 				{
 					AddFailure(VehicleMetricName(Index, TEXT("no_slip_step")));
+					Lag[Index] = 99.0f;
+					ForceRise[Index] = 99.0f;
 					continue;
 				}
 
@@ -354,7 +364,11 @@ namespace
 			for (int32 Index = 0; Index < 2; ++Index)
 			{
 				const TArray<FCirrovaTestVehicleSample>& Samples = Harness.GetSamples(Index);
-				if (Samples.IsEmpty()) { continue; }
+				if (Samples.IsEmpty())
+				{
+					AddFailure(VehicleMetricName(Index, TEXT("no_samples")));
+					continue;
+				}
 
 				const double End = Samples.Last().Time;
 				const FVehicleStat AllStat = ComputeVehicleStat(Samples, 0.0, End, FVector::UpVector);
@@ -444,13 +458,14 @@ namespace
 			if (!bFourVehiclePhaseDone && Elapsed >= 5.0f)
 			{
 				bFourVehiclePhaseDone = true;
-				EvaluatePhase(Harness, 4, 5.0, TEXT("4v"));
+				EvaluatePhase(Harness, 4, 5.0, TEXT("4v"), 0);
 				SpawnRow(Harness, 1);
+				EightVehicleFirstStep = Harness.GetPhysicsStepMs().Num();
 			}
 
 			if (Elapsed >= 10.0f)
 			{
-				EvaluatePhase(Harness, 8, 10.0, TEXT("8v"));
+				EvaluatePhase(Harness, 8, 10.0, TEXT("8v"), EightVehicleFirstStep);
 				Complete(TEXT("4 车 16 约束，8 车 32 约束，物理步无持续增长"));
 			}
 		}
@@ -477,13 +492,18 @@ namespace
 			FCirrovaTestHarness& Harness,
 			const int32 VehicleCount,
 			const double End,
-			const TCHAR* Phase
+			const TCHAR* Phase,
+			const int32 FirstStepIndex
 		)
 		{
 			for (int32 Index = 0; Index < VehicleCount; ++Index)
 			{
 				const TArray<FCirrovaTestVehicleSample>& Samples = Harness.GetSamples(Index);
-				if (Samples.IsEmpty()) { continue; }
+				if (Samples.IsEmpty())
+				{
+					AddFailure(VehicleMetricName(Index, TEXT("no_samples")));
+					continue;
+				}
 
 				const FVehicleStat Stat = ComputeVehicleStat(Samples, End - 1.0, End, FVector::UpVector);
 				AddCheck(Stat.bAllFinite, VehicleMetricName(Index, TEXT("non_finite")));
@@ -507,14 +527,25 @@ namespace
 				FString::Printf(TEXT("%s 活动轮胎约束数量 %d"), Phase, Harness.GetActiveWheelConstraintCount())
 			);
 
-			const float LastStepMs = Harness.GetLastStepMs();
-			const float AverageStepMs = Harness.GetAverageStepMs();
-			const float PeakStepMs = Harness.GetPeakStepMs();
+			const TArray<float>& StepSamples = Harness.GetPhysicsStepMs();
+			const int32 PhaseStepCount = FMath::Max(StepSamples.Num() - FirstStepIndex, 0);
+			float LastStepMs = 0.0f;
+			float AverageStepMs = 0.0f;
+			float PeakStepMs = 0.0f;
+			for (int32 Sample = FirstStepIndex; Sample < StepSamples.Num(); ++Sample)
+			{
+				PeakStepMs = FMath::Max(PeakStepMs, StepSamples[Sample]);
+				AverageStepMs += StepSamples[Sample];
+			}
+			if (PhaseStepCount > 0)
+			{
+				LastStepMs = StepSamples.Last();
+				AverageStepMs /= static_cast<float>(PhaseStepCount);
+			}
+			AddCheck(PhaseStepCount > 0, FString::Printf(TEXT("%s 没有物理步采样"), Phase));
 			AddCheck(LastStepMs < 12.0f, FString::Printf(TEXT("%s 最近物理步 %.2f ms"), Phase, LastStepMs));
 			AddCheck(AverageStepMs < 12.0f, FString::Printf(TEXT("%s 平均物理步 %.2f ms"), Phase, AverageStepMs));
 			AddCheck(PeakStepMs < 40.0f, FString::Printf(TEXT("%s 峰值物理步 %.2f ms"), Phase, PeakStepMs));
-
-			const TArray<float>& StepSamples = Harness.GetPhysicsStepMs();
 			if (StepSamples.Num() >= 60)
 			{
 				const int32 LastStart = StepSamples.Num() - 30;
@@ -539,6 +570,7 @@ namespace
 
 		FTransform GroundTransform;
 		bool bFourVehiclePhaseDone = false;
+		int32 EightVehicleFirstStep = 0;
 	};
 
 #pragma endregion
@@ -587,13 +619,17 @@ namespace
 
 			if (Elapsed < 6.0f) { return; }
 
-			float Rise[3] = {0.0f, 0.0f, 0.0f};
+			float Rise[3] = {99.0f, 99.0f, 99.0f};
 			float PeakForce[3] = {0.0f, 0.0f, 0.0f};
 			float MaxSlip[3] = {0.0f, 0.0f, 0.0f};
 			for (int32 Index = 0; Index < 3; ++Index)
 			{
 				const TArray<FCirrovaTestVehicleSample>& Samples = Harness.GetSamples(Index);
-				if (Samples.IsEmpty()) { continue; }
+				if (Samples.IsEmpty())
+				{
+					AddFailure(VehicleMetricName(Index, TEXT("no_samples")));
+					continue;
+				}
 
 				const FVehicleStat Stat = ComputeVehicleStat(Samples, 2.5, Samples.Last().Time, FVector::UpVector);
 				AddCheck(Stat.bAllFinite, VehicleMetricName(Index, TEXT("non_finite")));
@@ -717,7 +753,11 @@ namespace
 			for (int32 Index = 0; Index < 3; ++Index)
 			{
 				const TArray<FCirrovaTestVehicleSample>& Samples = Harness.GetSamples(Index);
-				if (Samples.IsEmpty()) { continue; }
+				if (Samples.IsEmpty())
+				{
+					AddFailure(VehicleMetricName(Index, TEXT("no_samples")));
+					continue;
+				}
 
 				const double End = Samples.Last().Time;
 				const FVehicleStat Stat = ComputeVehicleStat(Samples, 2.5, End, FVector::UpVector);
@@ -831,7 +871,11 @@ namespace
 			for (int32 Index = 0; Index < 3; ++Index)
 			{
 				const TArray<FCirrovaTestVehicleSample>& Samples = Harness.GetSamples(Index);
-				if (Samples.IsEmpty()) { continue; }
+				if (Samples.IsEmpty())
+				{
+					AddFailure(VehicleMetricName(Index, TEXT("no_samples")));
+					continue;
+				}
 
 				const FVehicleStat Stat = ComputeVehicleStat(Samples, 3.0, Samples.Last().Time, FVector::UpVector);
 				AddCheck(Stat.bAllFinite, VehicleMetricName(Index, TEXT("non_finite")));
