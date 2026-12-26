@@ -16,6 +16,8 @@ Cirrova is a C++ vehicle simulation plugin for Unreal Engine 5. It describes veh
 
 Cirrova began as the Unreal Engine 5 implementation of liminal; the port graph container and simulation runtime formerly provided by liminal are now maintained in this repository, the plugin has no runtime dependency on liminal, and liminal is frozen.
 
+The comparison of vehicle simulation routes and their trade-offs is in the [Vehicle Physics Routes Report](Docs/vehicle-physics-routes.md). Cirrova follows Route 2, in-solver constraints (impulse-driven): tire friction and brake torque enter the Chaos solver as constraint rows, and suspension uses native Chaos suspension constraints. Route 1, force application, remains as the fallback path.
+
 ## Philosophy
 
 A vehicle is not constrained to a fixed car topology. It is an assembly of units and modules connected by a typed port graph: chassis, wheels and suspension are units; tracks, propellers, thrusters, lift surfaces and theme-specific parts can be units or modules as well. The graph records which parts are connected and what relationship they share; it does not enumerate vehicle types. A standard car is one preset assembled from the same graph, not a separate code path.
