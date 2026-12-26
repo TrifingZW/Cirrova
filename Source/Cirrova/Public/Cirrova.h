@@ -1,11 +1,11 @@
 ﻿#pragma once
 
-#include <CoreMinimal.h>
-#include <Modules/ModuleManager.h>
+#include "CoreMinimal.h"
+#include "Modules/ModuleManager.h"
 
-class FCirrovaModule : public IModuleInterface
+class FCirrovaModule final : public IModuleInterface
 {
 public:
-	virtual void StartupModule() override;
-	virtual void ShutdownModule() override;
+	virtual void StartupModule() override {}
+	virtual void ShutdownModule() override {}
 };

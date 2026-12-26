@@ -1,0 +1,164 @@
+#pragma once
+
+#include "CirrovaContainerGraph.h"
+
+#include <optional>
+
+namespace CirrovaContainer
+{
+	/** 单元运行时上下文：只读访问所属节点的端口表与载荷表。 */
+	class FUnitContext
+	{
+	public:
+		FUnitContext(const std::vector<FPortId>& InPorts, const FPortPayloads& InPayloads)
+			: Ports(InPorts)
+			, Payloads(InPayloads)
+		{
+		}
+
+		const FPortPayload* Read(const size_t Index) const
+		{
+			if (Index >= Ports.size()) { return nullptr; }
+			return Payloads.Find(Ports[Index]);
+		}
+
+		size_t Size() const { return Ports.size(); }
+		bool IsEmpty() const { return Ports.empty(); }
+
+	private:
+		const std::vector<FPortId>& Ports;
+		const FPortPayloads& Payloads;
+	};
+
+	/** 单元内部旋转端口之间的耦合方式。 */
+	struct FRotationalCoupling
+	{
+		enum class EKind
+		{
+			Rigid,
+			Disconnected,
+			Ratios,
+		};
+
+		EKind Kind = EKind::Rigid;
+		/** 显式耦合：`(节点端口索引, 相对首个旋转端口的角速度比)`。 */
+		std::vector<std::pair<size_t, float>> Ratios;
+
+		static FRotationalCoupling MakeRigid() { return FRotationalCoupling{}; }
+
+		static FRotationalCoupling MakeDisconnected()
+		{
+			FRotationalCoupling Coupling;
+			Coupling.Kind = EKind::Disconnected;
+			return Coupling;
+		}
+
+		static FRotationalCoupling MakeRatios(std::vector<std::pair<size_t, float>> InRatios)
+		{
+			FRotationalCoupling Coupling;
+			Coupling.Kind = EKind::Ratios;
+			Coupling.Ratios = std::move(InRatios);
+			return Coupling;
+		}
+	};
+
+	/** 1D 旋转域的速度级约束描述。 */
+	struct FRotationalConstraint
+	{
+		enum class EKind
+		{
+			OpenDifferential,
+			Friction,
+		};
+
+		EKind Kind = EKind::Friction;
+		/** 开式差速输入端端口索引。 */
+		size_t InputPort = 0;
+		/** 开式差速输出端端口索引列表。 */
+		std::vector<size_t> OutputPorts;
+		/** 摩擦约束端口 a。 */
+		size_t PortA = 0;
+		/** 摩擦约束端口 b；空表示对地制动。 */
+		std::optional<size_t> PortB;
+		/** 最大传递扭矩（N·m）；非正值表示无约束。 */
+		float MaxTorque = 0.0f;
+
+		static FRotationalConstraint OpenDifferential(const size_t InInputPort, std::vector<size_t> InOutputPorts)
+		{
+			FRotationalConstraint Constraint;
+			Constraint.Kind = EKind::OpenDifferential;
+			Constraint.InputPort = InInputPort;
+			Constraint.OutputPorts = std::move(InOutputPorts);
+			return Constraint;
+		}
+
+		static FRotationalConstraint Friction(const size_t InPortA, const std::optional<size_t> InPortB, const float InMaxTorque)
+		{
+			FRotationalConstraint Constraint;
+			Constraint.Kind = EKind::Friction;
+			Constraint.PortA = InPortA;
+			Constraint.PortB = InPortB;
+			Constraint.MaxTorque = InMaxTorque;
+			return Constraint;
+		}
+	};
+
+	/** 零部件单元的统一接口；单元只声明自身能力，不感知图结构。 */
+	class CIRROVACONTAINER_API IUnit
+	{
+	public:
+		virtual ~IUnit() = default;
+
+		virtual std::vector<FPortDescriptor> PortDescriptors() const = 0;
+
+		/** 模块随编译计划暴露的元数据；内置单元默认不暴露。 */
+		virtual std::optional<FModuleMetadata> ModuleMetadata() const { return std::nullopt; }
+
+		/** 模块实例可选的执行模式；为空时编译期使用元数据执行类别。 */
+		virtual std::vector<FExecutionModeDesc> ModuleModes() const { return {}; }
+
+		/** 旋转部件的转动惯量，非旋转单元保持 0。 */
+		virtual float RotationalInertia() const { return 0.0f; }
+
+		/** 作用在指定端口上的外力矩，非驱动端口返回 0。 */
+		virtual float PortTorque(const FUnitContext& Context, size_t PortIndex) const
+		{
+			(void)Context;
+			(void)PortIndex;
+			return 0.0f;
+		}
+
+		/** 空间端口在节点本地坐标系中的挂载位姿；未声明时视为单位变换。 */
+		virtual std::optional<FFrame> PortMount(size_t PortIndex) const
+		{
+			(void)PortIndex;
+			return std::nullopt;
+		}
+
+		/** 内部旋转端口之间的耦合方式。 */
+		virtual FRotationalCoupling RotationalCoupling(const FUnitContext& Context) const
+		{
+			(void)Context;
+			return FRotationalCoupling::MakeRigid();
+		}
+
+		/** 1D 旋转域的速度级约束。 */
+		virtual std::vector<FRotationalConstraint> RotationalConstraints(const FUnitContext& Context) const
+		{
+			(void)Context;
+			return {};
+		}
+
+		/** 信号端口转发映射：`(输入端口索引, 输出端口索引)`。 */
+		virtual std::vector<std::pair<size_t, size_t>> SignalRoutes() const { return {}; }
+
+		/** 单元在空间连接上附加的相对运动自由度。 */
+		virtual FJointDesc SpatialJoint() const { return FJointDesc::Rigid(); }
+
+		/** 是否为空间运动学树的根。 */
+		virtual bool IsSpatialRoot() const { return false; }
+
+		/** 驱动空间关节的信号端口索引。 */
+		virtual std::optional<size_t> SpatialControlPort() const { return std::nullopt; }
+	};
+}

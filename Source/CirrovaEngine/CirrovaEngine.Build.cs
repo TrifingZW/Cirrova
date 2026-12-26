@@ -6,12 +6,6 @@ public class CirrovaEngine : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 
-		PrivateDependencyModuleNames.AddRange(
-			[
-				"Core",
-				"CoreUObject",
-				"Engine"
-			]
-		);
+		PrivateDependencyModuleNames.Add("Core");
 	}
 }
