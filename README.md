@@ -12,7 +12,7 @@ English | [简体中文](README.zh-CN.md)
 
 ## About
 
-Cirrova is a C++ vehicle simulation plugin for Unreal Engine 5. It describes vehicle structure with a typed port graph, solves the 1D drivetrain and implements tire and suspension models, and builds the vehicle dynamics on Chaos through its contact queries, constraint system and rigid-body integration.
+Cirrova is a C++ vehicle simulation plugin for Unreal Engine 5. It describes vehicle structure with a typed multi-domain port graph, solves the 1D drivetrain and implements tire and suspension models, and builds the vehicle dynamics on Chaos through its contact queries, constraint system and rigid-body integration.
 
 Cirrova began as the Unreal Engine 5 implementation of liminal; the port graph container and simulation runtime formerly provided by liminal are now maintained in this repository, the plugin has no runtime dependency on liminal, and liminal is frozen.
 
@@ -20,7 +20,7 @@ The comparison of vehicle simulation routes and their trade-offs is in the [Vehi
 
 ## Philosophy
 
-A vehicle is not constrained to a fixed car topology. It is an assembly of units and modules connected by a typed port graph: chassis, wheels and suspension are units; tracks, propellers, thrusters, lift surfaces and theme-specific parts can be units or modules as well. The graph records which parts are connected and what relationship they share; it does not enumerate vehicle types. A standard car is one preset assembled from the same graph, not a separate code path.
+A vehicle is not constrained to a fixed car topology. It is an assembly of units and modules connected by a typed multi-domain port graph: chassis, wheels and suspension are units; tracks, propellers, thrusters, lift surfaces and theme-specific parts can be units or modules as well. The graph records which parts are connected and what relationship they share; it does not enumerate vehicle types. A standard car is one preset assembled from the same graph, not a separate code path.
 
 Composition and solving are separated by coupling boundary. Relationships that must be solved together to share state, conserve energy or compete for a constraint (drivetrain speed and torque balance, friction and lockup, hard kinematic constraints) go to centralized solvers: the 1D solver in `CirrovaContainer` and Chaos constraints in the Unreal runtime. Parts that can be evaluated independently and applied as effects are distributed modules: fireworks, thrusters, balloons and umbrellas keep their own state and submit forces, torques or shaft torque through the command buffer. Relationships that only carry information use the signal domain and control graph. The graph remains the single source of truth for composition and relationships, and connections determine execution: a module connected to a shaft enters the 1D solve; the same module connected only to a trigger acts as an effector; an unwired module stays inert. Module contracts expose ports, capabilities and execution modes; the compiler selects a mode from actual connections and host capabilities, and module-originated physical changes pass through a single command buffer.
 
