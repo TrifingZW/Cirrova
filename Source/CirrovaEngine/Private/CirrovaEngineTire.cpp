@@ -70,18 +70,19 @@ namespace CirrovaEngine
 				return Result;
 			}
 
-			const float NormalizedX = Longitudinal / LimitX;
-			const float NormalizedY = Lateral / LimitY;
-			const float Magnitude = std::hypot(NormalizedX, NormalizedY);
-			if (Magnitude <= 1.0f || Magnitude == 0.0f)
+			const double NormalizedX = static_cast<double>(Longitudinal) / static_cast<double>(LimitX);
+			const double NormalizedY = static_cast<double>(Lateral) / static_cast<double>(LimitY);
+			const double Magnitude = std::hypot(NormalizedX, NormalizedY);
+			if (!std::isfinite(Magnitude)) { return Result; }
+			if (Magnitude <= 1.0)
 			{
 				Result.Longitudinal = Longitudinal;
 				Result.Lateral = Lateral;
 				return Result;
 			}
-			const float Scale = 1.0f / Magnitude;
-			Result.Longitudinal = Longitudinal * Scale;
-			Result.Lateral = Lateral * Scale;
+			const double Scale = 1.0 / Magnitude;
+			Result.Longitudinal = static_cast<float>(static_cast<double>(Longitudinal) * Scale);
+			Result.Lateral = static_cast<float>(static_cast<double>(Lateral) * Scale);
 			Result.bClipped = true;
 			return Result;
 		}
@@ -515,14 +516,14 @@ namespace CirrovaEngine
 
 		// 与回退路径的椭圆裁剪一致：纵向使用钳制后的需求，侧向使用限幅前的侧向目标。
 		const float LateralTarget = TireComputeLateralTarget(*this, Limits, ClampedSlip, LateralSpeed, Motion.GroundSpeed);
-		const float NormalizedLongitudinal = Limits.Longitudinal > 0.0f
-			? LongitudinalDemand / Limits.Longitudinal
-			: 0.0f;
-		const float NormalizedLateral = Limits.Lateral > 0.0f
-			? LateralTarget / Limits.Lateral
-			: 0.0f;
-		const float Utilization = std::hypot(NormalizedLongitudinal, NormalizedLateral);
-		if (!std::isfinite(Utilization) || Utilization <= 1.0f)
+		const double NormalizedLongitudinal = Limits.Longitudinal > 0.0f
+			? static_cast<double>(LongitudinalDemand) / static_cast<double>(Limits.Longitudinal)
+			: 0.0;
+		const double NormalizedLateral = Limits.Lateral > 0.0f
+			? static_cast<double>(LateralTarget) / static_cast<double>(Limits.Lateral)
+			: 0.0;
+		const double Utilization = std::hypot(NormalizedLongitudinal, NormalizedLateral);
+		if (!std::isfinite(Utilization) || Utilization <= 1.0)
 		{
 			return Constraint;
 		}

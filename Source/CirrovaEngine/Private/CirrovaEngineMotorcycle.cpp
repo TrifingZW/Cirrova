@@ -245,7 +245,11 @@ namespace CirrovaEngine
 		const bool bAllWheelsGrounded
 	)
 	{
-		if (OutTarget == nullptr) { return; }
+		if (OutTarget == nullptr)
+		{
+			OutIntegralRadS = MotorcycleSanitizeNonFiniteToZero(OutIntegralRadS);
+			return;
+		}
 
 		// 1) 世界 Up 与前进方向（无效时使用安全回退）。
 		double W[3] = { 0.0, 0.0, 1.0 };
@@ -548,7 +552,9 @@ namespace CirrovaEngine
 		const float TorqueOut = static_cast<float>(Torque);
 		OutTorqueNm = std::isfinite(TorqueOut) ? TorqueOut : 0.0f;
 
-		const double AngularImpulse = Torque * static_cast<double>(DeltaTime);
+		// 力矩输出溢出时同步清零角冲量，避免两者不一致。
+		const double EffectiveTorque = std::isfinite(TorqueOut) ? Torque : 0.0;
+		const double AngularImpulse = EffectiveTorque * static_cast<double>(DeltaTime);
 		if (OutAngularImpulseNmS != nullptr)
 		{
 			double ImpulseVec[3];

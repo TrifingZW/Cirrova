@@ -46,17 +46,22 @@ namespace CirrovaEngine
 			return std::isfinite(Root) ? Root : 1.0;
 		}
 
-		float FrictionClampOutput(const float Value)
+		float FrictionClampOutput(const double Value)
 		{
 			if (!std::isfinite(Value)) { return 0.0f; }
-			return static_cast<float>(std::clamp(static_cast<double>(Value), 0.0, FrictionCombineMax));
+			return static_cast<float>(std::clamp(Value, 0.0, FrictionCombineMax));
 		}
 
-		FCirrovaFrictionCombineOutput FrictionFinalizeOutput(FCirrovaFrictionCombineOutput Output)
+		FCirrovaFrictionCombineOutput FrictionFinalizeOutput(
+			const double Longitudinal,
+			const double Lateral,
+			const double StaticScale
+		)
 		{
-			Output.LongitudinalCoefficient = FrictionClampOutput(Output.LongitudinalCoefficient);
-			Output.LateralCoefficient = FrictionClampOutput(Output.LateralCoefficient);
-			Output.StaticScale = FrictionClampOutput(Output.StaticScale);
+			FCirrovaFrictionCombineOutput Output;
+			Output.LongitudinalCoefficient = FrictionClampOutput(Longitudinal);
+			Output.LateralCoefficient = FrictionClampOutput(Lateral);
+			Output.StaticScale = FrictionClampOutput(StaticScale);
 			return Output;
 		}
 
@@ -75,11 +80,11 @@ namespace CirrovaEngine
 			const double SurfaceScale = std::sqrt(GroundFriction);
 			const double StaticRatio = FrictionComputeStaticRatio(GroundFriction, GroundStatic);
 
-			FCirrovaFrictionCombineOutput Output;
-			Output.LongitudinalCoefficient = static_cast<float>(TireLong * SurfaceScale);
-			Output.LateralCoefficient = static_cast<float>(TireLat * SurfaceScale);
-			Output.StaticScale = static_cast<float>(StaticScale * StaticRatio);
-			return FrictionFinalizeOutput(Output);
+			return FrictionFinalizeOutput(
+				TireLong * SurfaceScale,
+				TireLat * SurfaceScale,
+				StaticScale * StaticRatio
+			);
 		}
 
 		FCirrovaFrictionCombineInput FrictionSanitizeInput(const FCirrovaFrictionCombineInput& Input)
@@ -119,18 +124,18 @@ namespace CirrovaEngine
 				return Legacy;
 			}
 			const FCirrovaFrictionCombineOutput CustomOutput = Custom->Combine(Sanitized);
-			FCirrovaFrictionCombineOutput Output;
 			// 非有限字段丢弃并回退 LegacySqrt；有限负值按 0 钳制。
-			Output.LongitudinalCoefficient = std::isfinite(CustomOutput.LongitudinalCoefficient)
-				? CustomOutput.LongitudinalCoefficient
-				: Legacy.LongitudinalCoefficient;
-			Output.LateralCoefficient = std::isfinite(CustomOutput.LateralCoefficient)
-				? CustomOutput.LateralCoefficient
-				: Legacy.LateralCoefficient;
-			Output.StaticScale = std::isfinite(CustomOutput.StaticScale)
-				? CustomOutput.StaticScale
-				: Legacy.StaticScale;
-			return FrictionFinalizeOutput(Output);
+			return FrictionFinalizeOutput(
+				std::isfinite(CustomOutput.LongitudinalCoefficient)
+					? static_cast<double>(CustomOutput.LongitudinalCoefficient)
+					: static_cast<double>(Legacy.LongitudinalCoefficient),
+				std::isfinite(CustomOutput.LateralCoefficient)
+					? static_cast<double>(CustomOutput.LateralCoefficient)
+					: static_cast<double>(Legacy.LateralCoefficient),
+				std::isfinite(CustomOutput.StaticScale)
+					? static_cast<double>(CustomOutput.StaticScale)
+					: static_cast<double>(Legacy.StaticScale)
+			);
 		}
 
 		double LongCoefficient = 0.0;
@@ -163,11 +168,7 @@ namespace CirrovaEngine
 			return FrictionCombineLegacySqrt(Sanitized);
 		}
 
-		FCirrovaFrictionCombineOutput Output;
-		Output.LongitudinalCoefficient = static_cast<float>(LongCoefficient);
-		Output.LateralCoefficient = static_cast<float>(LatCoefficient);
-		Output.StaticScale = static_cast<float>(StaticScale);
-		return FrictionFinalizeOutput(Output);
+		return FrictionFinalizeOutput(LongCoefficient, LatCoefficient, StaticScale);
 	}
 
 	FCirrovaTireMaxImpulseOutput FCirrovaDefaultTireMaxImpulsePolicy::Evaluate(
