@@ -46,6 +46,13 @@ public:
 	void SetInitialRevision(uint64 InRevision) { InitialRevision = InRevision; }
 	/** 最近一次编译的模块配置列表。 */
 	const TArray<FCirrovaModuleConfig>& GetConfigs() const { return Configs; }
+	/** 设置并传播 1D 岛隐式求解开关（模板、分叉与已发布计划同步）。 */
+	void SetImplicitIslandSolveEnabled(const bool bEnabled)
+	{
+		bImplicitIslandSolveEnabled = bEnabled;
+		if (Base) { Base->SetImplicitIslandSolveEnabled(bEnabled); }
+		if (Plan && Plan->Simulator) { Plan->Simulator->SetImplicitIslandSolveEnabled(bEnabled); }
+	}
 
 private:
 	bool CompileAndPublish(const TArray<FCirrovaModuleConfig>& Candidate,
@@ -78,4 +85,6 @@ private:
 	TMap<FName, uint64> AnchorPorts;
 	// 首个计划修订号基值（拓扑重建时由组件设定）。
 	uint64 InitialRevision = 0;
+	// 1D 岛隐式求解开关（版本 2 默认开启）；模块重编译/分叉后仍需生效。
+	bool bImplicitIslandSolveEnabled = false;
 };

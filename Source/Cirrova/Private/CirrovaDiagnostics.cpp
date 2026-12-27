@@ -28,6 +28,48 @@ int32 UCirrovaDiagnostics::GetActiveWheelConstraintCount(const UObject* WorldCon
 	return Scheduler ? Scheduler->GetActiveWheelConstraintCount() : 0;
 }
 
+int32 UCirrovaDiagnostics::GetActiveStabilityConstraintCount(const UObject* WorldContextObject)
+{
+	const UCirrovaSchedulerSubsystem* Scheduler = ResolveScheduler(WorldContextObject);
+	return Scheduler ? Scheduler->GetActiveStabilityConstraintCount() : 0;
+}
+
+int32 UCirrovaDiagnostics::GetTotalFullProbeCount(const UObject* WorldContextObject)
+{
+	const UCirrovaSchedulerSubsystem* Scheduler = ResolveScheduler(WorldContextObject);
+	return Scheduler ? Scheduler->GetTotalFullProbeCount() : 0;
+}
+
+int32 UCirrovaDiagnostics::GetTotalPredictionCount(const UObject* WorldContextObject)
+{
+	const UCirrovaSchedulerSubsystem* Scheduler = ResolveScheduler(WorldContextObject);
+	return Scheduler ? Scheduler->GetTotalPredictionCount() : 0;
+}
+
+int32 UCirrovaDiagnostics::GetTotalSkippedNoContactCount(const UObject* WorldContextObject)
+{
+	const UCirrovaSchedulerSubsystem* Scheduler = ResolveScheduler(WorldContextObject);
+	return Scheduler ? Scheduler->GetTotalSkippedNoContactCount() : 0;
+}
+
+int32 UCirrovaDiagnostics::GetTotalPredictionInvalidatedCount(const UObject* WorldContextObject)
+{
+	const UCirrovaSchedulerSubsystem* Scheduler = ResolveScheduler(WorldContextObject);
+	return Scheduler ? Scheduler->GetTotalPredictionInvalidatedCount() : 0;
+}
+
+int32 UCirrovaDiagnostics::GetTotalCylinderProbeFallbackCount(const UObject* WorldContextObject)
+{
+	const UCirrovaSchedulerSubsystem* Scheduler = ResolveScheduler(WorldContextObject);
+	return Scheduler ? Scheduler->GetTotalCylinderProbeFallbackCount() : 0;
+}
+
+int32 UCirrovaDiagnostics::GetTotalTirePolicyRejectedCount(const UObject* WorldContextObject)
+{
+	const UCirrovaSchedulerSubsystem* Scheduler = ResolveScheduler(WorldContextObject);
+	return Scheduler ? Scheduler->GetTotalTirePolicyRejectedCount() : 0;
+}
+
 float UCirrovaDiagnostics::GetLastPhysicsStepMs(const UObject* WorldContextObject)
 {
 	const UCirrovaSchedulerSubsystem* Scheduler = ResolveScheduler(WorldContextObject);

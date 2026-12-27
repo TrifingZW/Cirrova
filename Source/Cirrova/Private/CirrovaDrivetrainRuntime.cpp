@@ -32,6 +32,53 @@ namespace
 		const float Shape = Peak * Taper;
 		return (FMath::IsFinite(Shape) && Shape > 0.0f) ? Shape : 0.0f;
 	}
+
+	float ComputeDrivetrainPhaseRamp(
+		const FCirrovaDrivetrainConfig& Config,
+		const FCirrovaDrivetrainOutput& State
+	)
+	{
+		switch (State.ShiftPhase)
+		{
+		case CirrovaEngine::ECirrovaShiftPhase::Shifting:
+			return 0.0f;
+		case CirrovaEngine::ECirrovaShiftPhase::ClutchRelease:
+		{
+			if (!FMath::IsFinite(Config.ClutchReleaseTime) || Config.ClutchReleaseTime <= 0.0f)
+			{
+				return 1.0f;
+			}
+			const float Elapsed = Config.ClutchReleaseTime
+				- FMath::Clamp(State.ClutchReleaseTimer, 0.0f, Config.ClutchReleaseTime);
+			return Clamp01(Elapsed / Config.ClutchReleaseTime);
+		}
+		default:
+			return 1.0f;
+		}
+	}
+
+	void EnterPostShiftPhase(
+		const FCirrovaDrivetrainConfig& Config,
+		FCirrovaDrivetrainOutput& State
+	)
+	{
+		State.ClutchReleaseTimer = 0.0f;
+		State.LatencyTimer = 0.0f;
+		if (FMath::IsFinite(Config.ClutchReleaseTime) && Config.ClutchReleaseTime > 0.0f)
+		{
+			State.ShiftPhase = CirrovaEngine::ECirrovaShiftPhase::ClutchRelease;
+			State.ClutchReleaseTimer = Config.ClutchReleaseTime;
+		}
+		else if (FMath::IsFinite(Config.ShiftLatencyTime) && Config.ShiftLatencyTime > 0.0f)
+		{
+			State.ShiftPhase = CirrovaEngine::ECirrovaShiftPhase::Latency;
+			State.LatencyTimer = Config.ShiftLatencyTime;
+		}
+		else
+		{
+			State.ShiftPhase = CirrovaEngine::ECirrovaShiftPhase::Idle;
+		}
+	}
 }
 
 void FCirrovaDrivetrainRuntime::Configure(const FCirrovaDrivetrainConfig& InConfig)
@@ -46,6 +93,28 @@ void FCirrovaDrivetrainRuntime::Configure(const FCirrovaDrivetrainConfig& InConf
 	Config.TransmissionEfficiency = FMath::IsFinite(Config.TransmissionEfficiency)
 		? FMath::Clamp(Config.TransmissionEfficiency, 0.0001f, 1.0f)
 		: 1.0f;
+	Config.GearChangeTime = FiniteOr(Config.GearChangeTime, 0.0f);
+	Config.GearHysteresisTime = FiniteOr(Config.GearHysteresisTime, 0.0f);
+	Config.GearChangeTime = FMath::Max(Config.GearChangeTime, 0.0f);
+	Config.GearHysteresisTime = FMath::Max(Config.GearHysteresisTime, 0.0f);
+	Config.ClutchReleaseTime = (FMath::IsFinite(Config.ClutchReleaseTime) && Config.ClutchReleaseTime > 0.0f)
+		? Config.ClutchReleaseTime
+		: 0.0f;
+	Config.ShiftLatencyTime = (FMath::IsFinite(Config.ShiftLatencyTime) && Config.ShiftLatencyTime > 0.0f)
+		? Config.ShiftLatencyTime
+		: 0.0f;
+	Config.AutoStartThrottleThreshold = FMath::Max(FiniteOr(Config.AutoStartThrottleThreshold, 0.0f), 0.0f);
+	Config.AutoReverseSpeedThreshold = FMath::Max(FiniteOr(Config.AutoReverseSpeedThreshold, 0.0f), 0.0f);
+	Config.EngineMaxTorque = FiniteOr(Config.EngineMaxTorque, 0.0f);
+	Config.MotorMaxTorque = FiniteOr(Config.MotorMaxTorque, 0.0f);
+	Config.ShiftUpSlipGateThreshold = (FMath::IsFinite(Config.ShiftUpSlipGateThreshold)
+		&& Config.ShiftUpSlipGateThreshold >= 0.0f)
+		? Config.ShiftUpSlipGateThreshold
+		: 0.1f;
+	Config.EngineAngularDamping = (FMath::IsFinite(Config.EngineAngularDamping)
+		&& Config.EngineAngularDamping >= 0.0f)
+		? Config.EngineAngularDamping
+		: 0.0f;
 	Reset();
 }
 
@@ -57,6 +126,26 @@ void FCirrovaDrivetrainRuntime::Reset()
 void FCirrovaDrivetrainRuntime::RestoreState(const FCirrovaDrivetrainOutput& InState)
 {
 	State = InState;
+	State.CurrentGear = ClampGear(State.CurrentGear);
+	State.TargetGear = ClampGear(State.TargetGear);
+	State.ShiftFromGear = ClampGear(State.ShiftFromGear);
+	State.LastEngagedGear = ClampGear(State.LastEngagedGear);
+	State.ShiftTimer = FMath::Max(FiniteOr(State.ShiftTimer, 0.0f), 0.0f);
+	State.bShifting = State.ShiftTimer > 0.0f;
+	State.HysteresisTimer = FMath::Max(FiniteOr(State.HysteresisTimer, 0.0f), 0.0f);
+	State.ClutchReleaseTimer = FMath::Max(FiniteOr(State.ClutchReleaseTimer, 0.0f), 0.0f);
+	State.LatencyTimer = FMath::Max(FiniteOr(State.LatencyTimer, 0.0f), 0.0f);
+	State.ClutchEngagement = Clamp01(State.ClutchEngagement);
+	State.ClutchSlipRad = FiniteOr(State.ClutchSlipRad, 0.0f);
+	State.GearRatio = FiniteOr(State.GearRatio, 0.0f);
+	State.ChangeUpRPM = FMath::Max(FiniteOr(State.ChangeUpRPM, 0.0f), 0.0f);
+	State.ChangeDownRPM = FMath::Max(FiniteOr(State.ChangeDownRPM, 0.0f), 0.0f);
+	State.WheelSpeedAtClutchRPM = FMath::Max(FiniteOr(State.WheelSpeedAtClutchRPM, 0.0f), 0.0f);
+	const uint8 PhaseValue = static_cast<uint8>(State.ShiftPhase);
+	if (PhaseValue > static_cast<uint8>(CirrovaEngine::ECirrovaShiftPhase::Latency))
+	{
+		State.ShiftPhase = CirrovaEngine::ECirrovaShiftPhase::Idle;
+	}
 }
 
 float FCirrovaDrivetrainRuntime::MaxPrimeOmega() const
@@ -96,7 +185,11 @@ float FCirrovaDrivetrainRuntime::EffectiveGearRatio(const int32 Gear) const
 		if (!Config.ForwardRatios.empty() && Index < static_cast<int32>(Config.ForwardRatios.size()))
 		{
 			const float Ratio = Config.ForwardRatios[static_cast<size_t>(Index)];
-			if (FMath::IsFinite(Ratio) && Ratio > 0.0f) { return Ratio * FinalDrive; }
+			if (FMath::IsFinite(Ratio) && Ratio > 0.0f)
+			{
+				const float Effective = Ratio * FinalDrive;
+				if (FMath::IsFinite(Effective) && Effective > 0.0f) { return Effective; }
+			}
 		}
 		return 0.0f;
 	}
@@ -104,7 +197,11 @@ float FCirrovaDrivetrainRuntime::EffectiveGearRatio(const int32 Gear) const
 	if (!Config.ReverseRatios.empty() && Index >= 0 && Index < static_cast<int32>(Config.ReverseRatios.size()))
 	{
 		const float Ratio = Config.ReverseRatios[static_cast<size_t>(Index)];
-		if (FMath::IsFinite(Ratio) && Ratio > 0.0f) { return -Ratio * FinalDrive; }
+		if (FMath::IsFinite(Ratio) && Ratio > 0.0f)
+		{
+			const float Effective = -Ratio * FinalDrive;
+			if (FMath::IsFinite(Effective) && Effective < 0.0f) { return Effective; }
+		}
 	}
 	return 0.0f;
 }
@@ -140,16 +237,21 @@ void FCirrovaDrivetrainRuntime::InitializeState(const FCirrovaDrivetrainInput& I
 void FCirrovaDrivetrainRuntime::StartShift(const int32 NewTarget, const bool bSetHysteresis)
 {
 	State.TargetGear = NewTarget;
+	State.bShiftBlockedBySlip = false;
 	if (Config.GearChangeTime <= 0.0f)
 	{
 		State.CurrentGear = NewTarget;
 		State.ShiftTimer = 0.0f;
+		EnterPostShiftPhase(Config, State);
 	}
 	else
 	{
 		State.ShiftFromGear = State.CurrentGear;
 		State.CurrentGear = 0;
 		State.ShiftTimer = FMath::Max(Config.GearChangeTime, 0.0f);
+		State.ShiftPhase = CirrovaEngine::ECirrovaShiftPhase::Shifting;
+		State.ClutchReleaseTimer = 0.0f;
+		State.LatencyTimer = 0.0f;
 	}
 	if (bSetHysteresis)
 	{
@@ -170,7 +272,11 @@ void FCirrovaDrivetrainRuntime::ComputeShiftPoints(float& OutUp, float& OutDown)
 			MaxPrimeRPM(),
 			IdleRPM()
 		);
-	if (Points.bAutoCalculated)
+	if (Points.bAutoCalculated
+		&& FMath::IsFinite(Points.ChangeUpRPM)
+		&& FMath::IsFinite(Points.ChangeDownRPM)
+		&& Points.ChangeUpRPM > 0.0f
+		&& Points.ChangeDownRPM >= 0.0f)
 	{
 		OutUp = Points.ChangeUpRPM;
 		OutDown = Points.ChangeDownRPM;
@@ -193,17 +299,27 @@ void FCirrovaDrivetrainRuntime::UpdateState(
 	{
 		InitializeState(In);
 	}
+	if (State.ShiftTimer > 0.0f && State.ShiftPhase == CirrovaEngine::ECirrovaShiftPhase::Idle)
+	{
+		// 兼容旧恢复状态：旧字段仅存在 ShiftTimer，补全阶段诊断。
+		State.ShiftPhase = CirrovaEngine::ECirrovaShiftPhase::Shifting;
+	}
 	if (DeltaTime <= 0.0f)
 	{
-		Out = State;
-		Out.ClutchEngagement = Config.bUseClutch
-			? Clamp01((1.0f - Clamp01(In.ClutchPedal)) * FMath::Max(Config.ClutchStrength, 0.0f))
+		const float PhaseRamp = ComputeDrivetrainPhaseRamp(Config, State);
+		State.ClutchEngagement = Config.bUseClutch
+			? CirrovaEngine::ComputeClutchEngagementEffective(In.ClutchPedal, PhaseRamp, Config.ClutchStrength)
 			: 1.0f;
-		Out.GearRatio = EffectiveGearRatio(Out.CurrentGear);
-		Out.bShifting = Out.ShiftTimer > 0.0f;
+		State.GearRatio = EffectiveGearRatio(State.CurrentGear);
+		State.bShifting = State.ShiftTimer > 0.0f;
+		State.WheelSpeedAtClutchRPM = FMath::IsFinite(In.WheelSpeedAtClutchRPM)
+			? In.WheelSpeedAtClutchRPM
+			: 0.0f;
+		Out = State;
 		return;
 	}
 
+	State.bShiftBlockedBySlip = false;
 	const int32 ForwardCount = static_cast<int32>(Config.ForwardRatios.size());
 	const int32 ReverseCount = static_cast<int32>(Config.ReverseRatios.size());
 	const bool bAutomatic = Config.TransmissionType != 0;
@@ -212,25 +328,27 @@ void FCirrovaDrivetrainRuntime::UpdateState(
 	const float Handbrake = Clamp01(In.Handbrake);
 	const bool bReverseAvailable = ReverseCount > 0;
 
-	// 1. 空挡请求（脉冲或自动挡绝对空挡输入）。
-	if (In.bNeutralReset)
+	const auto RequestNeutral = [this]()
 	{
 		State.bNeutralRequested = true;
 		State.TargetGear = 0;
 		State.CurrentGear = 0;
 		State.ShiftTimer = 0.0f;
 		State.bAutoShiftArmed = false;
-	}
-	else if (bAutomatic)
+		State.bShiftBlockedBySlip = false;
+		State.ShiftPhase = CirrovaEngine::ECirrovaShiftPhase::Idle;
+		State.ClutchReleaseTimer = 0.0f;
+		State.LatencyTimer = 0.0f;
+	};
+
+	// 1. 空挡请求（脉冲或自动挡绝对空挡输入）。
+	if (In.bNeutralReset)
 	{
-		if (In.Gear == 0)
-		{
-			State.bNeutralRequested = true;
-			State.TargetGear = 0;
-			State.CurrentGear = 0;
-			State.ShiftTimer = 0.0f;
-			State.bAutoShiftArmed = false;
-		}
+		RequestNeutral();
+	}
+	else if (bAutomatic && In.Gear == 0)
+	{
+		RequestNeutral();
 	}
 
 	const bool bAutoReverseRequested = Config.bAutoReverseFromBrake
@@ -249,7 +367,8 @@ void FCirrovaDrivetrainRuntime::UpdateState(
 		if (In.bChangeUpPressed) { Desired = ClampGear(Desired + 1); }
 		if (In.bChangeDownPressed) { Desired = ClampGear(Desired - 1); }
 		State.TargetGear = Desired;
-		if (State.CurrentGear != State.TargetGear && State.ShiftTimer <= 0.0f)
+		if (State.CurrentGear != State.TargetGear && State.ShiftTimer <= 0.0f
+			&& State.ShiftPhase == CirrovaEngine::ECirrovaShiftPhase::Idle)
 		{
 			StartShift(State.TargetGear, false);
 		}
@@ -266,7 +385,8 @@ void FCirrovaDrivetrainRuntime::UpdateState(
 
 		if (!State.bNeutralRequested)
 		{
-			if (State.CurrentGear == 0 && State.ShiftTimer <= 0.0f && State.TargetGear == 0)
+			if (State.CurrentGear == 0 && State.ShiftTimer <= 0.0f && State.TargetGear == 0
+				&& State.ShiftPhase == CirrovaEngine::ECirrovaShiftPhase::Idle)
 			{
 				// 空挡起步。
 				const bool bStartForward = Throttle > FMath::Max(Config.AutoStartThrottleThreshold, 0.0f)
@@ -275,11 +395,8 @@ void FCirrovaDrivetrainRuntime::UpdateState(
 				if (bStartForward || bStartReverse)
 				{
 					const int32 Direction = bStartReverse ? -1 : 1;
-					if (Direction != 0)
-					{
-						State.bAutoShiftArmed = true;
-						StartShift(Direction, false);
-					}
+					State.bAutoShiftArmed = true;
+					StartShift(Direction, false);
 				}
 			}
 			else
@@ -290,7 +407,8 @@ void FCirrovaDrivetrainRuntime::UpdateState(
 					&& State.CurrentGear != 0
 					&& State.TargetGear == State.CurrentGear
 					&& State.ShiftTimer <= 0.0f
-					&& State.HysteresisTimer <= 0.0f)
+					&& State.HysteresisTimer <= 0.0f
+					&& State.ShiftPhase == CirrovaEngine::ECirrovaShiftPhase::Idle)
 				{
 					if (State.CurrentGear > 0 && bWantReverse && bReverseAvailable)
 					{
@@ -309,6 +427,7 @@ void FCirrovaDrivetrainRuntime::UpdateState(
 					&& State.TargetGear == State.CurrentGear
 					&& State.ShiftTimer <= 0.0f
 					&& State.HysteresisTimer <= 0.0f
+					&& State.ShiftPhase == CirrovaEngine::ECirrovaShiftPhase::Idle
 					&& State.bAutoShiftArmed)
 				{
 					// 自动换挡判定。
@@ -342,7 +461,22 @@ void FCirrovaDrivetrainRuntime::UpdateState(
 							}
 							if (NewTarget != State.CurrentGear)
 							{
-								StartShift(NewTarget, true);
+								const float PreviousRPM = FMath::IsFinite(In.PreviousRPM) ? In.PreviousRPM : RPM;
+								const bool bGateAllowed = !Config.bUseShiftGates
+									|| (In.bRPMIncreasing && CirrovaEngine::EvaluateAutomaticShiftGate(
+										In.bAnyDrivenWheelSlipping,
+										RPM,
+										PreviousRPM,
+										true
+									));
+								if (!bGateAllowed)
+								{
+									State.bShiftBlockedBySlip = true;
+								}
+								else
+								{
+									StartShift(NewTarget, true);
+								}
 							}
 						}
 						else if (RPM <= State.ChangeDownRPM && FMath::Abs(State.CurrentGear) > 1)
@@ -354,7 +488,7 @@ void FCirrovaDrivetrainRuntime::UpdateState(
 							}
 							else if (State.CurrentGear < -1)
 							{
-								NewTarget = FMath::Clamp(State.CurrentGear - 1, -ReverseCount, -1);
+								NewTarget = FMath::Clamp(State.CurrentGear + 1, -ReverseCount, -1);
 							}
 							if (NewTarget != State.CurrentGear)
 							{
@@ -367,13 +501,50 @@ void FCirrovaDrivetrainRuntime::UpdateState(
 		}
 	}
 
-	// 计时器推进：过渡结束切换实际啮合挡位。
+	// 计时器推进：过渡结束切换实际啮合挡位，并推进离合释放/延迟阶段。
 	if (State.ShiftTimer > 0.0f)
 	{
 		State.ShiftTimer = FMath::Max(State.ShiftTimer - DeltaTime, 0.0f);
 		if (State.ShiftTimer <= 0.0f)
 		{
 			State.CurrentGear = State.TargetGear;
+			if (State.ShiftPhase == CirrovaEngine::ECirrovaShiftPhase::Shifting
+				|| State.ShiftPhase == CirrovaEngine::ECirrovaShiftPhase::Idle)
+			{
+				EnterPostShiftPhase(Config, State);
+			}
+		}
+	}
+	if (State.ShiftPhase == CirrovaEngine::ECirrovaShiftPhase::Shifting && State.ShiftTimer <= 0.0f)
+	{
+		State.CurrentGear = State.TargetGear;
+		EnterPostShiftPhase(Config, State);
+	}
+	if (State.ShiftPhase == CirrovaEngine::ECirrovaShiftPhase::ClutchRelease)
+	{
+		State.ClutchReleaseTimer = FMath::Max(State.ClutchReleaseTimer - DeltaTime, 0.0f);
+		if (State.ClutchReleaseTimer <= 0.0f)
+		{
+			State.ClutchReleaseTimer = 0.0f;
+			if (FMath::IsFinite(Config.ShiftLatencyTime) && Config.ShiftLatencyTime > 0.0f)
+			{
+				State.ShiftPhase = CirrovaEngine::ECirrovaShiftPhase::Latency;
+				State.LatencyTimer = Config.ShiftLatencyTime;
+			}
+			else
+			{
+				State.ShiftPhase = CirrovaEngine::ECirrovaShiftPhase::Idle;
+				State.LatencyTimer = 0.0f;
+			}
+		}
+	}
+	else if (State.ShiftPhase == CirrovaEngine::ECirrovaShiftPhase::Latency)
+	{
+		State.LatencyTimer = FMath::Max(State.LatencyTimer - DeltaTime, 0.0f);
+		if (State.LatencyTimer <= 0.0f)
+		{
+			State.LatencyTimer = 0.0f;
+			State.ShiftPhase = CirrovaEngine::ECirrovaShiftPhase::Idle;
 		}
 	}
 	if (State.HysteresisTimer > 0.0f)
@@ -388,14 +559,18 @@ void FCirrovaDrivetrainRuntime::UpdateState(
 		State.bHasGearShiftBaseline = true;
 	}
 
+	const float PhaseRamp = ComputeDrivetrainPhaseRamp(Config, State);
 	const float Engagement = Config.bUseClutch
-		? Clamp01((1.0f - Clamp01(In.ClutchPedal)) * FMath::Max(Config.ClutchStrength, 0.0f))
+		? CirrovaEngine::ComputeClutchEngagementEffective(In.ClutchPedal, PhaseRamp, Config.ClutchStrength)
 		: 1.0f;
+	State.WheelSpeedAtClutchRPM = FMath::IsFinite(In.WheelSpeedAtClutchRPM)
+		? In.WheelSpeedAtClutchRPM
+		: 0.0f;
+	State.ClutchEngagement = Engagement;
+	State.bShifting = State.ShiftTimer > 0.0f;
+	State.GearRatio = EffectiveGearRatio(State.CurrentGear);
 
 	Out = State;
-	Out.ClutchEngagement = Engagement;
-	Out.bShifting = Out.ShiftTimer > 0.0f;
-	Out.GearRatio = EffectiveGearRatio(Out.CurrentGear);
 }
 
 float FCirrovaDrivetrainRuntime::ComputeThrottleSignal(
@@ -472,6 +647,11 @@ void FCirrovaDrivetrainRuntime::ComputeStepTorques(
 	const float Handbrake = Clamp01(In.Handbrake);
 	const bool bEnabled = In.bEngineEnabled;
 
+	const float PhaseRamp = ComputeDrivetrainPhaseRamp(Config, StateOut);
+	const float EffectiveClutchEngagement = Config.bUseClutch
+		? CirrovaEngine::ComputeClutchEngagementEffective(In.ClutchPedal, PhaseRamp, Config.ClutchStrength)
+		: 1.0f;
+
 	Out.ThrottleSignal = ComputeThrottleSignal(Throttle, Omega, bEnabled);
 	Out.UnitTorque = EvaluateUnitTorque(Out.ThrottleSignal, Omega);
 
@@ -512,9 +692,7 @@ void FCirrovaDrivetrainRuntime::ComputeStepTorques(
 		if (bEnabled && Config.bUseEngineBrakingCurve && Throttle <= 0.02f && FMath::Abs(Omega) > IdleOmega)
 		{
 			const float RPM = FMath::Abs(Omega) * 60.0f / (2.0f * DrivetrainPi);
-			const float BrakeTorque = Clamp01(0.0f) >= 0.0f
-				? CirrovaEngine::EvaluateEngineBrakingCurve(Config.EngineBrakingCurve, RPM)
-				: 0.0f;
+			const float BrakeTorque = CirrovaEngine::EvaluateEngineBrakingCurve(Config.EngineBrakingCurve, RPM);
 			if (BrakeTorque > 0.0f && FMath::IsFinite(BrakeTorque))
 			{
 				Injected -= FMath::Sign(Omega) * BrakeTorque;
@@ -522,7 +700,7 @@ void FCirrovaDrivetrainRuntime::ComputeStepTorques(
 		}
 
 		// 怠速蠕行（事件/状态输出用 Out.bIdleCreepActive）。
-		const bool bClutchEngaged = !Config.bUseClutch || StateOut.ClutchEngagement >= 0.5f;
+		const bool bClutchEngaged = EffectiveClutchEngagement >= 0.5f;
 		const bool bCreepConditions = bEnabled
 			&& Config.IdleCreepTorqueRatio > 0.0f
 			&& StateOut.CurrentGear != 0
@@ -557,7 +735,7 @@ void FCirrovaDrivetrainRuntime::ComputeStepTorques(
 
 		// 自由转速速率限制：仅动力链断开时生效（空挡或离合分离）。
 		const bool bChainDisconnected = StateOut.CurrentGear == 0
-			|| (Config.bUseClutch && StateOut.ClutchEngagement < 0.05f);
+			|| (Config.bUseClutch && EffectiveClutchEngagement < 0.05f);
 		const bool bHasRate = (Config.RevUpRateRadPerSec2 > 0.0f || Config.RevDownRateRadPerSec2 > 0.0f);
 		if (bChainDisconnected && bHasRate && DeltaTime > 0.0f
 			&& Config.EngineInertia > 0.0f && FMath::IsFinite(Config.EngineInertia))
@@ -576,7 +754,7 @@ void FCirrovaDrivetrainRuntime::ComputeStepTorques(
 					AllowedDeltaOmega = FMath::Max(DriveDeltaOmega, -Config.RevDownRateRadPerSec2 * DeltaTime);
 				}
 				const float Correction = Config.EngineInertia
-					* (AllowedDeltaOmega - DriveDeltaOmega) / DeltaTime;
+				 * (AllowedDeltaOmega - DriveDeltaOmega) / DeltaTime;
 				if (FMath::IsFinite(Correction))
 				{
 					if (!FMath::IsNearlyZero(Correction))
@@ -592,7 +770,7 @@ void FCirrovaDrivetrainRuntime::ComputeStepTorques(
 	}
 
 	// 传动效率：挂挡啮合且非过渡、离合结合、原动机启用时按净输出向零缩放。
-	const bool bClutchEngagedForEfficiency = !Config.bUseClutch || StateOut.ClutchEngagement >= 0.5f;
+	const bool bClutchEngagedForEfficiency = EffectiveClutchEngagement >= 0.5f;
 	if (bEnabled
 		&& Config.TransmissionEfficiency < 1.0f
 		&& StateOut.CurrentGear != 0

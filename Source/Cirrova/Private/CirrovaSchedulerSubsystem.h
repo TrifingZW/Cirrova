@@ -2,13 +2,13 @@
 
 #include "CoreMinimal.h"
 #include "CirrovaVehicleRuntime.h"
+#include "CirrovaPhysicsAdapter.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "CirrovaSchedulerSubsystem.generated.h"
 
-class FChaosScene;
-class FPhysScene_Chaos;
 class FCirrovaAsyncCallback;
 class FCirrovaWheelFrictionConstraints;
+class FCirrovaVehicleStabilityConstraints;
 class UCirrovaVehicleComponent;
 
 /** 世界级调度器：注册 Chaos 异步物理回调，编组载具输入与输出。 */
@@ -46,17 +46,20 @@ class CIRROVA_API UCirrovaSchedulerSubsystem : public UWorldSubsystem
 	// 每个物理场景共享一份轮胎摩擦约束容器；随场景存活，子系统销毁时移交延迟回收。
 	TUniquePtr<FCirrovaWheelFrictionConstraints> WheelConstraints;
 
-	FPhysScene_Chaos* PhysicsScene = nullptr;
+	// 每个物理场景共享一份俯仰/侧倾稳定性约束容器。
+	TUniquePtr<FCirrovaVehicleStabilityConstraints> StabilityConstraints;
+
+	FCirrovaPhysSceneRef PhysicsScene;
 
 	FDelegateHandle OnPhysScenePreTickHandle;
 	FDelegateHandle OnPhysScenePostTickHandle;
 
 	int32 NextVehicleId = 0;
 
-	// P0 性能基线：上次输出物理统计的墙钟时间。
+	// 性能基线：上次输出物理统计的墙钟时间。
 	double PhysicsStatsLastLogSeconds = 0.0;
 
-	// P0 物理步耗时（ms）：最近、峰值与累计平均。
+	// 物理步耗时（ms）：最近、峰值与累计平均。
 	float LastStepWallMs = 0.0f;
 	float PeakStepWallMs = 0.0f;
 	float LastPreSimulateMs = 0.0f;
@@ -93,6 +96,17 @@ public:
 	// 仍绑定粒子的轮胎约束数量（仅游戏线程）。
 	int32 GetActiveWheelConstraintCount() const;
 
+	// 仍绑定粒子的稳定性约束数量（仅游戏线程）。
+	int32 GetActiveStabilityConstraintCount() const;
+
+	// 只读诊断汇总：跨已注册载具最近输出求和。
+	int32 GetTotalFullProbeCount() const;
+	int32 GetTotalPredictionCount() const;
+	int32 GetTotalSkippedNoContactCount() const;
+	int32 GetTotalPredictionInvalidatedCount() const;
+	int32 GetTotalCylinderProbeFallbackCount() const;
+	int32 GetTotalTirePolicyRejectedCount() const;
+
 	// 物理步墙钟耗时统计（ms，仅游戏线程）。
 	float GetLastPhysicsStepMs() const { return LastStepWallMs; }
 	float GetAveragePhysicsStepMs() const;
@@ -109,8 +123,8 @@ public:
 private:
 #pragma region Callback
 
-	void OnPhysScenePreTick(FPhysScene_Chaos* PhysScene, float DeltaTime);
-	void OnPhysScenePostTick(FChaosScene* ChaosScene);
+	void OnPhysScenePreTick(float DeltaTime);
+	void OnPhysScenePostTick();
 	void OnShowDebugInfo(class AHUD* HUD, class UCanvas* Canvas, const class FDebugDisplayInfo& DisplayInfo, float& YL, float& YPos);
 
 #pragma endregion

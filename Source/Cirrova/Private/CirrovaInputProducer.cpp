@@ -31,6 +31,25 @@ namespace
 		}
 		return FCirrovaChannelValue::MakeFloat(0.0f);
 	}
+
+	FCirrovaChannelValue SanitizeChannelValue(const FCirrovaChannelValue& Value)
+	{
+		switch (Value.Type)
+		{
+		case ECirrovaChannelType::Bool:
+			return FCirrovaChannelValue::MakeBool(Value.BoolValue);
+		case ECirrovaChannelType::Int:
+			return FCirrovaChannelValue::MakeInt(Value.IntValue);
+		case ECirrovaChannelType::Float:
+			return FCirrovaChannelValue::MakeFloat(Value.FloatValue);
+		case ECirrovaChannelType::Vector2D:
+			return FCirrovaChannelValue::MakeVector2D(FVector2D(Value.VectorValue.X, Value.VectorValue.Y));
+		case ECirrovaChannelType::Vector3D:
+			return FCirrovaChannelValue::MakeVector3D(Value.VectorValue);
+		default:
+			return FCirrovaChannelValue::MakeFloat(0.0f);
+		}
+	}
 }
 
 void UCirrovaVehicleInputProducer::Initialize(UCirrovaVehicleComponent* InVehicle)
@@ -45,6 +64,7 @@ void UCirrovaVehicleInputProducer::ProduceInput(float, FCirrovaControlFrame&)
 void UCirrovaDefaultInputProducer::Initialize(UCirrovaVehicleComponent* InVehicle)
 {
 	Super::Initialize(InVehicle);
+	Channels.Reset();
 
 	const FName Builtins[] = {
 		CirrovaInput::Throttle(),
@@ -98,20 +118,21 @@ void UCirrovaDefaultInputProducer::SetChannelValue(
 )
 {
 	if (Name.IsNone()) { return; }
+	const FCirrovaChannelValue SafeValue = SanitizeChannelValue(Value);
 	FChannelState* State = Channels.Find(Name);
 	if (!State)
 	{
-		DeclareChannel(Name, Value.Type);
+		DeclareChannel(Name, SafeValue.Type);
 		State = Channels.Find(Name);
 	}
 	if (!State) { return; }
-	if (State->Type != Value.Type)
+	if (State->Type != SafeValue.Type)
 	{
-		State->Type = Value.Type;
-		State->Target = FCirrovaChannelValue::MakeNeutral(Value.Type);
-		State->Smoothed = FCirrovaChannelValue::MakeNeutral(Value.Type);
+		State->Type = SafeValue.Type;
+		State->Target = FCirrovaChannelValue::MakeNeutral(SafeValue.Type);
+		State->Smoothed = FCirrovaChannelValue::MakeNeutral(SafeValue.Type);
 	}
-	State->Target.Apply(Value, Action);
+	State->Target.Apply(SafeValue, Action);
 }
 
 bool UCirrovaDefaultInputProducer::GetChannelValue(
@@ -276,6 +297,12 @@ void UCirrovaDefaultInputProducer::ProduceInput(
 	InOutFrame.bChangeDownPressed = ReadBool(CirrovaInput::ChangeDown());
 	InOutFrame.bNeutralReset = ReadBool(CirrovaInput::TransmissionNeutral());
 	InOutFrame.bEngineEnabled = ReadBool(CirrovaInput::EngineEnabled());
+	if (Channels.Contains(CirrovaInput::LeftTrackRatio()) || Channels.Contains(CirrovaInput::RightTrackRatio()))
+	{
+		InOutFrame.bHasTrackRatios = true;
+		InOutFrame.LeftTrackRatio = FMath::Clamp(ReadFloat(CirrovaInput::LeftTrackRatio()), -1.0f, 1.0f);
+		InOutFrame.RightTrackRatio = FMath::Clamp(ReadFloat(CirrovaInput::RightTrackRatio()), -1.0f, 1.0f);
+	}
 
 	// 脉冲类通道：消费后清零，避免同一帧多物理子步或后续帧重复换挡。
 	const FName PulseNames[] = {

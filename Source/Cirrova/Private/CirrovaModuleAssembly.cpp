@@ -130,6 +130,7 @@ bool FCirrovaModuleAssembly::CompileAndPublish(
 	}
 	Next->Simulator.Reset(Forked.release());
 	Next->Simulator->SetCapabilities(Registry.GetHostCapabilities());
+	Next->Simulator->SetImplicitIslandSolveEnabled(bImplicitIslandSolveEnabled);
 	Next->Revision = Plan ? Plan->Revision + 1 : (InitialRevision > 0 ? InitialRevision : 1);
 	CirrovaContainer::FGraph& Graph = Next->Simulator->Graph();
 	const auto MakeFailMessage = [&OutError](const FString& Message) { OutError = Message; return false; };
@@ -175,7 +176,8 @@ bool FCirrovaModuleAssembly::CompileAndPublish(
 		for (const FCirrovaGraphSource& Decl : Document->Sources)
 		{
 			const int32* Old = bSameAssembly ? Inputs.BySourceId.Find(Decl.StableId) : nullptr;
-			if (AddSource(Decl.StableId, Decl.Channel, Old ? Inputs.Levels[*Old] : 0.0f) == INDEX_NONE)
+			const float OldLevel = Old && Inputs.Levels.IsValidIndex(*Old) ? Inputs.Levels[*Old] : 0.0f;
+			if (AddSource(Decl.StableId, Decl.Channel, OldLevel) == INDEX_NONE)
 			{
 				OutError = FString::Printf(TEXT("无法建立控制源 %lld (%s)。"), Decl.StableId, *Decl.Channel.ToString());
 				return false;
@@ -248,7 +250,10 @@ bool FCirrovaModuleAssembly::CompileAndPublish(
 			return false;
 		}
 		const FInstance* Previous = bSameAssembly && Config.StableId ? Instances.Find(Config.StableId) : nullptr;
-		const bool bReuse = Previous && Previous->Type == Type && SameBehavior(Config, Configs[Previous->ConfigIndex]);
+		const bool bReuse = Previous
+			&& Previous->Type == Type
+			&& Configs.IsValidIndex(Previous->ConfigIndex)
+			&& SameBehavior(Config, Configs[Previous->ConfigIndex]);
 		FInstance Instance{Index, Type, bReuse ? Previous->Executor : nullptr};
 		if (!Instance.Executor)
 		{
@@ -336,11 +341,16 @@ bool FCirrovaModuleAssembly::CompileAndPublish(
 			float Level = 0.0f;
 			if (bSameAssembly && !Config.TriggerChannel.IsNone())
 			{
-				if (const int32* Old = Inputs.ByName.Find(Config.TriggerChannel)) { Level = Inputs.Levels[*Old]; }
+				if (const int32* Old = Inputs.ByName.Find(Config.TriggerChannel))
+				{
+					if (Inputs.Levels.IsValidIndex(*Old)) { Level = Inputs.Levels[*Old]; }
+				}
 			}
-			else if (bReuse && Config.TriggerChannel.IsNone() && Configs[Previous->ConfigIndex].TriggerChannel.IsNone())
+			else if (bReuse && Config.TriggerChannel.IsNone() && Configs[Previous->ConfigIndex].TriggerChannel.IsNone()
+				&& Inputs.ByModule.IsValidIndex(Previous->ConfigIndex))
 			{
-				Level = Inputs.Levels[Inputs.ByModule[Previous->ConfigIndex]];
+				const int32 OldChannel = Inputs.ByModule[Previous->ConfigIndex];
+				if (Inputs.Levels.IsValidIndex(OldChannel)) { Level = Inputs.Levels[OldChannel]; }
 			}
 			Channel = AddSource(0, Config.TriggerChannel, Level);
 			if (Channel == INDEX_NONE) { return Fail(TEXT("无法建立控制通道。")); }
@@ -458,7 +468,7 @@ bool FCirrovaModuleAssembly::SetTriggerLevel(const int32 ModuleIndex, const floa
 bool FCirrovaModuleAssembly::SetTriggerLevel(const FName Name, const float Level)
 {
 	const int32* Channel = Inputs.ByName.Find(Name);
-	if (!Channel) { return false; }
+	if (!Channel || !Inputs.Levels.IsValidIndex(*Channel)) { return false; }
 	Inputs.Levels[*Channel] = FMath::IsFinite(Level) ? FMath::Clamp(Level, 0.0f, 1.0f) : 0.0f;
 	return true;
 }

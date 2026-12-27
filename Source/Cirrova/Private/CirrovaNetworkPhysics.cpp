@@ -128,7 +128,7 @@ namespace CirrovaNetworkPrivate
 		}
 	}
 
-	// ---- 有界字节编解码（固定宽度原语；预算不含引擎帧头） ----
+	// 有界字节编解码（固定宽度原语；预算不含引擎帧头）。
 
 	struct FNetworkCodec
 	{
@@ -234,7 +234,7 @@ namespace CirrovaNetworkPrivate
 	constexpr uint32 InputField_InputTimestamp = 1u << 12;
 	constexpr uint32 InputField_Known = (1u << 13) - 1u;
 
-	// ---- 通道编码 ----
+	// 通道编码。
 
 	bool IsValidChannelValueForWire(const FCirrovaNetworkChannelValue& Value)
 	{
@@ -615,7 +615,7 @@ namespace CirrovaNetworkPrivate
 		return true;
 	}
 
-	// ---- 输入数值/校验辅助 ----
+	// 输入数值/校验辅助。
 
 	bool IsFiniteControlFloats(const FCirrovaNetworkControlSnapshot& Control)
 	{
@@ -675,12 +675,14 @@ namespace CirrovaNetworkPrivate
 
 	float ComputeInterpolationAlpha(const FNetworkPhysicsData& This, const FNetworkPhysicsData& MinData, const FNetworkPhysicsData& MaxData)
 	{
-		if (MaxData.LocalFrame == MinData.LocalFrame)
+		const int64 FrameSpan = static_cast<int64>(MaxData.LocalFrame) - static_cast<int64>(MinData.LocalFrame);
+		if (FrameSpan == 0)
 		{
 			return 0.5f;
 		}
-		const float Alpha = static_cast<float>(This.LocalFrame - MinData.LocalFrame) / static_cast<float>(MaxData.LocalFrame - MinData.LocalFrame);
-		return FMath::IsFinite(Alpha) ? FMath::Clamp(Alpha, 0.0f, 1.0f) : 0.5f;
+		const int64 FrameOffset = static_cast<int64>(This.LocalFrame) - static_cast<int64>(MinData.LocalFrame);
+		const double Alpha = static_cast<double>(FrameOffset) / static_cast<double>(FrameSpan);
+		return FMath::IsFinite(Alpha) ? static_cast<float>(FMath::Clamp(Alpha, 0.0, 1.0)) : 0.5f;
 	}
 
 	void SanitizeChannelArray(TArray<FCirrovaNetworkChannelValue>& Array)
@@ -935,7 +937,7 @@ namespace CirrovaNetworkPrivate
 		return true;
 	}
 
-	// ---- 状态记录编码/辅助 ----
+	// 状态记录编码/辅助。
 
 	bool IsValidStateRecordWire(const FCirrovaNetworkStateRecord& Record)
 	{
@@ -1511,9 +1513,7 @@ namespace CirrovaNetworkPrivate
 	}
 }
 
-// ---------------------------------------------------------------------------
-// 桥注册表与组件数据接口
-// ---------------------------------------------------------------------------
+// 桥注册表与组件数据接口。
 
 void RegisterCirrovaNetworkBridge(const UActorComponent* Owner, const TSharedPtr<FCirrovaNetworkBridge>& Bridge)
 {
@@ -1636,9 +1636,7 @@ void FCirrovaNetworkState::BuildData(const UActorComponent* NetworkComponent)
 	Records = MoveTemp(NewRecords);
 }
 
-// ---------------------------------------------------------------------------
-// 输入语义
-// ---------------------------------------------------------------------------
+// 输入语义。
 
 void FCirrovaNetworkInputs::InterpolateData(const FNetworkPhysicsData& MinData, const FNetworkPhysicsData& MaxData)
 {
@@ -1663,9 +1661,13 @@ void FCirrovaNetworkInputs::InterpolateData(const FNetworkPhysicsData& MinData, 
 	Control.Pitch = InterpolateFinite(Min.Control.Pitch, Max.Control.Pitch, Alpha);
 	Control.Roll = InterpolateFinite(Min.Control.Roll, Max.Control.Roll, Alpha);
 	Control.Yaw = InterpolateFinite(Min.Control.Yaw, Max.Control.Yaw, Alpha);
-	Control.Gear = Near.Control.Gear;
-	Control.Flags = Near.Control.Flags;
-	Control.QuantizationSteps = Near.Control.QuantizationSteps;
+	Control.Gear = FMath::Clamp(
+		Near.Control.Gear,
+		-FCirrovaNetworkLimits::MaxGear,
+		FCirrovaNetworkLimits::MaxGear
+	);
+	Control.Flags = Near.Control.Flags & CirrovaNetworkControlFlags::KnownMask;
+	Control.QuantizationSteps = FMath::Min(Near.Control.QuantizationSteps, FCirrovaNetworkLimits::MaxQuantizationSteps);
 	Control.InputTimestamp = FMath::Max(Min.Control.InputTimestamp, Max.Control.InputTimestamp);
 	InterpolateChannelArrays(Min.Control.Channels, Max.Control.Channels, Alpha, bUseMax, Control.Channels);
 	InterpolateChannelArrays(Min.Control.States, Max.Control.States, Alpha, bUseMax, Control.States);
@@ -1689,7 +1691,9 @@ void FCirrovaNetworkInputs::MergeData(const FNetworkPhysicsData& FromData)
 	Control.Pitch = AverageFinite(Control.Pitch, From.Control.Pitch);
 	Control.Roll = AverageFinite(Control.Roll, From.Control.Roll);
 	Control.Yaw = AverageFinite(Control.Yaw, From.Control.Yaw);
-	Control.Flags |= From.Control.Flags;
+	Control.Gear = FMath::Clamp(Control.Gear, -FCirrovaNetworkLimits::MaxGear, FCirrovaNetworkLimits::MaxGear);
+	Control.Flags = (Control.Flags | From.Control.Flags) & CirrovaNetworkControlFlags::KnownMask;
+	Control.QuantizationSteps = FMath::Min(Control.QuantizationSteps, FCirrovaNetworkLimits::MaxQuantizationSteps);
 	Control.InputTimestamp = FMath::Max(Control.InputTimestamp, From.Control.InputTimestamp);
 	MergeChannelArrays(Control.Channels, From.Control.Channels, Control.Channels);
 	MergeChannelArrays(Control.States, From.Control.States, Control.States);
@@ -1829,9 +1833,7 @@ const FString FCirrovaNetworkInputs::DebugData()
 		ServerFrame);
 }
 
-// ---------------------------------------------------------------------------
-// 状态语义
-// ---------------------------------------------------------------------------
+// 状态语义。
 
 void FCirrovaNetworkState::InterpolateData(const FNetworkPhysicsData& MinData, const FNetworkPhysicsData& MaxData)
 {
@@ -2010,9 +2012,7 @@ const FString FCirrovaNetworkState::DebugData()
 		ServerFrame);
 }
 
-// ---------------------------------------------------------------------------
-// NetSerialize
-// ---------------------------------------------------------------------------
+// NetSerialize。
 
 bool FCirrovaNetworkInputs::NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess)
 {
@@ -2283,9 +2283,7 @@ bool FCirrovaNetworkState::NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bO
 	return true;
 }
 
-// ---------------------------------------------------------------------------
-// 公开辅助函数
-// ---------------------------------------------------------------------------
+// 公开辅助函数。
 
 uint32 CirrovaNetworkChannelId(const FName& Name)
 {
@@ -2329,7 +2327,7 @@ FCirrovaNetworkChannelValue CirrovaNetworkChannelValueFromInput(const FName& Nam
 		Result.VecY = FMath::IsFinite(Value.VectorValue.Y) ? Value.VectorValue.Y : 0.0f;
 		break;
 	case ECirrovaChannelType::Vector3D:
-		// 网络通道仅支持 Vector2 类型；Vector3D 取 X/Y，Z 丢弃（04 §3.1）。
+		// 网络通道仅支持 Vector2 类型；Vector3D 取 X/Y，Z 丢弃。
 		Result.Type = CirrovaNetworkChannelType::Vector2;
 		Result.VecX = FMath::IsFinite(Value.VectorValue.X) ? Value.VectorValue.X : 0.0f;
 		Result.VecY = FMath::IsFinite(Value.VectorValue.Y) ? Value.VectorValue.Y : 0.0f;
@@ -2485,9 +2483,7 @@ void CirrovaNetworkResetSerializeRejectedCount()
 	CirrovaNetworkPrivate::GSerializeRejectedCount.store(0, std::memory_order_relaxed);
 }
 
-// ---------------------------------------------------------------------------
-// 纯自检
-// ---------------------------------------------------------------------------
+// 纯自检。
 
 namespace CirrovaNetworkPrivate
 {

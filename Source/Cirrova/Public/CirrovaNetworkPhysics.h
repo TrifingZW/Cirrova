@@ -9,7 +9,7 @@
 
 #include "CirrovaNetworkPhysics.generated.h"
 
-/** 网络物理数据边界常量（04 §3.1/§3.5）。 */
+/** 网络物理数据边界常量。 */
 struct CIRROVA_API FCirrovaNetworkLimits
 {
 	/** 控制快照 Channels/States 数组各自上限。 */
@@ -132,7 +132,7 @@ struct CIRROVA_API FCirrovaNetworkStateRecord
 	float Values[16];
 };
 
-/** 输入历史帧数据（USTRUCT + StructOps NetSerialize，见 04 §3.2）。 */
+/** 输入历史帧数据（USTRUCT + StructOps NetSerialize）。 */
 USTRUCT()
 struct CIRROVA_API FCirrovaNetworkInputs : public FNetworkPhysicsData
 {
@@ -196,7 +196,7 @@ struct TStructOpsTypeTraits<FCirrovaNetworkState> : public TStructOpsTypeTraitsB
 	};
 };
 
-/** 进程内状态快照（04 §7.2）：与网络状态共用自描述记录，并附带底盘位姿用于确定性回放。 */
+/** 进程内状态快照：与网络状态共用自描述记录，并附带底盘位姿用于确定性回放。 */
 USTRUCT()
 struct CIRROVA_API FCirrovaStateSnapshot
 {
@@ -220,7 +220,7 @@ struct FCirrovaNetworkPhysicsTraits
 	using StatesType = FCirrovaNetworkState;
 };
 
-/** PT/GT 线程安全数据桥（04 §4.1）：数据对象只通过桥交换快照，不访问组件其他成员。 */
+/** PT/GT 线程安全数据桥：数据对象只通过桥交换快照，不访问组件其他成员。 */
 struct CIRROVA_API FCirrovaNetworkBridge
 {
 	mutable FCriticalSection Lock;

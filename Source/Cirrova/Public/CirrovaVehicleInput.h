@@ -160,6 +160,8 @@ namespace CirrovaInput
 	inline FName ChangeDown() { static const FName Name(TEXT("ChangeDown")); return Name; }
 	inline FName TransmissionNeutral() { static const FName Name(TEXT("TransmissionNeutral")); return Name; }
 	inline FName EngineEnabled() { static const FName Name(TEXT("EngineEnabled")); return Name; }
+	inline FName LeftTrackRatio() { static const FName Name(TEXT("LeftTrackRatio")); return Name; }
+	inline FName RightTrackRatio() { static const FName Name(TEXT("RightTrackRatio")); return Name; }
 
 	/** 将标量量化到 Steps 个离散级；Steps<=0 时直通。 */
 	inline float Quantize(const float Value, const int32 Steps)
@@ -190,6 +192,10 @@ struct CIRROVA_API FCirrovaControlFrame
 	bool bNeutralReset = false;
 	bool bEngineEnabled = true;
 	bool bKeepVehicleAwake = false;
+	/** 履带左右比输入；bHasTrackRatios=false 时使用默认映射。 */
+	float LeftTrackRatio = 1.0f;
+	float RightTrackRatio = 1.0f;
+	bool bHasTrackRatios = false;
 	/** 录制帧标记：回放时跳过闸门/平滑/量化。 */
 	bool bFinalFrame = false;
 	TMap<FName, FCirrovaChannelValue> Channels;
@@ -213,6 +219,9 @@ struct CIRROVA_API FCirrovaControlFrame
 		bNeutralReset = false;
 		bEngineEnabled = true;
 		bKeepVehicleAwake = false;
+		LeftTrackRatio = 1.0f;
+		RightTrackRatio = 1.0f;
+		bHasTrackRatios = false;
 		Channels.Reset();
 		States.Reset();
 	}

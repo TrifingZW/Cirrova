@@ -4,21 +4,18 @@
 #include "CirrovaContainerSimulator.h"
 #include "CirrovaEngineTire.h"
 #include "CirrovaEngineSteering.h"
+#include "CirrovaEngineSpring.h"
+#include "CirrovaEngineFriction.h"
 #include "CirrovaCommandBuffer.h"
 #include "CirrovaDrivetrainRuntime.h"
 #include "CirrovaModule.h"
 #include "CirrovaTypes.h"
 #include "CirrovaVehicleConfig.h"
 #include "CirrovaVehicleInput.h"
-#include "Chaos/ChaosEngineInterface.h"
-#include "Chaos/PhysicsObject.h"
-
-class IPhysicsProxyBase;
-
-namespace Chaos
-{
-	class FSuspensionConstraint;
-}
+#include "CirrovaVehicleSettings.h"
+#include "CirrovaPhysicsAdapter.h"
+#include "CirrovaWheelFrictionConstraints.h"
+#include "CirrovaVehicleStabilityConstraints.h"
 
 /** 运行态悬挂刚度曲线采样点。 */
 struct FCirrovaSuspensionCurveRuntimePoint
@@ -36,6 +33,34 @@ struct FCirrovaEngineBrakingRuntimePoint
 
 /** 单轮物理运行态，仅在物理线程读写。 */
 struct FCirrovaNetworkBridge;
+
+/** 单条履带运行态（物理线程）。 */
+struct FCirrovaTrackRuntime
+{
+	int32 StableId = -1;
+	ECirrovaTrackSide Side = ECirrovaTrackSide::Left;
+	int32 ConfigIndex = -1;
+	CirrovaContainer::FPortId DrivePort;
+	CirrovaContainer::FPortId BrakePort;
+	/** FTrack 轮端口（与 ActiveWheelIndices 顺序一致）。 */
+	TArray<CirrovaContainer::FPortId> WheelPorts;
+	/** 本履带覆盖的活跃轮索引（顺序与 FTrack 轮端口一致）。 */
+	TArray<int32> ActiveWheelIndices;
+	TArray<float> WheelRatios;
+	int32 DrivenWheelActiveIndex = INDEX_NONE;
+	float DrivenRadiusM = 0.0f;
+	float DifferentialRatio = 6.0f;
+	float InertiaKgM2 = 10.0f;
+	float AngularDamping = 0.5f;
+	float MaxBrakeTorqueNm = 15000.0f;
+	float Omega = 0.0f;
+	float SurfaceSpeedMps = 0.0f;
+	float BrakeSignal = 0.0f;
+	float BrakeTorqueCapacity = 0.0f;
+	float GroupInertiaKgCm2 = 0.0f;
+	/** 本物理步轮胎约束组回注到履带驱动自由度的净力矩（N·m，步内一次性）。 */
+	float TireGroupTorqueNm = 0.0f;
+};
 
 /** 状态端口稳定键绑定（网络/快照状态记录）。 */
 struct FCirrovaRotationStatePort
@@ -90,7 +115,7 @@ struct FCirrovaWheelRuntime
 	// 是否参与转向（决定接触坐标系的转向角）。
 	bool bSteerable = false;
 
-	// 悬挂参数（SI）。
+	// 悬挂参数（SI）。基本字段保留用于兼容其它调用点；SpringSettings 保存解析后的参数化模式。
 	float SuspensionStiffness = 0.0f;
 	float SuspensionDamping = 0.0f;
 	float CompressionDamping = 0.0f;
@@ -98,7 +123,75 @@ struct FCirrovaWheelRuntime
 	float SuspensionPreload = 0.0f;
 	float BumpStopStiffness = 0.0f;
 	float BumpStopStart = 0.0f;
+	CirrovaEngine::FCirrovaSpringSettings SpringSettings;
+	bool bUseGeometryCompensation = false;
+	float SuspensionPreloadLengthM = 0.0f;
+	float WheelAngularDamping = 0.0f;
+	/** 运行态按粒子惯量计算的有效质量（kg）与基础刚度/阻尼（每步刷新）。 */
+	float EffectiveMassKg = 1.0f;
+	float SpringStiffnessNPerM = 0.0f;
+	float SpringDampingNsPerM = 0.0f;
+	bool bSpringMassFromParticle = false;
+	/** 支撑力施加点模式与底盘本地固定点（cm）。 */
+	ECirrovaSuspensionForcePointMode SuspensionForcePointMode = ECirrovaSuspensionForcePointMode::WheelCenter;
+	FVector SuspensionForcePointLocalCm = FVector::ZeroVector;
+	/** 本步解析得到的支撑力世界作用点（cm）。 */
+	FVector SuspensionForcePointWorld = FVector::ZeroVector;
+	/** 该轮因 FixedBodyPoint 无法由原生悬挂约束表达而被禁用原生路径。 */
+	bool bNativeSuspensionDisabledByForcePoint = false;
+	/** 圆柱探针本步是否使用双球近似降级路径（版本 2）。 */
+	bool bCylinderProbeApproximate = false;
 	TArray<FCirrovaSuspensionCurveRuntimePoint> SuspensionCurve;
+
+	// 车轮显式基向量（底盘本地）与解析后的世界基输出。
+	bool bOverrideWheelBasis = false;
+	FVector WheelUpLocal = FVector(0.0f, 0.0f, 1.0f);
+	FVector WheelForwardLocal = FVector(1.0f, 0.0f, 0.0f);
+	FVector SteeringAxisLocal = FVector(0.0f, 0.0f, 1.0f);
+	FVector WheelUpWorld = FVector(0.0f, 0.0f, 1.0f);
+	FVector WheelForwardWorld = FVector(1.0f, 0.0f, 0.0f);
+	FVector WheelSpinAxisWorld = FVector(0.0f, 1.0f, 0.0f);
+
+	// 逐轮探针模式与最大坡角。
+	ECirrovaWheelProbeMode EffectiveProbeMode = ECirrovaWheelProbeMode::Cylinder;
+	float MaxSlopeAngleDeg = 80.0f;
+	float MaxSlopeCos = 0.173648f;
+
+	// 接触 LOD：逐轮间隔覆盖、预测缓存与调度状态。
+	int32 ProbeIntervalOverride = -1;
+	int32 LastFullProbeStep = -1;
+	bool bPredictedContact = false;
+	bool bForceFullProbe = true;
+	bool bContactCacheValid = false;
+	FVector CachedContactPoint = FVector::ZeroVector;
+	FVector CachedContactNormal = FVector::UpVector;
+	FVector CachedWheelUpWorld = FVector(0.0f, 0.0f, 1.0f);
+	FVector CachedWheelForwardWorld = FVector(1.0f, 0.0f, 0.0f);
+	FVector CachedWheelSpinAxisWorld = FVector(0.0f, 1.0f, 0.0f);
+	IPhysicsProxyBase* CachedGroundProxy = nullptr;
+	FCirrovaParticleRef CachedGroundParticle;
+	bool bCachedDynamicGround = false;
+	float CachedGroundFriction = 1.0f;
+	float CachedGroundStaticFriction = 1.0f;
+	bool bCachedGroundSupportsConstraint = false;
+
+	// 倾角辅助：上一物理步接触/冲量样本（用于下一步目标倾角）。
+	bool bLeanSampleValid = false;
+	FVector LeanSampleContactNormal = FVector::UpVector;
+	FVector LeanSampleContactLateral = FVector::RightVector;
+	float LeanSampleSuspensionImpulseNs = 0.0f;
+	float LeanSampleLateralImpulseNs = 0.0f;
+
+	// 轮胎策略/两体约束运行态。
+	bool bTirePolicyApplied = false;
+	// 履带轮运行态。
+	int32 TrackRuntimeIndex = INDEX_NONE;
+	float TrackGroupRatio = 1.0f;
+	bool bTrackOwnsBrake = false;
+	float TireGroupOmegaRad = 0.0f;
+	float TireGroupAngularImpulseKgCm2s = 0.0f;
+	bool bTwoBodyTireConstraintActive = false;
+	FCirrovaParticleRef GroundParticle;
 	float RestLength = 0.0f;
 	float MinLength = 0.0f;
 	float MaxLength = 0.0f;
@@ -276,7 +369,7 @@ struct FCirrovaWheelRuntime
 	float BrakeTorqueCapacity = 0.0f;
 
 	// 锁止观测：约束求解后轮端静止（|ω| < 0.5 rad/s）且制动容量非零；
-	// P1.4 起锁止是涌现行为，不再是输入判据。
+	// 锁止是涌现行为，不再是输入判据。
 	bool bWheelLocked = false;
 
 	// 累积滚动角（rad）、触底与打滑滞后状态（PT 持久）。
@@ -295,8 +388,7 @@ struct FCirrovaWheelRuntime
 
 	// 原生悬挂约束：句柄在游戏线程创建与释放，物理线程只更新目标。
 	bool bUseSuspensionConstraint = false;
-	FPhysicsConstraintHandle SuspensionConstraintHandle;
-	Chaos::FSuspensionConstraint* SuspensionConstraint = nullptr;
+	FCirrovaSuspensionConstraintRef SuspensionConstraint;
 
 	// 本步射线命中的地面物理代理（非拥有指针）。
 	IPhysicsProxyBase* GroundProxy = nullptr;
@@ -304,7 +396,7 @@ struct FCirrovaWheelRuntime
 	// 地面代理是否可被原生悬挂约束使用（引擎只接受单粒子代理）。
 	bool bGroundSupportsConstraint = false;
 
-	// 重演地面缓存（04 §5.4）：正常帧缓存静态地面平面与摩掖，重演帧平面求交复用。
+	// 重演地面缓存：正常帧缓存静态地面平面与摩掖，重演帧平面求交复用。
 	bool bResimGroundCacheValid = false;
 	int32 ResimGroundCacheAge = 0;
 	FVector ResimGroundPoint = FVector::ZeroVector;
@@ -344,7 +436,7 @@ inline float EvaluateSuspensionStiffness(
 )
 {
 	float Stiffness = Wheel.SuspensionStiffness
-		* EvaluateSuspensionStiffnessScale(Wheel.SuspensionCurve, Compression);
+	 * EvaluateSuspensionStiffnessScale(Wheel.SuspensionCurve, Compression);
 	if (Wheel.BumpStopStiffness > 0.0f && Compression > Wheel.BumpStopStart)
 	{
 		Stiffness += Wheel.BumpStopStiffness;
@@ -362,6 +454,103 @@ inline float SelectSuspensionDamping(
 		? Wheel.CompressionDamping
 		: Wheel.ReboundDamping;
 	return Selected > 0.0f ? Selected : Wheel.SuspensionDamping;
+}
+
+/**
+ * 悬挂几何夹角余弦：cosAlpha = clamp(dot(suspensionDirectionWorld, -contactNormal), 0.1, 1.0)。
+ * 运行态 Wheel.SuspensionAxis 为“轮→底盘”向上方向，而接触法线为地面指向车外（同样向上），
+ * 故压缩方向 d_s = -axisWorld 时 dot(d_s, -contactNormal) == dot(axisWorld, contactNormal)；
+ * 垂直接触为 1（与旧行为一致）。离地或无效回退 1。
+ */
+inline float ComputeSuspensionGeometryCosAlpha(
+	const FTransform& ChassisToWorld,
+	const FCirrovaWheelRuntime& Wheel,
+	const FVector& ChassisUp
+)
+{
+	if (!Wheel.bInContact) { return 1.0f; }
+	FVector AxisWorld = ChassisToWorld.TransformVectorNoScale(Wheel.SuspensionAxis).GetSafeNormal();
+	if (AxisWorld.IsNearlyZero() || AxisWorld.ContainsNaN())
+	{
+		AxisWorld = ChassisUp.GetSafeNormal();
+	}
+	if (AxisWorld.IsNearlyZero()) { return 1.0f; }
+	FVector ContactNormal = Wheel.ContactNormal.GetSafeNormal();
+	if (ContactNormal.IsNearlyZero() || ContactNormal.ContainsNaN()) { ContactNormal = AxisWorld; }
+	const float CosAlpha = static_cast<float>(FVector::DotProduct(AxisWorld, ContactNormal));
+	return FMath::IsFinite(CosAlpha) ? FMath::Clamp(CosAlpha, 0.1f, 1.0f) : 1.0f;
+}
+
+/** 几何补偿后的基础刚度（不含曲线倍率与渐进限位）。 */
+inline float EvaluateCompensatedSuspensionBaseStiffness(
+	const FCirrovaWheelRuntime& Wheel,
+	const float Compression,
+	const float CosAlpha
+)
+{
+	float CompensatedStiffness = 0.0f;
+	float CompensatedDamping = 0.0f;
+	CirrovaEngine::ApplySpringGeometryCompensation(
+		Wheel.SuspensionStiffness,
+		0.0f,
+		Wheel.bUseGeometryCompensation,
+		CosAlpha,
+		CompensatedStiffness,
+		CompensatedDamping
+	);
+	const float Stiffness = CompensatedStiffness * EvaluateSuspensionStiffnessScale(Wheel.SuspensionCurve, Compression);
+	return FMath::IsFinite(Stiffness) ? FMath::Max(Stiffness, 0.0f) : 0.0f;
+}
+
+/** 几何补偿后的刚度（含曲线倍率与渐进限位）。 */
+inline float EvaluateCompensatedSuspensionStiffness(
+	const FCirrovaWheelRuntime& Wheel,
+	const float Compression,
+	const float CosAlpha
+)
+{
+	float Stiffness = EvaluateCompensatedSuspensionBaseStiffness(Wheel, Compression, CosAlpha);
+	if (Wheel.BumpStopStiffness > 0.0f && Compression > Wheel.BumpStopStart)
+	{
+		Stiffness += Wheel.BumpStopStiffness;
+	}
+	return FMath::IsFinite(Stiffness) ? FMath::Max(Stiffness, 0.0f) : 0.0f;
+}
+
+/** 几何补偿后的压缩/回弹阻尼；0 时退回基础阻尼。 */
+inline float SelectCompensatedSuspensionDamping(
+	const FCirrovaWheelRuntime& Wheel,
+	const float CompressionVelocity,
+	const float CosAlpha
+)
+{
+	float IgnoredStiffness = 0.0f;
+	float CompensatedDamping = 0.0f;
+	CirrovaEngine::ApplySpringGeometryCompensation(
+		0.0f,
+		SelectSuspensionDamping(Wheel, CompressionVelocity),
+		Wheel.bUseGeometryCompensation,
+		CosAlpha,
+		IgnoredStiffness,
+		CompensatedDamping
+	);
+	return FMath::IsFinite(CompensatedDamping) ? FMath::Max(CompensatedDamping, 0.0f) : 0.0f;
+}
+
+/** 预载长度等效支撑力：基础补偿刚度 × 曲线倍率 × PreloadLengthM；0 时返回 0。 */
+inline float ComputeSuspensionPreloadLengthForce(
+	const FCirrovaWheelRuntime& Wheel,
+	const float Compression,
+	const float CosAlpha
+)
+{
+	if (!FMath::IsFinite(Wheel.SuspensionPreloadLengthM) || Wheel.SuspensionPreloadLengthM <= 0.0f)
+	{
+		return 0.0f;
+	}
+	const float Stiffness = EvaluateCompensatedSuspensionBaseStiffness(Wheel, Compression, CosAlpha);
+	const float Force = Stiffness * Wheel.SuspensionPreloadLengthM;
+	return FMath::IsFinite(Force) ? FMath::Max(Force, 0.0f) : 0.0f;
 }
 
 /** 防倾杆运行态：成对车轮的附加法向力，物理线程读写。 */
@@ -416,6 +605,32 @@ struct FCirrovaModuleOutput
 	FString DebugString;
 };
 
+/** 待恢复的单轮轮胎约束持久状态（按 Wheel StableId 关联）。 */
+struct FCirrovaPendingTirePersistentState
+{
+	int32 StableId = -1;
+	FCirrovaWheelFrictionPersistentSlot Slot;
+};
+
+/** 待应用约束持久状态：网络/快照解析结果，在约束槽位绑定后、求解前消费。 */
+struct FCirrovaPendingConstraintState
+{
+	TArray<FCirrovaPendingTirePersistentState> TireStates;
+	bool bHasStability = false;
+	FCirrovaStabilityPersistentSlot StabilitySlot;
+	bool bHasSolverRows = false;
+	CirrovaContainer::FCirrovaSolverPersistentState SolverState;
+
+	void Reset()
+	{
+		TireStates.Reset();
+		bHasStability = false;
+		StabilitySlot = FCirrovaStabilityPersistentSlot();
+		bHasSolverRows = false;
+		SolverState = CirrovaContainer::FCirrovaSolverPersistentState();
+	}
+};
+
 /** 载具物理运行态：构建完成后归物理线程所有。 */
 struct FCirrovaVehicleRuntime
 {
@@ -431,10 +646,110 @@ struct FCirrovaVehicleRuntime
 
 	TArray<FCirrovaWheelRuntime> Wheels;
 
+	// 不可变解析设置（GT 构建后共享；PT 只读）。
+	TSharedPtr<const FCirrovaResolvedVehicleSettings> ResolvedSettings;
+
 	// 防倾杆：成对车轮索引与扭转刚度（N/m）。
 	TArray<FCirrovaAntiRollBarRuntime> AntiRollBars;
 
 	float ChassisMass = 0.0f;
+
+	// 解析的 SimulationVersion（1 旧行为，2 现代默认）。
+	int32 SimulationVersion = 1;
+
+	// 有效重力与世界 Up（每步由输入/覆盖与上一有效 Up 解析）。
+	FVector EffectiveGravityMps2 = FVector(0.0f, 0.0f, -9.8f);
+	FVector EffectiveWorldUp = FVector(0.0f, 0.0f, 1.0f);
+	bool bGravityOverrideActive = false;
+	FVector ActiveGravityOverrideMps2 = FVector(0.0f, 0.0f, -9.8f);
+	FVector WorldGravityMps2 = FVector(0.0f, 0.0f, -9.8f);
+
+	// 重演记录的重力状态（状态记录应用后优先）。
+	bool bHasRecordedGravityState = false;
+	bool bRecordedGravityOverride = false;
+	FVector RecordedGravityOverrideMps2 = FVector(0.0f, 0.0f, -9.8f);
+	FVector RecordedEffectiveWorldUp = FVector(0.0f, 0.0f, 1.0f);
+
+	// 全局探针参数（仅记录/预留）。
+	float CylinderConvexRadiusFraction = 0.1f;
+	int32 CylinderConvexSides = 12;
+	/** 圆柱探针降级为双球近似的累计次数。 */
+	int32 CylinderProbeFallbackCount = 0;
+	/** 是否存在因 FixedBodyPoint 被禁用原生悬挂约束的车轮。 */
+	bool bNativeSuspensionDisabledByForcePoint = false;
+
+	// 稳定性约束槽位。
+	bool bUseStabilityConstraint = false;
+	int32 StabilityConstraintIndex = INDEX_NONE;
+
+	// 摩擦合成/轮胎策略/两体/休眠/隐式求解/换挡门控状态。
+	CirrovaEngine::ECirrovaFrictionCombine FrictionCombineMode = CirrovaEngine::ECirrovaFrictionCombine::LegacySqrt;
+	TSharedPtr<const CirrovaEngine::ICirrovaFrictionCombinePolicy> FrictionCombinePolicy;
+	TSharedPtr<const CirrovaEngine::ICirrovaTireMaxImpulsePolicy> TireMaxImpulsePolicy;
+	int32 TirePolicyRejectedCount = 0;
+	bool bUseTwoBodyTireConstraint = false;
+	bool bUseSleepGating = false;
+	float SleepWheelOmegaThresholdRadPerSec = 0.174532925f;
+	bool bUseImplicitIslandSolve = false;
+	float LastShiftGateEngineRPM = 0.0f;
+	bool bHasLastShiftGateEngineRPM = false;
+
+	// 接触 LOD 调度与计数（默认间隔 1/1 每步完整探测）。
+	int32 ActiveProbeInterval = 1;
+	int32 InactiveProbeInterval = 1;
+	int32 PredictionMaxAgeSteps = 0;
+	int32 ProbeStepCounter = 0;
+	bool bProbeActive = true;
+	bool bHasProbeSchedulerState = false;
+	bool bPreviousProbeActive = true;
+	int32 PreviousActiveProbeInterval = 1;
+	int32 PreviousInactiveProbeInterval = 1;
+	int32 FullProbeCount = 0;
+	int32 PredictionCount = 0;
+	int32 SkippedNoContactCount = 0;
+	int32 PredictionInvalidatedCount = 0;
+
+	// 履带载具运行态。
+	bool bTrackedVehicle = false;
+	bool bEnablePivotTurnSteer = false;
+	float TrackPivotSpeedThresholdMps = 1.0f;
+	float TrackPivotRatio = -1.0f;
+	float TrackLeftRatio = 1.0f;
+	float TrackRightRatio = 1.0f;
+	bool bHasTrackRatios = false;
+	float TrackedEngineOmega = 0.0f;
+	float TrackedEngineRPM = 0.0f;
+	float TrackedTransmissionTorqueNm = 0.0f;
+	TArray<FCirrovaTrackRuntime> Tracks;
+	CirrovaContainer::FPortId TrackPairLeftRatioPort;
+	CirrovaContainer::FPortId TrackPairRightRatioPort;
+
+	// 阶段钩子：每物理步一致的步号与逐钩子命令缓冲。
+	int32 VehicleId = INDEX_NONE;
+	uint64 HookStepIndex = 0;
+	TArray<FCirrovaCommandBuffer> HookCommandBuffers;
+	/** 逐钩子轴扭矩命令缓冲与只读轴端口稳定键表。 */
+	TArray<FCirrovaVehicleStepHookShaftCommands> HookShaftCommandBuffers;
+	TArray<FCirrovaVehicleStepHookShaftPort> HookShaftPorts;
+
+	// 摩托车倾角辅助运行态（bEnabled=false 时均保持默认/复位）。
+	CirrovaEngine::FCirrovaLeanAssistSettings LeanAssistSettings;
+	FVector LeanTargetWorld = FVector(0.0f, 0.0f, 1.0f);
+	float LeanIntegralRadS = 0.0f;
+	FVector AppliedImpulseNmS = FVector::ZeroVector;
+	float LeanAssistTorqueNm = 0.0f;
+	float LeanTargetAngleDeg = 0.0f;
+	float LeanCurrentAngleDeg = 0.0f;
+	/** 线性冲量补偿（N·s）与是否成功施加。 */
+	FVector LeanAssistLinearImpulseNs = FVector::ZeroVector;
+	bool bLeanAssistLinearCompensated = false;
+	bool bLeanActive = false;
+	bool bLeanSteeringLimited = false;
+	bool bLeanControllerEnabled = false;
+	bool bLeanIntegralDecayedThisStep = false;
+	/** 物理步复用的倾角样本与轴距计算暂存，避免每步堆分配。 */
+	std::vector<CirrovaEngine::FCirrovaLeanWheelSample> LeanSampleScratch;
+	std::vector<float> LeanMountForwardScratch;
 
 	// 轮胎以求解器约束耦合；容器不可用时为 false（与原生悬挂开关解耦）。
 	bool bUseTireConstraint = false;
@@ -540,7 +855,7 @@ struct FCirrovaVehicleRuntime
 	// 逐轮转向节制动力矩容量（N·m）：脚刹与手刹容量的较大值。
 	TArray<float> KnuckleBrakeTorquePerWheel;
 
-	// 逐轮转向节制动信号端口；P1.4 起信号经此直写，不再经过制动分发器。
+	// 逐轮转向节制动信号端口；信号经此直写，不再经过制动分发器。
 	TArray<CirrovaContainer::FPortId> BrakeSignalPorts;
 
 	// ABS 逐轮调制（[0,1]，1 为全压）；物理线程读写，游戏线程只读遥测。
@@ -628,6 +943,7 @@ struct FCirrovaVehicleRuntime
 	// 输出辅助。
 	TArray<FCirrovaModuleOutput> ModuleOutputs;
 	float LastEngineNetTorque = 0.0f;
+	float LastEngineRPM = 0.0f;
 	float LastClutchSlip = 0.0f;
 	bool bLastOverRev = false;
 	bool bLastCreepActive = false;
@@ -643,6 +959,11 @@ struct FCirrovaVehicleRuntime
 	int32 ResimGroundCacheHits = 0;
 	int32 ResimGroundCacheMisses = 0;
 	int32 ResimGroundDynamicInvalidations = 0;
+
+	// 约束/1D 行持久状态待恢复槽与诊断计数。
+	FCirrovaPendingConstraintState PendingConstraintState;
+	int32 PersistentStateRestoredCount = 0;
+	int32 PersistentStateRejectedCount = 0;
 
 #pragma endregion
 };
@@ -662,9 +983,9 @@ struct FCirrovaVehicleAsyncInput
 	FCirrovaVehicleRuntime* Runtime = nullptr;
 	IPhysicsProxyBase* Proxy = nullptr;
 	// 游戏线程收集的宽相候选，物理线程只做窄相查询。
-	TArray<Chaos::FConstPhysicsObjectHandle> BlockingObjects;
+	TArray<FCirrovaPhysicsObjectRef> BlockingObjects;
 	// 不可作为原生悬挂约束支持地面的候选（如 Cluster Union 子件子物理对象）。
-	TArray<Chaos::FConstPhysicsObjectHandle> UnsupportedGroundObjects;
+	TArray<FCirrovaPhysicsObjectRef> UnsupportedGroundObjects;
 	// 计划与电平作为同一个快照发布，电平按该计划的 TriggerSourcePorts 排列。
 	TSharedPtr<FCirrovaModulePlan, ESPMode::ThreadSafe> ModulePlan;
 	TArray<float> TriggerLevels;
@@ -699,6 +1020,13 @@ struct FCirrovaVehicleAsyncInput
 	bool bResimulating = false;
 	float AirDensityKgM3 = 1.225f;
 	FVector GravityMps2 = FVector(0.0f, 0.0f, -9.8f);
+	// 重力覆盖（解析后的最终值由组件发布；PT 不读 UObject）。
+	bool bHasGravityOverride = false;
+	FVector GravityOverrideMps2 = FVector(0.0f, 0.0f, -9.8f);
+	// 履带左右比输入。
+	float LeftTrackRatio = 1.0f;
+	float RightTrackRatio = 1.0f;
+	bool bHasTrackRatios = false;
 
 	// 命名通道与状态（已排序）。
 	TArray<FCirrovaNamedChannel> Channels;
@@ -763,6 +1091,31 @@ struct FCirrovaWheelOutput
 
 #pragma region 扩展输出
 
+	// 轮基世界方向（只追加）。
+	FVector WheelUpWorld = FVector(0.0f, 0.0f, 1.0f);
+	FVector WheelForwardWorld = FVector(1.0f, 0.0f, 0.0f);
+	FVector WheelSpinAxisWorld = FVector(0.0f, 1.0f, 0.0f);
+
+	// 自定义轮胎最大冲量策略是否生效。
+	bool bTirePolicyApplied = false;
+
+	// 本步接触是否来自 LOD 预测（只追加）。
+	bool bPredictedContact = false;
+
+	// -4 圆柱探针本步是否使用双球近似降级路径。
+	bool bCylinderProbeApproximate = false;
+
+	// 运行态有效质量与基础刚度/阻尼（只追加）。
+	float EffectiveMassKg = 1.0f;
+	float SpringStiffnessNPerM = 0.0f;
+	float SpringDampingNsPerM = 0.0f;
+
+	// 支撑力实际世界作用点（cm，只追加）。
+	FVector SuspensionForcePointWorld = FVector::ZeroVector;
+	bool bNativeSuspensionDisabledByForcePoint = false;
+	bool bTwoBodyTireConstraintActive = false;
+	bool bSpringMassFromParticle = false;
+
 	float WheelAngleRad = 0.0f;
 	float SteeringTargetAngleDegrees = 0.0f;
 	bool bSuspensionBottomedOut = false;
@@ -777,6 +1130,20 @@ struct FCirrovaWheelOutput
 	float ForceApplicationPointZ = 0.0f;
 
 #pragma endregion
+};
+
+/** 单条履带输出快照。 */
+struct FCirrovaTrackOutput
+{
+	int32 StableId = -1;
+	int32 Side = 0;
+	float Omega = 0.0f;
+	float SurfaceSpeedMps = 0.0f;
+	float BrakeTorqueCapacity = 0.0f;
+	float BrakeSignal = 0.0f;
+	int32 GroundedWheelCount = 0;
+	int32 WheelCount = 0;
+	float RatioInput = 1.0f;
 };
 
 /** 单载具输出快照，游戏线程只读。 */
@@ -825,8 +1192,61 @@ struct FCirrovaVehicleOutput
 	bool bAutoHandbrakeActive = false;
 	bool bReplaySuppressed = false;
 
+	// 有效重力/世界 Up（只追加）。
+	FVector EffectiveGravityMps2 = FVector(0.0f, 0.0f, -9.8f);
+	FVector EffectiveWorldUp = FVector(0.0f, 0.0f, 1.0f);
+
+	// 稳定性约束诊断（只追加）。
+	bool bStabilityConstraintActive = false;
+	bool bPitchRollLimitActive = false;
+	float PitchRollLimitError = 0.0f;
+	float StabilityImpulse = 0.0f;
+
+	// 轮胎策略诊断。
+	int32 TirePolicyRejectedCount = 0;
+
+	// 变速箱阶段/门控诊断（只追加）。
+	int32 ShiftPhase = 0;
+	float ClutchReleaseTimer = 0.0f;
+	float LatencyTimer = 0.0f;
+	float WheelSpeedAtClutchRPM = 0.0f;
+	bool bShiftBlockedBySlip = false;
+
+	// 接触 LOD 计数诊断（只追加）。
+	int32 FullProbeCount = 0;
+	int32 PredictionCount = 0;
+	int32 SkippedNoContactCount = 0;
+	int32 PredictionInvalidatedCount = 0;
+
+	// 圆柱探针降级计数与原生悬挂禁用标志（只追加）。
+	int32 CylinderProbeFallbackCount = 0;
+	bool bCylinderProbeApproximate = false;
+	bool bNativeSuspensionDisabledByForcePoint = false;
+	bool bUseImplicitIslandSolve = false;
+	int32 StepHookCount = 0;
+
+	// 履带输出（只追加）。
+	bool bTrackedVehicle = false;
+	TArray<FCirrovaTrackOutput> Tracks;
+
+	// 倾角辅助输出（只追加）。
+	bool bLeanAssistEnabled = false;
+	bool bLeanAssistActive = false;
+	float LeanTargetAngleDeg = 0.0f;
+	float LeanCurrentAngleDeg = 0.0f;
+	float LeanAssistTorqueNm = 0.0f;
+	bool bLeanSteeringLimited = false;
+	float LeanIntegralRadS = 0.0f;
+	FVector LeanTargetWorld = FVector(0.0f, 0.0f, 1.0f);
+	FVector LeanAssistLinearImpulseNs = FVector::ZeroVector;
+	bool bLeanAssistLinearCompensated = false;
+
 	// 模块输出（按模块配置/效应器顺序）。
 	TArray<FCirrovaModuleOutput> ModuleOutputs;
+
+	// 持久状态恢复诊断（只追加）。
+	int32 PersistentStateRestoredCount = 0;
+	int32 PersistentStateRejectedCount = 0;
 
 #pragma endregion
 };

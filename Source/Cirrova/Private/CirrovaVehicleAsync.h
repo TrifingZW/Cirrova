@@ -2,10 +2,10 @@
 
 #include "CoreMinimal.h"
 #include "CirrovaVehicleRuntime.h"
-#include "Chaos/SimCallbackInput.h"
-#include "Chaos/SimCallbackObject.h"
+#include "CirrovaPhysicsAdapter.h"
 
 class FCirrovaWheelFrictionConstraints;
+class FCirrovaVehicleStabilityConstraints;
 
 /** 物理线程输入：本物理步要推进的所有载具。 */
 struct FCirrovaAsyncInput : Chaos::FSimCallbackInput
@@ -15,10 +15,14 @@ struct FCirrovaAsyncInput : Chaos::FSimCallbackInput
 	// 共享的轮胎摩擦约束容器；为空时载具回退为外力耦合。
 	FCirrovaWheelFrictionConstraints* WheelConstraints = nullptr;
 
+	// 共享的俯仰/侧倾稳定性约束容器；为空或版本 1 时回退旧后处理。
+	FCirrovaVehicleStabilityConstraints* StabilityConstraints = nullptr;
+
 	void Reset()
 	{
 		Vehicles.Reset();
 		WheelConstraints = nullptr;
+		StabilityConstraints = nullptr;
 	}
 };
 
@@ -27,7 +31,7 @@ struct FCirrovaAsyncOutput : Chaos::FSimCallbackOutput
 {
 	TArray<FCirrovaVehicleOutput> Vehicles;
 
-	// P0 性能基线：本步各阶段耗时（ms）与载具数量。
+	// 性能基线：本步各阶段耗时（ms）与载具数量。
 	float PreSimulateMs = 0.0f;
 	float StepWallMs = 0.0f;
 	float PostSolveMs = 0.0f;
@@ -68,6 +72,7 @@ private:
 
 	TArray<FPendingVehicle> PendingVehicles;
 	FCirrovaWheelFrictionConstraints* PendingWheelConstraints = nullptr;
+	FCirrovaVehicleStabilityConstraints* PendingStabilityConstraints = nullptr;
 	float PendingDeltaTime = 0.0f;
 	double PendingStepStartSeconds = 0.0;
 	float PendingPreSimulateMs = 0.0f;

@@ -3,6 +3,32 @@
 #include "CoreMinimal.h"
 #include "CirrovaVehicleTelemetry.generated.h"
 
+/** 单条履带遥测。 */
+USTRUCT(BlueprintType)
+struct CIRROVA_API FCirrovaTrackTelemetry
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "履带稳定标识"))
+	int32 StableId = -1;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "履带侧别"))
+	int32 Side = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "履带角速度 (rad/s)"))
+	float Omega = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "履带表面速度 (m/s)"))
+	float SurfaceSpeedMps = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "履带制动容量 (N·m)"))
+	float BrakeTorqueCapacity = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "履带制动信号"))
+	float BrakeSignal = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "履带接地轮数"))
+	int32 GroundedWheelCount = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "履带轮数"))
+	int32 WheelCount = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "履带比输入"))
+	float RatioInput = 1.0f;
+};
+
 /**
  * Cirrova 载具遥测快照。
  *
@@ -163,6 +189,92 @@ struct CIRROVA_API FCirrovaVehicleTelemetry
 		meta = (DisplayName = "接地")
 	)
 	bool bGrounded = false;
+
+	// 有效重力（m/s²）与世界 Up。
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "有效重力 (m/s²)"))
+	FVector EffectiveGravityMps2 = FVector(0.0f, 0.0f, -9.8f);
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "有效世界 Up"))
+	FVector EffectiveWorldUp = FVector(0.0f, 0.0f, 1.0f);
+
+	// 稳定性约束诊断。
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "稳定性约束启用"))
+	bool bStabilityConstraintActive = false;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "俯仰/侧倾限位触发"))
+	bool bPitchRollLimitActive = false;
+
+	// 变速箱阶段/升挡门控/轮胎策略诊断。
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "换挡阶段"))
+	int32 ShiftPhase = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "离合释放计时"))
+	float ClutchReleaseTimer = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "换挡延迟计时"))
+	float LatencyTimer = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "离合端轮速折算转速"))
+	float WheelSpeedAtClutchRPM = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "升挡被滑移门控阻断"))
+	bool bShiftBlockedBySlip = false;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "轮胎策略拒绝次数"))
+	int32 TirePolicyRejectedCount = 0;
+
+	// 接触 LOD 诊断计数。
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "完整探测次数"))
+	int32 FullProbeCount = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "接触预测次数"))
+	int32 PredictionCount = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "无接触跳过次数"))
+	int32 SkippedNoContactCount = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "预测失效次数"))
+	int32 PredictionInvalidatedCount = 0;
+
+	// 履带载具标志与左右履带角速度（只追加）。
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "履带载具"))
+	bool bTrackedVehicle = false;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "左履带角速度 (rad/s)"))
+	float LeftTrackOmega = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "右履带角速度 (rad/s)"))
+	float RightTrackOmega = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "履带列表"))
+	TArray<FCirrovaTrackTelemetry> Tracks;
+
+	// 倾角辅助遥测。
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "倾角辅助启用"))
+	bool bLeanAssistEnabled = false;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "倾角辅助活跃"))
+	bool bLeanAssistActive = false;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "目标倾角 (deg)"))
+	float LeanTargetAngleDeg = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "当前倾角 (deg)"))
+	float LeanCurrentAngleDeg = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "倾角辅助力矩 (N·m)"))
+	float LeanAssistTorqueNm = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "倾角限转向生效"))
+	bool bLeanSteeringLimited = false;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "倾角积分项"))
+	float LeanIntegralRadS = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "目标倾角世界方向"))
+	FVector LeanTargetWorld = FVector(0.0f, 0.0f, 1.0f);
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "倾角线性冲量补偿 (N·s)"))
+	FVector LeanAssistLinearImpulseNs = FVector(0.0f, 0.0f, 0.0f);
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "倾角线性补偿生效"))
+	bool bLeanAssistLinearCompensated = false;
+
+	// 圆柱探针降级计数与原生悬挂禁用标志。
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "圆柱探针降级计数"))
+	int32 CylinderProbeFallbackCount = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "圆柱探针使用近似"))
+	bool bCylinderProbeApproximate = false;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "固定点禁用原生悬挂"))
+	bool bNativeSuspensionDisabledByForcePoint = false;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "隐式岛求解启用"))
+	bool bUseImplicitIslandSolve = false;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "阶段钩子数量"))
+	int32 StepHookCount = 0;
+
+	// 约束/1D 行持久状态恢复诊断（只追加）。
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "持久状态恢复次数"))
+	int32 PersistentStateRestoredCount = 0;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具遥测", meta = (DisplayName = "持久状态恢复失败次数"))
+	int32 PersistentStateRejectedCount = 0;
 
 #pragma endregion
 

@@ -29,6 +29,38 @@ public:
 	)
 	static int32 GetActiveWheelConstraintCount(const UObject* WorldContextObject);
 
+	// 当前仍绑定粒子的稳定性约束数量。
+	UFUNCTION(
+		BlueprintPure,
+		Category = "Cirrova载具组件|诊断",
+		meta = (WorldContext = "WorldContextObject", DisplayName = "获取活动稳定性约束数量")
+	)
+	static int32 GetActiveStabilityConstraintCount(const UObject* WorldContextObject);
+
+	// 跨载具累计完整接触探测次数。
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|诊断", meta = (WorldContext = "WorldContextObject", DisplayName = "获取完整探测总次数"))
+	static int32 GetTotalFullProbeCount(const UObject* WorldContextObject);
+
+	// 跨载具累计接触预测次数。
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|诊断", meta = (WorldContext = "WorldContextObject", DisplayName = "获取接触预测总次数"))
+	static int32 GetTotalPredictionCount(const UObject* WorldContextObject);
+
+	// 跨载具累计无接触跳过次数。
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|诊断", meta = (WorldContext = "WorldContextObject", DisplayName = "获取无接触跳过总次数"))
+	static int32 GetTotalSkippedNoContactCount(const UObject* WorldContextObject);
+
+	// 跨载具累计预测失效次数。
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|诊断", meta = (WorldContext = "WorldContextObject", DisplayName = "获取预测失效总次数"))
+	static int32 GetTotalPredictionInvalidatedCount(const UObject* WorldContextObject);
+
+	// 跨载具累计圆柱探针降级近似次数。
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|诊断", meta = (WorldContext = "WorldContextObject", DisplayName = "获取圆柱探针降级总次数"))
+	static int32 GetTotalCylinderProbeFallbackCount(const UObject* WorldContextObject);
+
+	// 跨载具累计轮胎策略拒绝次数。
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|诊断", meta = (WorldContext = "WorldContextObject", DisplayName = "获取轮胎策略拒绝总次数"))
+	static int32 GetTotalTirePolicyRejectedCount(const UObject* WorldContextObject);
+
 	// 最近一次物理步的墙钟耗时（ms）。
 	UFUNCTION(
 		BlueprintPure,

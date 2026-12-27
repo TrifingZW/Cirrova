@@ -60,6 +60,11 @@ struct FCirrovaDrivetrainConfig
 	float ShiftDownRPMRatio = 0.55f;
 	float GearChangeTime = 0.0f;
 	float GearHysteresisTime = 0.0f;
+	float ClutchReleaseTime = 0.0f;
+	float ShiftLatencyTime = 0.0f;
+	bool bUseShiftGates = false;
+	float ShiftUpSlipGateThreshold = 0.1f;
+	float EngineAngularDamping = 0.0f;
 	float TransmissionEfficiency = 1.0f;
 	bool bAutoReverse = true;
 	bool bAutoReverseFromBrake = false;
@@ -90,6 +95,11 @@ struct FCirrovaDrivetrainInput
 	bool bApplyAbsoluteGear = true;
 	float VehicleSpeedMps = 0.0f;
 	float EngineOmega = 0.0f;
+	// 自动升挡门控与离合端轮速诊断（默认值保持旧行为）。
+	bool bAnyDrivenWheelSlipping = false;
+	bool bRPMIncreasing = true;
+	float PreviousRPM = 0.0f;
+	float WheelSpeedAtClutchRPM = 0.0f;
 };
 
 /** 传动状态输出（同时作为网络/重建迁移快照）。 */
@@ -111,6 +121,12 @@ struct FCirrovaDrivetrainOutput
 	float ClutchEngagement = 1.0f;
 	float ClutchSlipRad = 0.0f;
 	bool bShifting = false;
+	// 阶段状态机与诊断（默认 Idle/0 保持旧输出）。
+	CirrovaEngine::ECirrovaShiftPhase ShiftPhase = CirrovaEngine::ECirrovaShiftPhase::Idle;
+	float ClutchReleaseTimer = 0.0f;
+	float LatencyTimer = 0.0f;
+	float WheelSpeedAtClutchRPM = 0.0f;
+	bool bShiftBlockedBySlip = false;
 };
 
 /** 单步传动扭矩求解结果。 */

@@ -4,14 +4,12 @@
 #include "CirrovaOutputRecord.h"
 #include "CirrovaVehicleAsync.h"
 #include "CirrovaVehicleComponent.h"
+#include "CirrovaPhysicsAdapter.h"
+#include "CirrovaVehicleStabilityConstraints.h"
 #include "CirrovaWheelFrictionConstraints.h"
-#include "Chaos/PBDRigidsEvolutionGBF.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTime.h"
-#include "PBDRigidsSolver.h"
 #include "Engine/World.h"
-#include "Physics/PhysicsInterfaceCore.h"
-#include "Physics/Experimental/PhysScene_Chaos.h"
 #include "CanvasItem.h"
 #include "DisplayDebugHelpers.h"
 #include "Engine/Canvas.h"
@@ -21,7 +19,7 @@
 
 namespace
 {
-	// P0 性能基线：按需输出物理步耗时统计。
+	// 性能基线：按需输出物理步耗时统计。
 	static TAutoConsoleVariable<int32> CVarCirrovaLogPhysicsStats(
 		TEXT("Cirrova.LogPhysicsStats"),
 		0,
@@ -75,6 +73,19 @@ namespace
 		return Retired;
 	}
 
+	/** 已脱离求解器、等待世界对象失效后释放的稳定性约束容器。 */
+	struct FRetiredStabilityConstraints
+	{
+		TWeakObjectPtr<UWorld> World;
+		TUniquePtr<FCirrovaVehicleStabilityConstraints> Constraints;
+	};
+
+	TArray<FRetiredStabilityConstraints>& RetiredStabilityConstraints()
+	{
+		static TArray<FRetiredStabilityConstraints> Retired;
+		return Retired;
+	}
+
 	/** 世界对象失效意味着其物理场景已销毁，此时释放容器不再与求解器生命周期交错。 */
 	void PruneRetiredWheelConstraints()
 	{
@@ -83,6 +94,11 @@ namespace
 		{
 			if (!Retired[Index].World.IsValid()) { Retired.RemoveAtSwap(Index); }
 		}
+		TArray<FRetiredStabilityConstraints>& RetiredStability = RetiredStabilityConstraints();
+		for (int32 Index = RetiredStability.Num() - 1; Index >= 0; --Index)
+		{
+			if (!RetiredStability[Index].World.IsValid()) { RetiredStability.RemoveAtSwap(Index); }
+		}
 	}
 }
 
@@ -90,6 +106,7 @@ UCirrovaSchedulerSubsystem::~UCirrovaSchedulerSubsystem()
 {
 	// 正常路径下容器已在 Deinitialize 中移交延迟回收；此处仅处理未初始化即销毁的退路。
 	WheelConstraints.Reset();
+	StabilityConstraints.Reset();
 }
 
 void UCirrovaSchedulerSubsystem::PostInitialize()
@@ -104,8 +121,8 @@ void UCirrovaSchedulerSubsystem::PostInitialize()
 	ApplySuspensionSlopeAssistSetting();
 
 	// 编辑器预览等无物理场景的世界同样会创建本子系统，此时跳过绑定。
-	PhysicsScene = World->GetPhysicsScene();
-	if (!PhysicsScene)
+	PhysicsScene = FCirrovaPhysicsAdapter::GetWorldPhysicsScene(World);
+	if (!PhysicsScene.IsValid())
 	{
 		UE_LOG(
 			LogCirrova,
@@ -152,6 +169,13 @@ void UCirrovaSchedulerSubsystem::Deinitialize()
 		Retired.World = GetWorld();
 		Retired.Constraints = MoveTemp(WheelConstraints);
 	}
+	if (StabilityConstraints)
+	{
+		StabilityConstraints->DetachFromSolver();
+		FRetiredStabilityConstraints& Retired = RetiredStabilityConstraints().AddDefaulted_GetRef();
+		Retired.World = GetWorld();
+		Retired.Constraints = MoveTemp(StabilityConstraints);
+	}
 
 	Super::Deinitialize();
 }
@@ -162,6 +186,11 @@ bool UCirrovaSchedulerSubsystem::RegisterVehicle(
 )
 {
 	if (!Component || !Runtime || !Runtime->Graph || !Runtime->Graph->Simulator || !AsyncCallback) { return false; }
+	if (NextVehicleId == MAX_int32) { return false; }
+	for (const FRegisteredVehicle& Existing : Vehicles)
+	{
+		if (Existing.Component.Get() == Component) { return false; }
+	}
 
 	FRegisteredVehicle& Entry = Vehicles.AddDefaulted_GetRef();
 	Entry.Component = Component;
@@ -193,6 +222,7 @@ bool UCirrovaSchedulerSubsystem::RegisterVehicle(
 
 void UCirrovaSchedulerSubsystem::UnregisterVehicle(const UCirrovaVehicleComponent* Component)
 {
+	if (!Component) { return; }
 	for (int32 Index = Vehicles.Num() - 1; Index >= 0; --Index)
 	{
 		if (Vehicles[Index].Component.Get() != Component) { continue; }
@@ -210,17 +240,12 @@ void UCirrovaSchedulerSubsystem::ReleaseSuspensionConstraints(FCirrovaVehicleRun
 {
 	for (FCirrovaWheelRuntime& Wheel : Runtime.Wheels)
 	{
-		if (Wheel.SuspensionConstraintHandle.IsValid() && PhysicsScene)
+		if (Wheel.SuspensionConstraint.IsValid() && PhysicsScene.IsValid())
 		{
-			FPhysicsConstraintHandle Handle = Wheel.SuspensionConstraintHandle;
-			FPhysicsCommand::ExecuteWrite(
-				Handle,
-				[&Handle](const FPhysicsConstraintHandle&) { FPhysicsInterface::ReleaseConstraint(Handle); }
-			);
+			FCirrovaPhysicsAdapter::ReleaseSuspensionConstraint(PhysicsScene, Wheel.SuspensionConstraint);
 		}
 
-		Wheel.SuspensionConstraintHandle = FPhysicsConstraintHandle();
-		Wheel.SuspensionConstraint = nullptr;
+		Wheel.SuspensionConstraint = FCirrovaSuspensionConstraintRef();
 		Wheel.bUseSuspensionConstraint = false;
 		Wheel.GroundProxy = nullptr;
 	}
@@ -231,15 +256,16 @@ void UCirrovaSchedulerSubsystem::ReleasePendingRuntimes()
 	if (PendingRelease.IsEmpty()) { return; }
 
 	// 物理线程可能仍在执行在飞帧：销毁命令入队到求解器，避免跨线程释放仿真器。
-	Chaos::FPhysicsSolver* Solver = PhysicsScene ? PhysicsScene->GetSolver() : nullptr;
-	if (Solver)
+	const FCirrovaSolverRef Solver = FCirrovaPhysicsAdapter::GetSolverFromScene(PhysicsScene);
+	if (Solver.IsValid())
 	{
 		for (TUniquePtr<FCirrovaVehicleRuntime>& Runtime : PendingRelease)
 		{
 			if (!Runtime) { continue; }
 
 			// 约束已在注销或子系统销毁时释放，此处仅销毁运行态。
-			Solver->EnqueueCommandImmediate(
+			FCirrovaPhysicsAdapter::EnqueueSolverCommand(
+				Solver,
 				[Runtime = MoveTemp(Runtime)]() mutable { Runtime.Reset(); }
 			);
 		}
@@ -249,29 +275,29 @@ void UCirrovaSchedulerSubsystem::ReleasePendingRuntimes()
 
 void UCirrovaSchedulerSubsystem::BindEvent()
 {
-	if (!PhysicsScene) { return; }
+	if (!PhysicsScene.IsValid()) { return; }
 
-	Chaos::FPhysicsSolver* Solver = PhysicsScene->GetSolver();
-	if (!Solver) { return; }
+	const FCirrovaSolverRef Solver = FCirrovaPhysicsAdapter::GetSolverFromScene(PhysicsScene);
+	if (!Solver.IsValid()) { return; }
 
-	OnPhysScenePreTickHandle = PhysicsScene->OnPhysScenePreTick.AddUObject(
+	OnPhysScenePreTickHandle = FCirrovaPhysicsAdapter::BindPhysScenePreTick(
+		PhysicsScene,
 		this,
-		&UCirrovaSchedulerSubsystem::OnPhysScenePreTick
+		[this](const float DeltaTime) { OnPhysScenePreTick(DeltaTime); }
 	);
-	OnPhysScenePostTickHandle = PhysicsScene->OnPhysScenePostTick.AddUObject(
+	OnPhysScenePostTickHandle = FCirrovaPhysicsAdapter::BindPhysScenePostTick(
+		PhysicsScene,
 		this,
-		&UCirrovaSchedulerSubsystem::OnPhysScenePostTick
+		[this]() { OnPhysScenePostTick(); }
 	);
 
 	// 载具模拟运行在物理子步内：PreSimulate 回调同时处理接触解与力施加。
-	AsyncCallback = Solver->CreateAndRegisterSimCallbackObject_External<FCirrovaAsyncCallback>();
+	AsyncCallback = FCirrovaPhysicsAdapter::CreateAsyncCallback(Solver);
 
 	// 轮胎摩擦约束容器注册到求解器演化；容器不可移除，随场景存活。
 	WheelConstraints = MakeUnique<FCirrovaWheelFrictionConstraints>();
-	if (auto* Evolution = Solver->GetEvolution())
+	if (FCirrovaPhysicsAdapter::RegisterWheelFrictionContainer(Solver, *WheelConstraints))
 	{
-		WheelConstraints->SetIslandManager(&Evolution->GetIslandManager());
-		Evolution->AddConstraintContainer(*WheelConstraints, 0);
 		UE_LOG(LogCirrova, Log, TEXT("Cirrova 调度器：轮胎摩擦约束容器已注册。"));
 	}
 	else
@@ -283,22 +309,38 @@ void UCirrovaSchedulerSubsystem::BindEvent()
 			TEXT("Cirrova 调度器：求解器未暴露演化对象，载具轮胎回退为外力耦合。")
 		);
 	}
+
+	StabilityConstraints = MakeUnique<FCirrovaVehicleStabilityConstraints>();
+	if (FCirrovaPhysicsAdapter::RegisterStabilityContainer(Solver, *StabilityConstraints))
+	{
+		UE_LOG(LogCirrova, Log, TEXT("Cirrova 调度器：稳定性约束容器已注册。"));
+	}
+	else
+	{
+		StabilityConstraints.Reset();
+		UE_LOG(
+			LogCirrova,
+			Warning,
+			TEXT("Cirrova 调度器：求解器未暴露演化对象，稳定性约束回退旧后处理。")
+		);
+	}
 }
 
 void UCirrovaSchedulerSubsystem::UnbindEvent()
 {
-	if (PhysicsScene)
+	if (PhysicsScene.IsValid())
 	{
-		PhysicsScene->OnPhysScenePreTick.Remove(OnPhysScenePreTickHandle);
-		PhysicsScene->OnPhysScenePostTick.Remove(OnPhysScenePostTickHandle);
+		FCirrovaPhysicsAdapter::UnbindPhysScenePreTick(PhysicsScene, OnPhysScenePreTickHandle);
+		FCirrovaPhysicsAdapter::UnbindPhysScenePostTick(PhysicsScene, OnPhysScenePostTickHandle);
 		OnPhysScenePreTickHandle.Reset();
 		OnPhysScenePostTickHandle.Reset();
 
 		if (AsyncCallback)
 		{
-			if (auto* Solver = PhysicsScene->GetSolver())
+			const FCirrovaSolverRef Solver = FCirrovaPhysicsAdapter::GetSolverFromScene(PhysicsScene);
+			if (Solver.IsValid())
 			{
-				Solver->UnregisterAndFreeSimCallbackObject_External(AsyncCallback);
+				FCirrovaPhysicsAdapter::UnregisterAsyncCallback(Solver, AsyncCallback);
 			}
 		}
 	}
@@ -320,10 +362,7 @@ UCirrovaSchedulerSubsystem::FRegisteredVehicle* UCirrovaSchedulerSubsystem::Find
 	return nullptr;
 }
 
-void UCirrovaSchedulerSubsystem::OnPhysScenePreTick(
-	FPhysScene_Chaos* PhysScene,
-	const float DeltaTime
-)
+void UCirrovaSchedulerSubsystem::OnPhysScenePreTick(const float DeltaTime)
 {
 	if (!AsyncCallback) { return; }
 
@@ -332,6 +371,7 @@ void UCirrovaSchedulerSubsystem::OnPhysScenePreTick(
 
 	Input->Reset();
 	Input->WheelConstraints = WheelConstraints.Get();
+	Input->StabilityConstraints = StabilityConstraints.Get();
 	Input->Vehicles.Reserve(Vehicles.Num());
 
 	for (const FRegisteredVehicle& Entry : Vehicles)
@@ -348,7 +388,7 @@ void UCirrovaSchedulerSubsystem::OnPhysScenePreTick(
 	}
 }
 
-void UCirrovaSchedulerSubsystem::OnPhysScenePostTick(FChaosScene* ChaosScene)
+void UCirrovaSchedulerSubsystem::OnPhysScenePostTick()
 {
 	float LatestPreSimulateMs = 0.0f;
 	float LatestStepWallMs = 0.0f;
@@ -358,9 +398,7 @@ void UCirrovaSchedulerSubsystem::OnPhysScenePostTick(FChaosScene* ChaosScene)
 
 	if (AsyncCallback)
 	{
-		const float ResultsTime = PhysicsScene && PhysicsScene->GetSolver()
-			? static_cast<float>(PhysicsScene->GetSolver()->GetPhysicsResultsTime_External())
-			: 0.0f;
+		const float ResultsTime = FCirrovaPhysicsAdapter::GetPhysicsResultsTime(PhysicsScene);
 		while (auto Output = AsyncCallback->PopOutputData_External())
 		{
 			LatestPreSimulateMs = Output->PreSimulateMs;
@@ -386,7 +424,16 @@ void UCirrovaSchedulerSubsystem::OnPhysScenePostTick(FChaosScene* ChaosScene)
 						NetworkSerializationErrorCount += static_cast<int64>(Rejected - Entry->LastBridgeSerializationRejected);
 						Entry->LastBridgeSerializationRejected = Rejected;
 					}
+					else if (Rejected < Entry->LastBridgeSerializationRejected)
+					{
+						// 桥计数器被替换或清零：重置差分基准，避免后续错误被漏计。
+						Entry->LastBridgeSerializationRejected = Rejected;
+					}
 					if (ApplyFailed > Entry->LastBridgeApplyFailed)
+					{
+						Entry->LastBridgeApplyFailed = ApplyFailed;
+					}
+					else if (ApplyFailed < Entry->LastBridgeApplyFailed)
 					{
 						Entry->LastBridgeApplyFailed = ApplyFailed;
 					}
@@ -429,7 +476,7 @@ void UCirrovaSchedulerSubsystem::OnPhysScenePostTick(FChaosScene* ChaosScene)
 		}
 	}
 
-	// P0 性能基线：仅在 CVar 开启时按间隔输出。
+	// 性能基线：仅在 CVar 开启时按间隔输出。
 	if (bHasStats)
 	{
 		LastStepWallMs = LatestStepWallMs;
@@ -472,6 +519,71 @@ int32 UCirrovaSchedulerSubsystem::GetActiveWheelConstraintCount() const
 	return WheelConstraints.IsValid() ? WheelConstraints->NumActiveConstraints() : 0;
 }
 
+int32 UCirrovaSchedulerSubsystem::GetActiveStabilityConstraintCount() const
+{
+	return StabilityConstraints.IsValid() ? StabilityConstraints->NumActiveConstraints() : 0;
+}
+
+int32 UCirrovaSchedulerSubsystem::GetTotalFullProbeCount() const
+{
+	int32 Total = 0;
+	for (const FRegisteredVehicle& Entry : Vehicles)
+	{
+		if (Entry.bHasLatestOutput) { Total += Entry.LatestOutput.FullProbeCount; }
+	}
+	return Total;
+}
+
+int32 UCirrovaSchedulerSubsystem::GetTotalPredictionCount() const
+{
+	int32 Total = 0;
+	for (const FRegisteredVehicle& Entry : Vehicles)
+	{
+		if (Entry.bHasLatestOutput) { Total += Entry.LatestOutput.PredictionCount; }
+	}
+	return Total;
+}
+
+int32 UCirrovaSchedulerSubsystem::GetTotalSkippedNoContactCount() const
+{
+	int32 Total = 0;
+	for (const FRegisteredVehicle& Entry : Vehicles)
+	{
+		if (Entry.bHasLatestOutput) { Total += Entry.LatestOutput.SkippedNoContactCount; }
+	}
+	return Total;
+}
+
+int32 UCirrovaSchedulerSubsystem::GetTotalPredictionInvalidatedCount() const
+{
+	int32 Total = 0;
+	for (const FRegisteredVehicle& Entry : Vehicles)
+	{
+		if (Entry.bHasLatestOutput) { Total += Entry.LatestOutput.PredictionInvalidatedCount; }
+	}
+	return Total;
+}
+
+int32 UCirrovaSchedulerSubsystem::GetTotalCylinderProbeFallbackCount() const
+{
+	int32 Total = 0;
+	for (const FRegisteredVehicle& Entry : Vehicles)
+	{
+		if (Entry.bHasLatestOutput) { Total += Entry.LatestOutput.CylinderProbeFallbackCount; }
+	}
+	return Total;
+}
+
+int32 UCirrovaSchedulerSubsystem::GetTotalTirePolicyRejectedCount() const
+{
+	int32 Total = 0;
+	for (const FRegisteredVehicle& Entry : Vehicles)
+	{
+		if (Entry.bHasLatestOutput) { Total += Entry.LatestOutput.TirePolicyRejectedCount; }
+	}
+	return Total;
+}
+
 float UCirrovaSchedulerSubsystem::GetAveragePhysicsStepMs() const
 {
 	return StepWallMsSamples > 0
@@ -488,7 +600,8 @@ void UCirrovaSchedulerSubsystem::OnShowDebugInfo(
 )
 {
 	if (!HUD || !Canvas || HUD->GetWorld() != GetWorld()) { return; }
-	if (!DisplayInfo.IsDisplayOn(FName(TEXT("Cirrova")))) { return; }
+	static const FName CirrovaDebugCategory(TEXT("Cirrova"));
+	if (!DisplayInfo.IsDisplayOn(CirrovaDebugCategory)) { return; }
 
 	UFont* Font = GEngine ? GEngine->GetSmallFont() : nullptr;
 	if (!Font) { return; }

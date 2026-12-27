@@ -7,7 +7,7 @@
 #include "CirrovaClusterUnionPartTracker.generated.h"
 
 /**
- * 可选 Cluster Union 部件快照追踪器（01 §9.3）。
+ * 可选 Cluster Union 部件快照追踪器。
  *
  * 监听 UClusterUnionComponent 的部件增删事件，按名称/标签生成车轮部件快照，
  * 通过 UCirrovaVehicleComponent::TryApplyParts 提交拓扑；不参与核心仿真路径。
