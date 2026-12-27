@@ -13,6 +13,7 @@
 #include "Containers/StringConv.h"
 #include "../../Cirrova/Private/CirrovaWheelFrictionConstraints.h"
 #include "../../Cirrova/Private/CirrovaVehicleStabilityConstraints.h"
+#include "../../Cirrova/Private/CirrovaVehicleAsync.h"
 
 #include <algorithm>
 #include <string>
@@ -5004,6 +5005,143 @@ static void TestVehicleStabilityPersistentState()
 
 }
 
+namespace CirrovaSelfTest
+{
+static void TestPreparedNetworkChannels()
+{
+	auto SortById = [](TArray<FCirrovaNetworkChannelValue>& Values)
+	{
+		Values.Sort([](const FCirrovaNetworkChannelValue& A, const FCirrovaNetworkChannelValue& B)
+		{
+			return A.ChannelId < B.ChannelId;
+		});
+	};
+	auto HasChannel = [](const TArray<FCirrovaNamedChannel>& Channels, const FName& Name, const float Expected)
+	{
+		for (const FCirrovaNamedChannel& Channel : Channels)
+		{
+			if (Channel.Name == Name)
+			{
+				return Channel.Value.Type == ECirrovaChannelType::Float
+					&& FMath::IsNearlyEqual(Channel.Value.FloatValue, Expected, 1.0e-6f);
+			}
+		}
+		return false;
+	};
+	auto HasState = [](const TArray<FCirrovaNamedChannel>& States, const FName& Name, const bool bExpected)
+	{
+		for (const FCirrovaNamedChannel& State : States)
+		{
+			if (State.Name == Name)
+			{
+				return State.bState
+					&& State.Value.Type == ECirrovaChannelType::Bool
+					&& State.Value.BoolValue == bExpected;
+			}
+		}
+		return false;
+	};
+
+	FCirrovaNetworkControlSnapshot Snapshot;
+	Snapshot.ResetToNeutral();
+	Snapshot.Channels.Add(CirrovaNetworkChannelValueFromInput(
+		CirrovaInput::LeftTrackRatio(), FCirrovaChannelValue::MakeFloat(0.25f)));
+	Snapshot.Channels.Add(CirrovaNetworkChannelValueFromInput(
+		CirrovaInput::RightTrackRatio(), FCirrovaChannelValue::MakeFloat(-0.75f)));
+	Snapshot.Channels.Add(CirrovaNetworkChannelValueFromInput(
+		FName(TEXT("Test.SteerTrim")), FCirrovaChannelValue::MakeFloat(0.4f)));
+	Snapshot.States.Add(CirrovaNetworkChannelValueFromInput(
+		FName(TEXT("Test.State")), FCirrovaChannelValue::MakeBool(true)));
+	FCirrovaNetworkChannelValue Unknown;
+	Unknown.ChannelId = 0xDEADBEEFu;
+	Unknown.Type = CirrovaNetworkChannelType::Float;
+	Unknown.FloatValue = 1.0f;
+	Snapshot.Channels.Add(Unknown);
+	SortById(Snapshot.Channels);
+	SortById(Snapshot.States);
+
+	FCirrovaPreparedNetworkControl Prepared;
+	FCirrovaNamedChannel Stale;
+	Stale.Name = CirrovaInput::LeftTrackRatio();
+	Stale.Value = FCirrovaChannelValue::MakeFloat(0.8f);
+	Prepared.Channels.Add(Stale);
+	CirrovaBuildPreparedNetworkChannels(Snapshot, Prepared);
+	CHECK(Prepared.bHasTrackRatios);
+	CHECK_NEAR(Prepared.LeftTrackRatio, 0.25f, 1e-6);
+	CHECK_NEAR(Prepared.RightTrackRatio, -0.75f, 1e-6);
+	CHECK(Prepared.Channels.Num() == 3);
+	CHECK(Prepared.States.Num() == 1);
+	CHECK(HasChannel(Prepared.Channels, CirrovaInput::LeftTrackRatio(), 0.25f));
+	CHECK(HasChannel(Prepared.Channels, CirrovaInput::RightTrackRatio(), -0.75f));
+	CHECK(HasChannel(Prepared.Channels, FName(TEXT("Test.SteerTrim")), 0.4f));
+	CHECK(HasState(Prepared.States, FName(TEXT("Test.State")), true));
+	CHECK(Prepared.Channels[0].Name.ToString() <= Prepared.Channels[1].Name.ToString()
+		&& Prepared.Channels[1].Name.ToString() <= Prepared.Channels[2].Name.ToString());
+
+	FCirrovaVehicleAsyncInput EffectiveInput;
+	EffectiveInput.bHasTrackRatios = true;
+	EffectiveInput.LeftTrackRatio = 0.8f;
+	EffectiveInput.RightTrackRatio = 0.4f;
+	EffectiveInput.Channels.Add(Stale);
+	EffectiveInput.States.Add(Stale);
+	CirrovaApplyPreparedNetworkControl(Prepared, EffectiveInput);
+	CHECK(EffectiveInput.bHasTrackRatios);
+	CHECK_NEAR(EffectiveInput.LeftTrackRatio, 0.25f, 1e-6);
+	CHECK_NEAR(EffectiveInput.RightTrackRatio, -0.75f, 1e-6);
+	CHECK(EffectiveInput.Channels.Num() == 3);
+	CHECK(EffectiveInput.States.Num() == 1);
+	CHECK(HasChannel(EffectiveInput.Channels, CirrovaInput::LeftTrackRatio(), 0.25f));
+	CHECK(HasChannel(EffectiveInput.Channels, CirrovaInput::RightTrackRatio(), -0.75f));
+	CHECK(HasState(EffectiveInput.States, FName(TEXT("Test.State")), true));
+
+	// 无通道快照（重演无输入帧）覆盖当帧 GT 通道，不沿用本地履带比。
+	FCirrovaNetworkControlSnapshot EmptySnapshot;
+	EmptySnapshot.ResetToNeutral();
+	FCirrovaPreparedNetworkControl EmptyPrepared;
+	EmptyPrepared.Channels.Add(Stale);
+	EmptyPrepared.bHasTrackRatios = true;
+	EmptyPrepared.LeftTrackRatio = 0.9f;
+	EmptyPrepared.RightTrackRatio = -0.9f;
+	CirrovaBuildPreparedNetworkChannels(EmptySnapshot, EmptyPrepared);
+	CHECK(!EmptyPrepared.bHasTrackRatios);
+	CHECK_NEAR(EmptyPrepared.LeftTrackRatio, 1.0f, 1e-6);
+	CHECK_NEAR(EmptyPrepared.RightTrackRatio, 1.0f, 1e-6);
+	CHECK(EmptyPrepared.Channels.IsEmpty());
+	CHECK(EmptyPrepared.States.IsEmpty());
+	FCirrovaVehicleAsyncInput FrameInput;
+	FrameInput.bHasTrackRatios = true;
+	FrameInput.LeftTrackRatio = 0.8f;
+	FrameInput.RightTrackRatio = 0.4f;
+	FrameInput.Channels.Add(Stale);
+	FrameInput.States.Add(Stale);
+	CirrovaApplyPreparedNetworkControl(EmptyPrepared, FrameInput);
+	CHECK(!FrameInput.bHasTrackRatios);
+	CHECK_NEAR(FrameInput.LeftTrackRatio, 1.0f, 1e-6);
+	CHECK_NEAR(FrameInput.RightTrackRatio, 1.0f, 1e-6);
+	CHECK(FrameInput.Channels.IsEmpty());
+	CHECK(FrameInput.States.IsEmpty());
+
+	// 非有限/越界履带比按中性或钳制值清洗。
+	FCirrovaNetworkControlSnapshot EdgeSnapshot;
+	EdgeSnapshot.ResetToNeutral();
+	FCirrovaNetworkChannelValue LeftEdge;
+	LeftEdge.ChannelId = CirrovaNetworkChannelId(CirrovaInput::LeftTrackRatio());
+	LeftEdge.Type = CirrovaNetworkChannelType::Float;
+	LeftEdge.FloatValue = std::numeric_limits<float>::quiet_NaN();
+	FCirrovaNetworkChannelValue RightEdge;
+	RightEdge.ChannelId = CirrovaNetworkChannelId(CirrovaInput::RightTrackRatio());
+	RightEdge.Type = CirrovaNetworkChannelType::Float;
+	RightEdge.FloatValue = 2.5f;
+	EdgeSnapshot.Channels.Add(LeftEdge);
+	EdgeSnapshot.Channels.Add(RightEdge);
+	FCirrovaPreparedNetworkControl EdgePrepared;
+	CirrovaBuildPreparedNetworkChannels(EdgeSnapshot, EdgePrepared);
+	CHECK(EdgePrepared.bHasTrackRatios);
+	CHECK_NEAR(EdgePrepared.LeftTrackRatio, 1.0f, 1e-6);
+	CHECK_NEAR(EdgePrepared.RightTrackRatio, 1.0f, 1e-6);
+}
+}
+
 FCirrovaCoreSelfTestResult RunCirrovaContainerSelfTests()
 {
 	CirrovaSelfTest::GSelfTestFailures.clear();
@@ -5037,6 +5175,7 @@ FCirrovaCoreSelfTestResult RunCirrovaContainerSelfTests()
 	CirrovaSelfTest::TestSolverPersistentState();
 	CirrovaSelfTest::TestWheelFrictionPersistentState();
 	CirrovaSelfTest::TestVehicleStabilityPersistentState();
+	CirrovaSelfTest::TestPreparedNetworkChannels();
 	FCirrovaCoreSelfTestResult Result;
 	Result.Checks = CirrovaSelfTest::GSelfTestChecks;
 	Result.Failures = CirrovaSelfTest::GSelfTestFailures;
