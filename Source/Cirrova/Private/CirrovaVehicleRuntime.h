@@ -31,7 +31,7 @@ struct FCirrovaEngineBrakingRuntimePoint
 	float Torque = 0.0f;
 };
 
-/** 单轮物理运行态，仅在物理线程读写。 */
+/** 物理线程网络桥运行态前置声明。 */
 struct FCirrovaNetworkBridge;
 
 /** 单条履带运行态（物理线程）。 */
@@ -47,7 +47,6 @@ struct FCirrovaTrackRuntime
 	/** 本履带覆盖的活跃轮索引（顺序与 FTrack 轮端口一致）。 */
 	TArray<int32> ActiveWheelIndices;
 	TArray<float> WheelRatios;
-	int32 DrivenWheelActiveIndex = INDEX_NONE;
 	float DrivenRadiusM = 0.0f;
 	float DifferentialRatio = 6.0f;
 	float InertiaKgM2 = 10.0f;
@@ -57,7 +56,6 @@ struct FCirrovaTrackRuntime
 	float SurfaceSpeedMps = 0.0f;
 	float BrakeSignal = 0.0f;
 	float BrakeTorqueCapacity = 0.0f;
-	float GroupInertiaKgCm2 = 0.0f;
 	/** 本物理步轮胎约束组回注到履带驱动自由度的净力矩（N·m，步内一次性）。 */
 	float TireGroupTorqueNm = 0.0f;
 };
@@ -112,6 +110,7 @@ struct FCirrovaPreparedNetworkControl
 	float RightTrackRatio = 1.0f;
 };
 
+/** 单轮物理运行态，仅在物理线程读写。 */
 struct FCirrovaWheelRuntime
 {
 	// 悬挂上挂点（底盘本地空间，cm）。
@@ -734,7 +733,6 @@ struct FCirrovaVehicleRuntime
 	bool bHasTrackRatios = false;
 	float TrackedEngineOmega = 0.0f;
 	float TrackedEngineRPM = 0.0f;
-	float TrackedTransmissionTorqueNm = 0.0f;
 	TArray<FCirrovaTrackRuntime> Tracks;
 	CirrovaContainer::FPortId TrackPairLeftRatioPort;
 	CirrovaContainer::FPortId TrackPairRightRatioPort;
@@ -933,8 +931,7 @@ struct FCirrovaVehicleRuntime
 	TArray<uint8> AutoHandbrakeEnabledPerWheel;
 	TArray<uint8> ABSEnabledPerWheel;
 	TArray<uint8> TCSEnabledPerWheel;
-	bool bEnableAutoHandbrake = false;
-	float AutoHandbrakeVelocityThresholdMps = 0.1f;
+	float AutoHandbrakeVelocityThresholdMps = 0.0f;
 	bool bAutoHandbrakeActive = false;
 	float DefaultSurfaceFriction = 1.0f;
 	bool bApplyWheelForceToGroundBody = false;

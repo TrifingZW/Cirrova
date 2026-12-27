@@ -64,6 +64,24 @@ namespace
 		return static_cast<int32>(Rounded);
 	}
 
+	/** 同时保留活跃/非活跃探测间隔相位的最小步号模数（两间隔最小公倍数）。 */
+	int32 CirrovaComputeProbeStepModulus(const int32 ActiveInterval, const int32 InactiveInterval)
+	{
+		const int32 A = FMath::Clamp(ActiveInterval, 0, 1000);
+		const int32 B = FMath::Clamp(InactiveInterval, 0, 1000);
+		if (A <= 0) { return B > 0 ? B : 1; }
+		if (B <= 0) { return A; }
+		int32 X = A;
+		int32 Y = B;
+		while (Y != 0)
+		{
+			const int32 Remainder = X % Y;
+			X = Y;
+			Y = Remainder;
+		}
+		return (A / X) * B;
+	}
+
 
 	CirrovaEngine::FCirrovaFrictionCombineInput MakeFrictionCombineInput(
 		const FCirrovaVehicleRuntime& Runtime,
@@ -303,8 +321,7 @@ namespace
 		const float AbsSpeed = FMath::IsFinite(VehicleSpeedMps)
 			? FMath::Abs(VehicleSpeedMps)
 			: TNumericLimits<float>::Max();
-		const bool bAutoHandbrakeConditions = Runtime.bEnableAutoHandbrake
-			&& Throttle < 0.02f
+		const bool bAutoHandbrakeConditions = Throttle < 0.02f
 			&& Brake < 0.02f
 			&& Handbrake < 0.02f
 			&& AbsSpeed < Runtime.AutoHandbrakeVelocityThresholdMps;
@@ -472,8 +489,7 @@ namespace
 			const bool bAbsWheelEnabled = Runtime.ABSEnabledPerWheel.IsValidIndex(Index)
 				? Runtime.ABSEnabledPerWheel[Index] != 0
 				: Runtime.bEnableABS;
-			const bool bAbsActive = Runtime.bEnableABS
-				&& bAbsWheelEnabled
+			const bool bAbsActive = bAbsWheelEnabled
 				&& Brake > 0.0f
 				&& Wheel.bInContact
 				&& SpeedMs > Runtime.ABSMinSpeed;
@@ -498,7 +514,7 @@ namespace
 		// TCS：驱动轮正滑移（空转）超阈时衰减油门。
 		if (!FMath::IsFinite(Runtime.TCSModulation)) { Runtime.TCSModulation = 1.0f; }
 		bool bDrivenSlip = false;
-		if (Runtime.bEnableTCS && FMath::Clamp(Runtime.TCSModulation, 0.0f, 1.0f) > 0.0f)
+		if (FMath::Clamp(Runtime.TCSModulation, 0.0f, 1.0f) > 0.0f)
 		{
 			for (int32 Index = 0; Index < Runtime.Wheels.Num(); ++Index)
 			{
@@ -1897,7 +1913,7 @@ namespace
 
 		// 原生悬挂约束已承担弹簧/阻尼/曲线/渐进限位；力预载与预载长度等效力由适配层沿悬挂轴外部施加。
 		const bool bConstraintSupportsLoad =
-			Wheel.bUseSuspensionConstraint && Wheel.bGroundSupportsConstraint;
+			Wheel.bUseSuspensionConstraint && Wheel.bGroundSupportsConstraint && Wheel.bConstraintLengthValid;
 		float AppliedSuspension = Wheel.SuspensionForce;
 		if (bConstraintSupportsLoad)
 		{
@@ -2508,9 +2524,15 @@ namespace
 		if (!Graph.Simulator->SyncSignals()) { return; }
 
 		float EngineOmega = 0.0f;
-		if (Runtime.EngineShaftPort.IsValid())
+		if (Runtime.bTrackedVehicle)
 		{
-			Runtime.Graph->Simulator->ReadOmega(Runtime.EngineShaftPort, EngineOmega);
+			EngineOmega = FMath::IsFinite(Runtime.TrackedEngineOmega) ? Runtime.TrackedEngineOmega : 0.0f;
+		}
+		else if (Runtime.EngineShaftPort.IsValid()
+			&& (!Runtime.Graph->Simulator->ReadOmega(Runtime.EngineShaftPort, EngineOmega)
+				|| !FMath::IsFinite(EngineOmega)))
+		{
+			EngineOmega = 0.0f;
 		}
 		const float EngineRPM = FMath::IsFinite(EngineOmega)
 			? FMath::Abs(EngineOmega) * 60.0f / static_cast<float>(2.0 * PI)
@@ -2906,6 +2928,19 @@ namespace
 		View.bLeanActive = Runtime.bLeanActive;
 		View.CurrentGear = Runtime.DrivetrainOutput.CurrentGear;
 		View.EngineRPM = FMath::IsFinite(Runtime.LastEngineRPM) ? Runtime.LastEngineRPM : 0.0f;
+		if (Runtime.bTrackedVehicle)
+		{
+			View.EngineOmega = FMath::IsFinite(Runtime.TrackedEngineOmega) ? Runtime.TrackedEngineOmega : 0.0f;
+		}
+		else if (Runtime.EngineShaftPort.IsValid() && Runtime.Graph.IsValid() && Runtime.Graph->Simulator)
+		{
+			float EngineOmega = 0.0f;
+			if (Runtime.Graph->Simulator->ReadOmega(Runtime.EngineShaftPort, EngineOmega)
+				&& FMath::IsFinite(EngineOmega))
+			{
+				View.EngineOmega = EngineOmega;
+			}
+		}
 		View.VehicleSpeedMps = Runtime.LastVehicleSpeedMps;
 		View.ForwardSpeedMps = Runtime.LastForwardSpeedMps;
 		View.ChassisLocationCm = Runtime.LastChassisLocationCm;
@@ -4068,8 +4103,9 @@ namespace
 			AppendNetworkRecord(OutState, TEXT("Runtime.Gravity"), NetTypeGravity, MakeArrayView(Values, 7));
 		}
 		{
-			const int32 Modulus = FMath::Max(
-				FMath::Max(Runtime.ActiveProbeInterval, Runtime.InactiveProbeInterval), 1
+			const int32 Modulus = CirrovaComputeProbeStepModulus(
+				Runtime.ActiveProbeInterval,
+				Runtime.InactiveProbeInterval
 			);
 			const float Values[8] = {
 				static_cast<float>(Runtime.ProbeStepCounter % Modulus),
@@ -4783,10 +4819,12 @@ namespace
 		for (int32 Index = 0; Index < ModuleRecords.Num(); ++Index)
 		{
 			if (!ModuleRecords[Index] || !ModuleExecutors[Index]) { continue; }
-			ModuleExecutors[Index]->LoadPersistentState(
+			if (!ModuleExecutors[Index]->LoadPersistentState(
 				ModuleRecords[Index]->Values,
-				ModuleRecords[Index]->FieldCount
-			);
+				ModuleRecords[Index]->FieldCount))
+			{
+				return false;
+			}
 		}
 		// 约束/1D 行持久状态在绑定完成后由 PreSimulate 消费。
 		Runtime.PendingConstraintState = MoveTemp(ParsedPending);
@@ -5005,7 +5043,10 @@ namespace
 		Runtime.bLeanIntegralDecayedThisStep = false;
 		Runtime.TrackedEngineOmega = 0.0f;
 		Runtime.TrackedEngineRPM = 0.0f;
-		Runtime.TrackedTransmissionTorqueNm = 0.0f;
+		Runtime.bHasRecordedGravityState = false;
+		Runtime.bRecordedGravityOverride = false;
+		Runtime.RecordedGravityOverrideMps2 = FVector::ZeroVector;
+		Runtime.RecordedEffectiveWorldUp = FVector::UpVector;
 		Runtime.TrackLeftRatio = 1.0f;
 		Runtime.TrackRightRatio = 1.0f;
 		Runtime.bHasTrackRatios = false;
@@ -5045,11 +5086,35 @@ namespace
 			Wheel.GroundReactionImpulseLongitudinal = 0.0f;
 			Wheel.GroundReactionImpulseLateral = 0.0f;
 			Wheel.bCylinderProbeApproximate = false;
+			Wheel.Omega = 0.0f;
+			Wheel.SurfaceSpeed = 0.0f;
+			Wheel.SlipRatio = 0.0f;
+			Wheel.SlipAngleRad = 0.0f;
+			Wheel.RelaxedSlipAngleRad = 0.0f;
+			Wheel.RelaxedSurfaceSpeed = 0.0f;
+			Wheel.WheelTorque = 0.0f;
+			Wheel.RollingResistance = 0.0f;
+			Wheel.BrakeSignal = 0.0f;
+			Wheel.BrakeTorqueCapacity = 0.0f;
+			Wheel.bHandbrakeApplied = false;
+			Wheel.bAutoHandbrakeActive = false;
+			Wheel.bTireConstraintApplied = false;
+			Wheel.bTirePolicyApplied = false;
+			Wheel.bTwoBodyTireConstraintActive = false;
+			Wheel.TireForces = CirrovaEngine::FTireForces{};
+			Wheel.TireGroupOmegaRad = 0.0f;
+			Wheel.TireGroupAngularImpulseKgCm2s = 0.0f;
 			if (Runtime.ABSModulation.IsValidIndex(Index)) { Runtime.ABSModulation[Index] = 1.0f; }
 		}
-		if (Runtime.Graph && Runtime.Graph->Simulator && Runtime.EngineShaftPort.IsValid())
+		if (Runtime.Graph && Runtime.Graph->Simulator)
 		{
-			Runtime.Graph->Simulator->WriteOmega(Runtime.EngineShaftPort, 0.0f);
+			for (const FCirrovaRotationStatePort& Binding : Runtime.RotationStatePorts)
+			{
+				if (Binding.Port.IsValid())
+				{
+					Runtime.Graph->Simulator->WriteOmega(Binding.Port, 0.0f);
+				}
+			}
 		}
 	}
 
@@ -5086,6 +5151,8 @@ namespace
 			Wheel.bPredictedContact = false;
 			Wheel.bForceFullProbe = true;
 			Wheel.bCylinderProbeApproximate = false;
+			Wheel.GroundProxy = nullptr;
+			Wheel.bGroundSupportsConstraint = false;
 			CirrovaLodClearWheelCache(Wheel);
 			Wheel.bLeanSampleValid = false;
 			Wheel.LeanSampleContactNormal = FVector::UpVector;
@@ -5107,9 +5174,11 @@ namespace
 	{
 		if (!Runtime.Graph || !Runtime.Graph->Simulator) { return; }
 		float EngineOmega = 0.0f;
-		if (Runtime.EngineShaftPort.IsValid())
+		if (Runtime.EngineShaftPort.IsValid()
+			&& (!Runtime.Graph->Simulator->ReadOmega(Runtime.EngineShaftPort, EngineOmega)
+				|| !FMath::IsFinite(EngineOmega)))
 		{
-			Runtime.Graph->Simulator->ReadOmega(Runtime.EngineShaftPort, EngineOmega);
+			EngineOmega = 0.0f;
 		}
 		if (Runtime.bTrackedVehicle)
 		{
@@ -5367,7 +5436,6 @@ namespace
 		const float TransmissionTorque = bDrivetrainEngaged
 			? Runtime.DrivetrainTorques.NetTorque * GearRatio * ClutchFactor
 			: 0.0f;
-		Runtime.TrackedTransmissionTorqueNm = FMath::IsFinite(TransmissionTorque) ? TransmissionTorque : 0.0f;
 
 		for (FCirrovaTrackRuntime& Track : Runtime.Tracks)
 		{
@@ -5401,7 +5469,6 @@ namespace
 			{
 				EffectiveInertia = PortInertia;
 			}
-			Track.GroupInertiaKgCm2 = EffectiveInertia * 1.0e4f;
 			float DampingTorque = 0.0f;
 			if (FMath::IsFinite(Track.AngularDamping) && Track.AngularDamping > 0.0f)
 			{
@@ -5436,9 +5503,11 @@ namespace
 			return;
 		}
 		float EngineOmega = 0.0f;
-		if (Runtime.EngineShaftPort.IsValid())
+		if (Runtime.EngineShaftPort.IsValid()
+			&& (!Runtime.Graph->Simulator->ReadOmega(Runtime.EngineShaftPort, EngineOmega)
+				|| !FMath::IsFinite(EngineOmega)))
 		{
-			Runtime.Graph->Simulator->ReadOmega(Runtime.EngineShaftPort, EngineOmega);
+			EngineOmega = 0.0f;
 		}
 
 		FCirrovaDrivetrainInput DrivetrainInput;
@@ -5563,8 +5632,9 @@ namespace
 		const float EngineDamping = Config.EngineAngularDamping;
 		if (FMath::IsFinite(EngineDamping) && EngineDamping > 0.0f && Runtime.bTrackedVehicle)
 		{
-			const float Damped = Runtime.TrackedEngineOmega / (1.0f + EngineDamping * DeltaTime);
-			if (FMath::IsFinite(Damped)) { Runtime.TrackedEngineOmega = Damped; }
+			const float EngineOmega = FMath::IsFinite(Runtime.TrackedEngineOmega) ? Runtime.TrackedEngineOmega : 0.0f;
+			const float Damped = EngineOmega / (1.0f + EngineDamping * DeltaTime);
+			Runtime.TrackedEngineOmega = FMath::IsFinite(Damped) ? Damped : 0.0f;
 		}
 	}
 
@@ -6494,7 +6564,7 @@ namespace
 						if (Runtime.Wheels.IsValidIndex(ActiveIndex))
 						{
 							const FCirrovaWheelRuntime& Wheel = Runtime.Wheels[ActiveIndex];
-							if (Wheel.TireConstraintIndex != INDEX_NONE)
+							if (Wheel.TireConstraintIndex != INDEX_NONE && Wheel.bTireConstraintApplied)
 							{
 								GroupImpulseKgCm2s = Wheel.TireGroupAngularImpulseKgCm2s;
 								break;
@@ -6852,12 +6922,14 @@ void CirrovaBuildPreparedNetworkChannels(
 		}
 		return NAME_None;
 	};
+	const int32 MaxChannels = static_cast<int32>(FCirrovaNetworkLimits::MaxChannels);
 	auto BuildChannelArray = [&](const TArray<FCirrovaNetworkChannelValue>& Source, TArray<FCirrovaNamedChannel>& OutChannels, const bool bState)
 	{
 		OutChannels.Reset();
-		OutChannels.Reserve(Source.Num());
-		for (const FCirrovaNetworkChannelValue& NetValue : Source)
+		OutChannels.Reserve(FMath::Min(Source.Num(), MaxChannels));
+		for (int32 SourceIndex = 0; SourceIndex < Source.Num() && OutChannels.Num() < MaxChannels; ++SourceIndex)
 		{
+			const FCirrovaNetworkChannelValue& NetValue = Source[SourceIndex];
 			FName Name = NAME_None;
 			FCirrovaChannelValue Value;
 			if (!CirrovaNetworkChannelValueToInput(NetValue, Name, Value))
@@ -6868,6 +6940,15 @@ void CirrovaBuildPreparedNetworkChannels(
 				if (!CirrovaNetworkChannelValueToInput(NetValue, IgnoredType, Value)) { continue; }
 			}
 			if (Name.IsNone()) { continue; }
+			FCirrovaNamedChannel* Existing = OutChannels.FindByPredicate(
+				[&Name](const FCirrovaNamedChannel& Channel) { return Channel.Name == Name; }
+			);
+			if (Existing)
+			{
+				Existing->Value = Value;
+				Existing->bState = bState;
+				continue;
+			}
 			FCirrovaNamedChannel Channel;
 			Channel.Name = Name;
 			Channel.Value = Value;
@@ -6888,12 +6969,15 @@ void CirrovaBuildPreparedNetworkChannels(
 
 	const uint32 LeftRatioId = CirrovaNetworkChannelId(CirrovaInput::LeftTrackRatio());
 	const uint32 RightRatioId = CirrovaNetworkChannelId(CirrovaInput::RightTrackRatio());
-	for (const FCirrovaNetworkChannelValue& NetValue : Snapshot.Channels)
+	for (int32 ChannelIndex = 0; ChannelIndex < Snapshot.Channels.Num() && ChannelIndex < MaxChannels; ++ChannelIndex)
 	{
+		const FCirrovaNetworkChannelValue& NetValue = Snapshot.Channels[ChannelIndex];
 		if (NetValue.ChannelId != LeftRatioId && NetValue.ChannelId != RightRatioId) { continue; }
+		if (NetValue.Type != CirrovaNetworkChannelType::Float) { continue; }
 		const bool bIsLeft = NetValue.ChannelId == LeftRatioId;
-		const float RawValue = NetValue.Type == CirrovaNetworkChannelType::Float ? NetValue.FloatValue : 0.0f;
-		const float Ratio = FMath::IsFinite(RawValue) ? FMath::Clamp(RawValue, -1.0f, 1.0f) : 1.0f;
+		const float Ratio = FMath::IsFinite(NetValue.FloatValue)
+			? FMath::Clamp(NetValue.FloatValue, -1.0f, 1.0f)
+			: 1.0f;
 		if (bIsLeft) { InOutControl.LeftTrackRatio = Ratio; }
 		else { InOutControl.RightTrackRatio = Ratio; }
 		InOutControl.bHasTrackRatios = true;

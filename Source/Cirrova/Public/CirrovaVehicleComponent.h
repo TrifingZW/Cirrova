@@ -303,6 +303,7 @@ struct FCirrovaWheelState
 		meta = (DisplayName = "原生悬挂约束")
 	)
 	bool bNativeSuspensionActive = false;
+	// 本步接地代理类型不支持原生悬挂约束（回退显式弹簧力）。
 	bool bGroundProxyUnsupported = false;
 
 	// 弹簧长度是否取自约束求解值；false 时取自射线估计。

@@ -96,7 +96,7 @@ namespace
 		return Result;
 	}
 
-	/** 在游戏线程收集车轮射线扫掠盒内的宽相候选（含忽略 Actor、响应过滤与时间膨胀扩张）。 */
+	/** 判断组件是否属于 Cluster Union（自身、根组件或祖先链）。 */
 	bool IsClusterUnionOwnedComponent(const UPrimitiveComponent* Component)
 	{
 		if (!Component) { return false; }
@@ -110,6 +110,7 @@ namespace
 		return false;
 	}
 
+	/** 在游戏线程收集车轮射线扫掠盒内的宽相候选（含忽略 Actor、响应过滤与时间膨胀扩张）。 */
 	void GatherWheelCandidates(
 		const UWorld* World,
 		const UPrimitiveComponent* Chassis,
@@ -1624,8 +1625,6 @@ void UCirrovaVehicleComponent::SetTrackRatios(const float Left, const float Righ
 	bHasExplicitTrackRatios = true;
 	ExplicitLeftTrackRatio = FMath::IsFinite(Left) ? FMath::Clamp(Left, -1.0f, 1.0f) : 1.0f;
 	ExplicitRightTrackRatio = FMath::IsFinite(Right) ? FMath::Clamp(Right, -1.0f, 1.0f) : 1.0f;
-	WriteInputValue(CirrovaInput::LeftTrackRatio(), FCirrovaChannelValue::MakeFloat(ExplicitLeftTrackRatio));
-	WriteInputValue(CirrovaInput::RightTrackRatio(), FCirrovaChannelValue::MakeFloat(ExplicitRightTrackRatio));
 	if (ChassisPrimitive.IsValid()) { ChassisPrimitive->WakeRigidBody(); }
 }
 
@@ -1820,14 +1819,14 @@ FString UCirrovaVehicleComponent::GetDebugDiagnosticsString() const
 		LastLeanAssistLinearImpulseNs.Z
 	);
 	Out += FString::Printf(
-		TEXT("接触LOD 完整 %d 预测 %d 跳过 %d 失效 %d  圆柱降级 %d  两体 %s  隐式 %s\n"),
+		TEXT("接触LOD 完整 %d 预测 %d 跳过 %d 失效 %d  圆柱降级 %d  轮胎约束 %s  隐式 %s\n"),
 		LastFullProbeCount,
 		LastPredictionCount,
 		LastSkippedNoContactCount,
 		LastPredictionInvalidatedCount,
 		LastCylinderProbeFallbackCount,
 		bDebugTireConstraintCoupling ? TEXT("约束") : TEXT("回退"),
-		bLastStabilityConstraintActive ? TEXT("是") : TEXT("否")
+		bLastUseImplicitIslandSolve ? TEXT("是") : TEXT("否")
 	);
 	Out += FString::Printf(
 		TEXT("稳定性 约束 %s 限位 %s  FixedBodyPoint禁用原生 %s  履带 %s L %.2f R %.2f\n"),
@@ -1997,6 +1996,22 @@ void UCirrovaVehicleComponent::ProduceAsyncInput(FCirrovaVehicleAsyncInput& Out,
 		ServiceGearRequest(Frame, DeltaTime);
 	}
 
+	// 显式履带比优先于输入生产者/控制图输出，并同步到命名通道与有效输入。
+	if (bHasExplicitTrackRatios)
+	{
+		Frame.LeftTrackRatio = ExplicitLeftTrackRatio;
+		Frame.RightTrackRatio = ExplicitRightTrackRatio;
+		Frame.bHasTrackRatios = true;
+		Frame.Channels.Add(
+			CirrovaInput::LeftTrackRatio(),
+			FCirrovaChannelValue::MakeFloat(ExplicitLeftTrackRatio)
+		);
+		Frame.Channels.Add(
+			CirrovaInput::RightTrackRatio(),
+			FCirrovaChannelValue::MakeFloat(ExplicitRightTrackRatio)
+		);
+	}
+
 	// 录制最终控制帧（已闸门/平滑/量化）。
 	if (bRecordingInput && !PlaybackInputProducer)
 	{
@@ -2010,13 +2025,13 @@ void UCirrovaVehicleComponent::ProduceAsyncInput(FCirrovaVehicleAsyncInput& Out,
 	Out.Steering = Frame.Steering;
 	Out.Brake = Frame.Brake;
 	Out.Handbrake = Frame.Handbrake;
-	Out.LeftTrackRatio = bHasExplicitTrackRatios
-		? ExplicitLeftTrackRatio
-		: (FMath::IsFinite(Frame.LeftTrackRatio) ? FMath::Clamp(Frame.LeftTrackRatio, -1.0f, 1.0f) : 1.0f);
-	Out.RightTrackRatio = bHasExplicitTrackRatios
-		? ExplicitRightTrackRatio
-		: (FMath::IsFinite(Frame.RightTrackRatio) ? FMath::Clamp(Frame.RightTrackRatio, -1.0f, 1.0f) : 1.0f);
-	Out.bHasTrackRatios = bHasExplicitTrackRatios || Frame.bHasTrackRatios;
+	Out.LeftTrackRatio = FMath::IsFinite(Frame.LeftTrackRatio)
+		? FMath::Clamp(Frame.LeftTrackRatio, -1.0f, 1.0f)
+		: 1.0f;
+	Out.RightTrackRatio = FMath::IsFinite(Frame.RightTrackRatio)
+		? FMath::Clamp(Frame.RightTrackRatio, -1.0f, 1.0f)
+		: 1.0f;
+	Out.bHasTrackRatios = Frame.bHasTrackRatios;
 	Out.Clutch = Frame.Clutch;
 	Out.Boost = Frame.Boost;
 	Out.Pitch = Frame.Pitch;
@@ -2947,6 +2962,10 @@ bool UCirrovaVehicleComponent::ValidateConfiguration(FString& OutError) const
 		for (int32 TrackIndex = 0; TrackIndex < Tracks.Num(); ++TrackIndex)
 		{
 			const FCirrovaTrackConfig& Track = Tracks[TrackIndex];
+			if (Track.StableId < -1)
+			{
+				return Fail(FString::Printf(TEXT("履带 %d 的稳定标识不得小于 -1"), TrackIndex));
+			}
 			const int32 StableId = Track.StableId >= 0 ? Track.StableId : TrackIndex;
 			if (TrackStableIds.Contains(StableId))
 			{
@@ -3276,7 +3295,8 @@ bool UCirrovaVehicleComponent::ValidateConfiguration(FString& OutError) const
 		if (static_cast<uint8>(SlotConfig.bHandbrakeEnabled) > 2
 			|| static_cast<uint8>(SlotConfig.bAutoHandbrakeEnabled) > 2
 			|| static_cast<uint8>(SlotConfig.bABSEnabled) > 2
-			|| static_cast<uint8>(SlotConfig.bTCSEnabled) > 2)
+			|| static_cast<uint8>(SlotConfig.bTCSEnabled) > 2
+			|| static_cast<uint8>(SlotConfig.bSteeringTypeInherit) > 2)
 		{
 			return Fail(FString::Printf(TEXT("车轮 %d 的槽位三态继承枚举值无效"), Index));
 		}
@@ -3548,7 +3568,6 @@ bool UCirrovaVehicleComponent::BuildRuntime(
 	Runtime.bHasTrackRatios = false;
 	Runtime.TrackedEngineOmega = 0.0f;
 	Runtime.TrackedEngineRPM = 0.0f;
-	Runtime.TrackedTransmissionTorqueNm = 0.0f;
 	Runtime.Tracks.Reset();
 	Runtime.TrackPairLeftRatioPort = CirrovaContainer::FPortId{};
 	Runtime.TrackPairRightRatioPort = CirrovaContainer::FPortId{};
@@ -3629,7 +3648,6 @@ bool UCirrovaVehicleComponent::BuildRuntime(
 	Runtime.TCSReleaseRate = TCSReleaseRate;
 	Runtime.MaxHandbrakeTorque = FMath::Max(MaxHandbrakeTorque, 0.0f);
 	Runtime.bHandbrakeRearOnly = bHandbrakeRearOnly;
-	Runtime.bEnableAutoHandbrake = bEnableAutoHandbrake;
 	Runtime.AutoHandbrakeVelocityThresholdMps = FMath::Max(AutoHandbrakeVelocityThresholdMps, 0.0f);
 	Runtime.DefaultSurfaceFriction = FMath::Clamp(DefaultSurfaceFriction, 0.0f, 2.0f);
 	Runtime.bApplyWheelForceToGroundBody = bApplyWheelForceToGroundBody;
@@ -3835,7 +3853,7 @@ bool UCirrovaVehicleComponent::BuildRuntime(
 		{
 			const FCirrovaAxleConfig& Config = Axles[AxleIndex];
 			FAxleBuild& Build = AxleBuilds[AxleIndex];
-			Build.ConfigIndex = AxleIndex;
+			Build.ConfigIndex = Config.StableId >= 0 ? Config.StableId : AxleIndex;
 			Build.bDriven = Config.bDriven;
 			Build.bUseDifferential = Config.bUseDifferential;
 			Build.DifferentialMaxTorque = Config.DifferentialMaxTorque;
@@ -3894,6 +3912,7 @@ bool UCirrovaVehicleComponent::BuildRuntime(
 		if (bDriveFront)
 		{
 			FAxleBuild Build;
+			Build.ConfigIndex = 0;
 			Build.bDriven = true;
 			Build.ActiveIndices = FrontActive;
 			Build.bUseDifferential = bUseDifferential;
@@ -3905,6 +3924,7 @@ bool UCirrovaVehicleComponent::BuildRuntime(
 		if (bDriveRear)
 		{
 			FAxleBuild Build;
+			Build.ConfigIndex = 1;
 			Build.bDriven = true;
 			Build.ActiveIndices = RearActive;
 			Build.bUseDifferential = bUseDifferential;
@@ -4215,10 +4235,6 @@ bool UCirrovaVehicleComponent::BuildRuntime(
 				const int32 ActiveIndex = ActiveWheelIndices.IndexOfByKey(ConfigIndex);
 				if (ActiveIndex == INDEX_NONE) { continue; }
 				TrackRt.ActiveWheelIndices.Add(ActiveIndex);
-				if (ConfigIndex == TrackConfig.DrivenWheelIndex)
-				{
-					TrackRt.DrivenWheelActiveIndex = ActiveIndex;
-				}
 				const float WheelRadiusM = WheelConfigs.IsValidIndex(ConfigIndex)
 					? WheelConfigs[ConfigIndex].Radius * 0.01f
 					: 0.0f;
@@ -5429,6 +5445,7 @@ void UCirrovaVehicleComponent::ResetVehicleState()
 		Default->SetChannelValue(CirrovaInput::Gear(), FCirrovaChannelValue::MakeInt(0));
 	}
 	ControlStates.Reset();
+	ClearTrackRatios();
 	bNeutralResetActive = false;
 	bHasGearRequest = false;
 	bGearRequestAwaitingConfirm = false;
@@ -5612,6 +5629,15 @@ bool UCirrovaVehicleComponent::TryRebuildTopology(FString& OutError)
 		State.GearRatio = GearRatioState;
 		State.ClutchEngagement = LastClutchEngagement;
 		State.bShifting = State.ShiftTimer > 0.0f;
+		State.ShiftPhase = static_cast<CirrovaEngine::ECirrovaShiftPhase>(
+			FMath::Clamp(LastShiftPhase, 0, 3)
+		);
+		State.ClutchReleaseTimer = FMath::IsFinite(LastClutchReleaseTimer) ? FMath::Max(LastClutchReleaseTimer, 0.0f) : 0.0f;
+		State.LatencyTimer = FMath::IsFinite(LastLatencyTimer) ? FMath::Max(LastLatencyTimer, 0.0f) : 0.0f;
+		State.WheelSpeedAtClutchRPM = FMath::IsFinite(LastWheelSpeedAtClutchRPM)
+			? FMath::Max(LastWheelSpeedAtClutchRPM, 0.0f)
+			: 0.0f;
+		State.bShiftBlockedBySlip = bLastShiftBlockedBySlip;
 		CandidateRuntime->Drivetrain.RestoreState(State);
 		CandidateRuntime->DrivetrainOutput = State;
 	}
@@ -5840,6 +5866,11 @@ bool UCirrovaVehicleComponent::TryApplyParts(const TArray<FCirrovaPartSnapshot>&
 			return false;
 		}
 		FCirrovaWheelConfig Config = Part.Wheel;
+		if (Part.StableId < 0)
+		{
+			OutError = FString::Printf(TEXT("部件 %d 的稳定标识不得为负。"), PartIndex);
+			return false;
+		}
 		if (Part.StableId > 0)
 		{
 			if (Part.StableId > MAX_int32)
@@ -6085,7 +6116,7 @@ bool UCirrovaVehicleComponent::ValidateExtendedConfiguration(FString& OutError) 
 		return Fail(TEXT("自动倒挡车速阈值必须为非负有限值"));
 	}
 
-	TSet<int32> ExplicitAxleIds;
+	TSet<int32> ResolvedAxleIds;
 	for (int32 AxleIndex = 0; AxleIndex < Axles.Num(); ++AxleIndex)
 	{
 		const FCirrovaAxleConfig& Axle = Axles[AxleIndex];
@@ -6093,14 +6124,12 @@ bool UCirrovaVehicleComponent::ValidateExtendedConfiguration(FString& OutError) 
 		{
 			return Fail(FString::Printf(TEXT("轴 %d 的稳定标识不得小于 -1"), AxleIndex));
 		}
-		if (Axle.StableId >= 0)
+		const int32 ResolvedStableId = Axle.StableId >= 0 ? Axle.StableId : AxleIndex;
+		if (ResolvedAxleIds.Contains(ResolvedStableId))
 		{
-			if (ExplicitAxleIds.Contains(Axle.StableId))
-			{
-				return Fail(FString::Printf(TEXT("轴稳定标识 %d 重复"), Axle.StableId));
-			}
-			ExplicitAxleIds.Add(Axle.StableId);
+			return Fail(FString::Printf(TEXT("轴稳定标识 %d 重复"), ResolvedStableId));
 		}
+		ResolvedAxleIds.Add(ResolvedStableId);
 		if (!FMath::IsFinite(Axle.DifferentialMaxTorque) || Axle.DifferentialMaxTorque < 0.0f
 			|| !FMath::IsFinite(Axle.AxleInertia) || Axle.AxleInertia < 0.0f
 			|| !FMath::IsFinite(Axle.TorqueWeight) || Axle.TorqueWeight < 0.0f)
@@ -6128,7 +6157,7 @@ bool UCirrovaVehicleComponent::ValidateExtendedConfiguration(FString& OutError) 
 		}
 	}
 
-	TSet<int32> ExplicitWheelIds;
+	TSet<int32> ResolvedWheelIds;
 	for (int32 Index = 0; Index < WheelConfigs.Num(); ++Index)
 	{
 		const FCirrovaWheelConfig& Config = WheelConfigs[Index];
@@ -6136,14 +6165,12 @@ bool UCirrovaVehicleComponent::ValidateExtendedConfiguration(FString& OutError) 
 		{
 			return Fail(FString::Printf(TEXT("车轮 %d 的稳定标识不得小于 -1"), Index));
 		}
-		if (Config.StableId >= 0)
+		const int32 ResolvedStableId = Config.StableId >= 0 ? Config.StableId : Index;
+		if (ResolvedWheelIds.Contains(ResolvedStableId))
 		{
-			if (ExplicitWheelIds.Contains(Config.StableId))
-			{
-				return Fail(FString::Printf(TEXT("车轮稳定标识 %d 重复"), Config.StableId));
-			}
-			ExplicitWheelIds.Add(Config.StableId);
+			return Fail(FString::Printf(TEXT("车轮稳定标识 %d 重复"), ResolvedStableId));
 		}
+		ResolvedWheelIds.Add(ResolvedStableId);
 		if (Config.AxleIndex < -1)
 		{
 			return Fail(FString::Printf(TEXT("车轮 %d 的轴索引不得小于 -1"), Index));
