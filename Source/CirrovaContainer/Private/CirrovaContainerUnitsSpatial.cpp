@@ -37,11 +37,11 @@ namespace CirrovaContainer
 		const float InMinLength,
 		const float InMaxLength
 	)
-		: StiffnessValue(InStiffness)
-		, DampingValue(InDamping)
-		, RestLengthValue(InRestLength)
-		, MinLengthValue(InMinLength)
-		, MaxLengthValue(InMaxLength)
+		: StiffnessValue(Detail::SanitizeNonNegativeFinite(InStiffness))
+		, DampingValue(Detail::SanitizeNonNegativeFinite(InDamping))
+		, RestLengthValue(Detail::SanitizeNonNegativeFinite(InRestLength))
+		, MinLengthValue(Detail::SanitizeNonNegativeFinite(InMinLength))
+		, MaxLengthValue(Detail::SanitizeNonNegativeFinite(InMaxLength))
 	{
 	}
 

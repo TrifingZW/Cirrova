@@ -360,20 +360,26 @@ namespace CirrovaContainer
 				if (Count == 0 || BaseWeights.size() != Count) { return BaseWeights; }
 				if (!std::isfinite(InLimitedSlipRatio) || InLimitedSlipRatio <= 1.0f) { return BaseWeights; }
 
-				constexpr float SpeedFloor = 1e-3f;
-				std::vector<float> Speeds(Count, SpeedFloor);
-				float MaxSpeed = SpeedFloor;
-				float MinSpeed = std::numeric_limits<float>::max();
+				constexpr double SpeedFloor = 1e-3;
+				std::vector<double> Speeds(Count, SpeedFloor);
+				double MaxSpeed = SpeedFloor;
+				double MinSpeed = std::numeric_limits<double>::max();
 				for (size_t Index = 0; Index < Count; ++Index)
 				{
-					float Speed = 0.0f;
+					double Speed = 0.0;
 					const auto Found = PortBody.find(Outputs[Index].Raw());
 					if (Found != PortBody.end())
 					{
 						const size_t BodyIndex = Found->second.first;
-						if (BodyIndex < Bodies.size() && std::isfinite(Bodies[BodyIndex].AngularVelocity))
+						const float Ratio = Found->second.second;
+						if (BodyIndex < Bodies.size()
+							&& std::isfinite(Ratio)
+							&& std::isfinite(Bodies[BodyIndex].AngularVelocity))
 						{
-							Speed = std::fabs(Bodies[BodyIndex].AngularVelocity);
+							// 输出端口角速度 = 该端口相对刚体坐标的比值 × 刚体坐标角速度。
+							const double PortOmega = static_cast<double>(Ratio)
+								* static_cast<double>(Bodies[BodyIndex].AngularVelocity);
+							if (std::isfinite(PortOmega)) { Speed = std::fabs(PortOmega); }
 						}
 					}
 					if (!std::isfinite(Speed) || Speed < SpeedFloor) { Speed = SpeedFloor; }
@@ -381,22 +387,22 @@ namespace CirrovaContainer
 					MaxSpeed = std::fmax(MaxSpeed, Speed);
 					MinSpeed = std::fmin(MinSpeed, Speed);
 				}
-				if (!(MaxSpeed > MinSpeed) || !(MinSpeed > 0.0f)) { return BaseWeights; }
+				if (!(MaxSpeed > MinSpeed) || !(MinSpeed > 0.0)) { return BaseWeights; }
 
-				const double SpeedRangeRatio = static_cast<double>(MaxSpeed) / static_cast<double>(MinSpeed);
+				const double SpeedRangeRatio = MaxSpeed / MinSpeed;
 				const double AlphaRaw = (SpeedRangeRatio - 1.0) / (static_cast<double>(InLimitedSlipRatio) - 1.0);
 				if (std::isnan(AlphaRaw) || AlphaRaw <= 0.0) { return BaseWeights; }
 				const float Alpha = static_cast<float>(std::isinf(AlphaRaw) ? 1.0 : std::clamp(AlphaRaw, 0.0, 1.0));
 
-				const float Span = MaxSpeed - MinSpeed;
+				const double Span = MaxSpeed - MinSpeed;
 				std::vector<float> Factors(Count, 0.0f);
 				float FactorSum = 0.0f;
 				for (size_t Index = 0; Index < Count; ++Index)
 				{
-					const float Factor = Span > 0.0f ? (MaxSpeed - Speeds[Index]) / Span : 0.0f;
-					if (!std::isfinite(Factor) || Factor < 0.0f) { return BaseWeights; }
-					Factors[Index] = Factor;
-					FactorSum += Factor;
+					const double Factor = Span > 0.0 ? (MaxSpeed - Speeds[Index]) / Span : 0.0;
+					if (!std::isfinite(Factor) || Factor < 0.0) { return BaseWeights; }
+					Factors[Index] = static_cast<float>(Factor);
+					FactorSum += Factors[Index];
 				}
 				if (!(FactorSum > 0.0f) || !std::isfinite(FactorSum)) { return BaseWeights; }
 				for (float& Factor : Factors)
