@@ -1,5 +1,6 @@
 #include "CirrovaModulesModule.h"
 
+#include "CirrovaAerofoilModule.h"
 #include "CirrovaBalloonModule.h"
 #include "CirrovaFireworkModule.h"
 #include "CirrovaModuleRegistry.h"
@@ -15,6 +16,7 @@ void FCirrovaModulesModule::StartupModule()
 	RegisterCirrovaBalloonModule(Registry);
 	RegisterCirrovaUmbrellaModule(Registry);
 	RegisterCirrovaPropellerModule(Registry);
+	RegisterCirrovaAerofoilModule(Registry);
 }
 
 void FCirrovaModulesModule::ShutdownModule()
