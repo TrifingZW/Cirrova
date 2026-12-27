@@ -44,3 +44,31 @@ private:
 	float SurfaceFriction = 1.0f;
 	float SurfaceStaticFriction = 1.0f;
 };
+
+/** 自动化测试用动态盒体（可模拟物理，可设质量与摩擦），用于地面反力/动态地面测试。 */
+UCLASS()
+class ACirrovaTestDynamicBox : public AActor
+{
+	GENERATED_BODY()
+
+public:
+	ACirrovaTestDynamicBox();
+
+	UPrimitiveComponent* GetCollision() const { return Collision.Get(); }
+	void Configure(float Friction, float StaticFriction, float InMassKg, const FVector& InHalfExtentCm);
+	virtual void PostInitializeComponents() override;
+
+private:
+	void ApplySurfaceMaterial();
+
+	UPROPERTY(VisibleAnywhere)
+	TObjectPtr<UBoxComponent> Collision;
+
+	UPROPERTY()
+	TObjectPtr<UPhysicalMaterial> SurfaceMaterial;
+
+	float SurfaceFriction = 1.0f;
+	float SurfaceStaticFriction = 1.0f;
+	float MassKg = 200.0f;
+	FVector HalfExtentCm = FVector(100.0f, 100.0f, 25.0f);
+};

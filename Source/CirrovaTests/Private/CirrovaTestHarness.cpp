@@ -140,6 +140,29 @@ ACirrovaTestGround* FCirrovaTestHarness::SpawnGround(
 	return Ground;
 }
 
+ACirrovaTestDynamicBox* FCirrovaTestHarness::SpawnDynamicBox(
+	const FTransform& Transform,
+	const FVector& HalfExtentCm,
+	const float MassKg,
+	const float Friction,
+	const float StaticFriction
+)
+{
+	if (!World) { return nullptr; }
+	ACirrovaTestDynamicBox* Box = World->SpawnActorDeferred<ACirrovaTestDynamicBox>(
+		ACirrovaTestDynamicBox::StaticClass(),
+		Transform,
+		nullptr,
+		nullptr,
+		ESpawnActorCollisionHandlingMethod::AlwaysSpawn
+	);
+	if (!Box) { return nullptr; }
+	Box->Configure(Friction, StaticFriction, MassKg, HalfExtentCm);
+	Box->FinishSpawning(Transform);
+	SpawnedActors.Add(Box);
+	return Box;
+}
+
 ACirrovaTestVehicle* FCirrovaTestHarness::SpawnVehicle(
 	const FTransform& Transform,
 	const FCirrovaTestVehicleSetup& Setup

@@ -56,6 +56,9 @@ private:
 	bool bEnabled = false;
 	bool bQuitWhenDone = true;
 	bool bFinishedAll = false;
+	bool bAppliedFixedFrameRate = false;
+	bool bSavedUseFixedFrameRate = false;
+	float SavedFixedFrameRate = 30.0f;
 	float CooldownRemaining = 0.0f;
 	float TotalElapsed = 0.0f;
 	float MaxTotalSeconds = 900.0f;

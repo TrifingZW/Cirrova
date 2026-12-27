@@ -71,5 +71,13 @@ namespace CirrovaTest
 	TUniquePtr<FCirrovaTestScenario> CreatePropellerScenario(const FString& Name);
 	TUniquePtr<FCirrovaTestScenario> CreateControlGraphScenario(const FString& Name);
 	TUniquePtr<FCirrovaTestScenario> CreateControlGraph2Scenario(const FString& Name);
+	TUniquePtr<FCirrovaTestScenario> CreateExtendedScenario(const FString& Name);
+	TUniquePtr<FCirrovaTestScenario> CreateModulesExtendedScenario(const FString& Name);
+	TUniquePtr<FCirrovaTestScenario> CreateExtended2Scenario(const FString& Name);
+	TUniquePtr<FCirrovaTestScenario> CreateNetworkScenario(const FString& Name);
+	TUniquePtr<FCirrovaTestScenario> CreateNetworkRuntimeScenario(const FString& Name);
+	TUniquePtr<FCirrovaTestScenario> CreateClusterScenario(const FString& Name);
+	TUniquePtr<FCirrovaTestScenario> CreateRaycastCacheScenario(const FString& Name);
+	TUniquePtr<FCirrovaTestScenario> CreateTrackerScenario(const FString& Name);
 	TUniquePtr<FCirrovaTestScenario> CreateCoreSelfTestScenario();
 }

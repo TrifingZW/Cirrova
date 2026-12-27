@@ -1,8 +1,11 @@
 #include "CirrovaContainerSelfTests.h"
 #include "CirrovaContainerSimulator.h"
 #include "CirrovaContainerUnits.h"
+#include "CirrovaEngineDrivetrain.h"
 #include "CirrovaEngineSuspension.h"
 #include "CirrovaEngineTire.h"
+#include "CirrovaNetworkPhysics.h"
+#include "Containers/StringConv.h"
 
 #include <algorithm>
 #include <string>
@@ -862,6 +865,606 @@ static void TestSimulatorSignalPreservation()
 
 namespace CirrovaSelfTest
 {
+namespace
+{
+	struct FLimitedRotor final : public IUnit
+	{
+		float Inertia = 1.0f;
+		float Torque = 0.0f;
+		float Limit = 0.0f;
+
+		std::vector<FPortDescriptor> PortDescriptors() const override
+		{
+			return {Desc("shaft", EDomain::Rotational1D, EDirection::Bidirectional, 2)};
+		}
+		float RotationalInertia() const override { return Inertia; }
+		float PortTorque(const FUnitContext&, size_t) const override { return Torque; }
+		float MaxAngularVelocity() const override { return Limit; }
+	};
+
+	struct FDifferentialTestOutcome
+	{
+		float InputOmega = 0.0f;
+		float LeftOmega = 0.0f;
+		float RightOmega = 0.0f;
+		bool bValid = false;
+	};
+}
+
+static FRotationalCoupling GearCoupling(const std::shared_ptr<FGearbox>& Gearbox, const float GearSignal)
+{
+	FGraph Graph;
+	auto Node = Graph.AddNode(Gearbox);
+	auto Ports = PortsOf(Graph, Node);
+	FPortPayloads Payloads;
+	Payloads.Rebuild(Graph);
+	Payloads.Write(Ports[FGearbox::GEAR_PORT], FPortPayload::MakeSignal(GearSignal));
+	const FUnitContext Context(Ports, Payloads);
+	return Gearbox->RotationalCoupling(Context);
+}
+
+static FDifferentialTestOutcome RunDifferentialWeights(const std::vector<float>& Weights)
+{
+	FDifferentialTestOutcome Outcome;
+	FGraph Graph;
+	auto DiffUnit = std::make_shared<FDifferential>(2, 0.0f, 0.5f);
+	if (!Weights.empty()) { DiffUnit->SetOutputWeights(Weights); }
+	auto Diff = Graph.AddNode(DiffUnit);
+	auto Left = Graph.AddNode(std::make_shared<FWheel>(1.0f, 0.0f, 0.3f));
+	auto Right = Graph.AddNode(std::make_shared<FWheel>(1.0f, 0.0f, 0.3f));
+	auto DP = PortsOf(Graph, Diff);
+	auto LP = PortsOf(Graph, Left);
+	auto RP = PortsOf(Graph, Right);
+	CHECK(Graph.Connect(DP[FDifferential::OutputPort(0)], LP[FWheel::SHAFT_PORT]));
+	CHECK(Graph.Connect(DP[FDifferential::OutputPort(1)], RP[FWheel::SHAFT_PORT]));
+	auto Sim = FSimulator::Create(std::move(Graph));
+	if (!Sim) { return Outcome; }
+	if (!Sim->Payloads().Write(DP[FDifferential::INPUT_PORT], FPortPayload::MakeRotational(0.0f, 5.0f)))
+	{
+		return Outcome;
+	}
+	if (!Sim->Step(0.01f)) { return Outcome; }
+	Outcome.InputOmega = Omega(*Sim, DP[FDifferential::INPUT_PORT]);
+	Outcome.LeftOmega = Omega(*Sim, LP[FWheel::SHAFT_PORT]);
+	Outcome.RightOmega = Omega(*Sim, RP[FWheel::SHAFT_PORT]);
+	Outcome.bValid = true;
+	return Outcome;
+}
+
+static void TestMotorAndGearboxExtensions()
+{
+	// FMotor 扭矩曲线与边界（含与共享纯函数同公式校验）
+	FMotor Motor(100.0f, 6000.0f, 0.2f);
+	CHECK_NEAR(Motor.RotationalInertia(), 0.2f, 1e-6);
+	const float MotorMaxOmega = 6000.0f * 2.0f * 3.14159265358979323846f / 60.0f;
+	CHECK_NEAR(Motor.Torque(1.0f, 0.0f), 50.0f, 1e-3);
+	CHECK_NEAR(Motor.Torque(0.5f, 0.0f), 25.0f, 1e-3);
+	CHECK_NEAR(Motor.Torque(1.0f, 0.5f * MotorMaxOmega), 100.0f, 1e-2);
+	CHECK_NEAR(Motor.Torque(1.0f, MotorMaxOmega), 0.0f, 1e-3);
+	CHECK_NEAR(Motor.Torque(1.0f, 1.5f * MotorMaxOmega), 0.0f, 1e-4);
+	CHECK_NEAR(Motor.Torque(-1.0f, 0.0f), 0.0f, 1e-6);
+	CHECK_NEAR(Motor.Torque(2.0f, 0.0f), 50.0f, 1e-3);
+	CHECK(Motor.Torque(std::nanf(""), 0.0f) == 0.0f);
+	CHECK(std::isfinite(Motor.Torque(1.0f, std::numeric_limits<float>::infinity())));
+	for (const float Ratio : {0.0f, 0.07f, 0.25f, 0.5f, 0.85f, 0.95f, 0.999f, 1.0f})
+	{
+		CHECK_NEAR(Motor.TorqueScale(Ratio), EvaluateMotorShape(Ratio), 1e-6);
+		CHECK_NEAR(Motor.Torque(1.0f, Ratio * MotorMaxOmega), 100.0f * EvaluateMotorShape(Ratio), 1e-2);
+	}
+	FMotor ZeroMotor(100.0f, 0.0f, 0.2f);
+	CHECK_NEAR(ZeroMotor.Torque(1.0f, 0.0f), 0.0f, 1e-6);
+	CHECK_NEAR(ZeroMotor.Torque(1.0f, 100.0f), 0.0f, 1e-6);
+	CHECK_NEAR(ZeroMotor.TorqueScale(0.5f), 0.0f, 1e-6);
+	FMotor BadMotor(std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(), -1.0f);
+	CHECK(BadMotor.RotationalInertia() == 0.0f);
+	CHECK(BadMotor.Torque(1.0f, 0.0f) == 0.0f);
+	CHECK(Motor.PortDescriptors().size() == 2);
+
+	// FMotor 经求解器驱动车轮
+	{
+		FGraph Graph;
+		auto Cockpit = Graph.AddNode(std::make_shared<FCockpitInput>());
+		auto MotorNode = Graph.AddNode(std::make_shared<FMotor>(200.0f, 6000.0f, 0.2f));
+		auto Wheel = Graph.AddNode(std::make_shared<FWheel>(1.0f, 0.0f, 0.3f));
+		auto CP = PortsOf(Graph, Cockpit);
+		auto MP = PortsOf(Graph, MotorNode);
+		auto WP = PortsOf(Graph, Wheel);
+		CHECK(Graph.Connect(CP[FCockpitInput::THROTTLE_PORT], MP[FMotor::THROTTLE_PORT]));
+		CHECK(Graph.Connect(MP[FMotor::SHAFT_PORT], WP[FWheel::SHAFT_PORT]));
+		auto Sim = FSimulator::Create(std::move(Graph));
+		CHECK(Sim != nullptr);
+		CHECK(Sim->WriteSignal(CP[FCockpitInput::THROTTLE_PORT], 1.0f));
+		CHECK(Sim->Step(0.01f));
+		CHECK(Omega(*Sim, WP[FWheel::SHAFT_PORT]) > 0.0f);
+	}
+
+	// FGearbox 有符号挡位与主减速
+	auto GearUnit = std::make_shared<FGearbox>(std::vector<float>{3.0f, 1.5f}, std::vector<float>{2.5f}, 4.0f, 0.1f);
+	CHECK(GearUnit->ForwardGearCount() == 2);
+	CHECK(GearUnit->ReverseGearCount() == 1);
+	CHECK_NEAR(GearUnit->FinalDriveRatio(), 4.0f, 1e-6);
+	CHECK_NEAR(GearUnit->GearRatio(1), 12.0f, 1e-5);
+	CHECK_NEAR(GearUnit->GearRatio(2), 6.0f, 1e-5);
+	CHECK_NEAR(GearUnit->GearRatio(-1), -10.0f, 1e-5);
+	CHECK(GearUnit->GearRatio(0) == 0.0f);
+	CHECK(GearUnit->GearRatio(3) == 0.0f);
+	CHECK(GearUnit->GearRatio(-2) == 0.0f);
+	{
+		const FRotationalCoupling Forward1 = GearCoupling(GearUnit, 1.0f);
+		CHECK(Forward1.Kind == FRotationalCoupling::EKind::Ratios);
+		CHECK(Forward1.Ratios.size() == 1);
+		if (Forward1.Ratios.size() == 1)
+		{
+			CHECK(Forward1.Ratios[0].first == FGearbox::OUTPUT_PORT);
+			CHECK_NEAR(Forward1.Ratios[0].second, 12.0f, 1e-5);
+		}
+		const FRotationalCoupling Rounded = GearCoupling(GearUnit, 1.6f);
+		CHECK(Rounded.Kind == FRotationalCoupling::EKind::Ratios);
+		if (Rounded.Ratios.size() == 1) { CHECK_NEAR(Rounded.Ratios[0].second, 6.0f, 1e-5); }
+		const FRotationalCoupling Reverse = GearCoupling(GearUnit, -1.0f);
+		CHECK(Reverse.Kind == FRotationalCoupling::EKind::Ratios);
+		if (Reverse.Ratios.size() == 1) { CHECK_NEAR(Reverse.Ratios[0].second, -10.0f, 1e-5); }
+		CHECK(GearCoupling(GearUnit, 0.0f).Kind == FRotationalCoupling::EKind::Disconnected);
+		CHECK(GearCoupling(GearUnit, 3.0f).Kind == FRotationalCoupling::EKind::Disconnected);
+		CHECK(GearCoupling(GearUnit, -2.0f).Kind == FRotationalCoupling::EKind::Disconnected);
+		CHECK(GearCoupling(GearUnit, std::nanf("")).Kind == FRotationalCoupling::EKind::Disconnected);
+	}
+
+	// 旧构造保持前进齿比、无倒挡、主减速比 1
+	{
+		auto Legacy = std::make_shared<FGearbox>(std::vector<float>{0.5f}, 1.0f);
+		CHECK(Legacy->ForwardGearCount() == 1);
+		CHECK(Legacy->ReverseGearCount() == 0);
+		CHECK_NEAR(Legacy->FinalDriveRatio(), 1.0f, 1e-6);
+		const FRotationalCoupling Forward = GearCoupling(Legacy, 1.0f);
+		CHECK(Forward.Kind == FRotationalCoupling::EKind::Ratios);
+		if (Forward.Ratios.size() == 1) { CHECK_NEAR(Forward.Ratios[0].second, 0.5f, 1e-6); }
+		CHECK(GearCoupling(Legacy, -1.0f).Kind == FRotationalCoupling::EKind::Disconnected);
+		CHECK(GearCoupling(Legacy, 0.0f).Kind == FRotationalCoupling::EKind::Disconnected);
+		CHECK(GearCoupling(Legacy, 2.0f).Kind == FRotationalCoupling::EKind::Disconnected);
+	}
+
+	// 非法/零/非有限齿比不传播到耦合
+	{
+		auto Invalid = std::make_shared<FGearbox>(
+			std::vector<float>{0.0f, std::numeric_limits<float>::quiet_NaN()},
+			std::vector<float>{-1.0f},
+			1.0f,
+			0.0f);
+		CHECK(GearCoupling(Invalid, 1.0f).Kind == FRotationalCoupling::EKind::Disconnected);
+		CHECK(GearCoupling(Invalid, 2.0f).Kind == FRotationalCoupling::EKind::Disconnected);
+		CHECK(GearCoupling(Invalid, -1.0f).Kind == FRotationalCoupling::EKind::Disconnected);
+	}
+
+	// 倒挡在求解器中产生负向输出
+	{
+		FGraph Graph;
+		auto Cockpit = Graph.AddNode(std::make_shared<FCockpitInput>());
+		auto EngineNode = Graph.AddNode(std::make_shared<FEngine>(100.0f, 100.0f, 1.0f));
+		auto Gearbox = Graph.AddNode(std::make_shared<FGearbox>(
+			std::vector<float>{0.5f}, std::vector<float>{0.8f}, 2.0f, 0.2f));
+		auto Wheel = Graph.AddNode(std::make_shared<FWheel>(2.0f, 0.0f, 0.3f));
+		auto CP = PortsOf(Graph, Cockpit);
+		auto EP = PortsOf(Graph, EngineNode);
+		auto GP = PortsOf(Graph, Gearbox);
+		auto WP = PortsOf(Graph, Wheel);
+		CHECK(Graph.Connect(CP[FCockpitInput::THROTTLE_PORT], EP[FEngine::THROTTLE_PORT]));
+		CHECK(Graph.Connect(EP[FEngine::SHAFT_PORT], GP[FGearbox::INPUT_PORT]));
+		CHECK(Graph.Connect(GP[FGearbox::OUTPUT_PORT], WP[FWheel::SHAFT_PORT]));
+		auto Sim = FSimulator::Create(std::move(Graph));
+		CHECK(Sim != nullptr);
+		CHECK(Sim->WriteSignal(CP[FCockpitInput::THROTTLE_PORT], 1.0f));
+		CHECK(Sim->WriteSignal(GP[FGearbox::GEAR_PORT], -1.0f));
+		CHECK(Sim->Step(0.01f));
+		const float EngineOmega = Omega(*Sim, EP[FEngine::SHAFT_PORT]);
+		const float WheelOmega = Omega(*Sim, WP[FWheel::SHAFT_PORT]);
+		CHECK(EngineOmega > 0.0f);
+		CHECK(WheelOmega < 0.0f);
+		CHECK_NEAR(WheelOmega, -1.6f * EngineOmega, 1e-4 * std::fabs(EngineOmega) + 1e-5);
+	}
+}
+
+static void TestDifferentialWeights()
+{
+	const FDifferentialTestOutcome Default = RunDifferentialWeights({});
+	CHECK(Default.bValid);
+	CHECK_NEAR(Default.InputOmega, 1.0f, 1e-4);
+	CHECK_NEAR(Default.LeftOmega, 1.0f, 1e-4);
+	CHECK_NEAR(Default.RightOmega, 1.0f, 1e-4);
+
+	const FDifferentialTestOutcome Equal = RunDifferentialWeights({1.0f, 1.0f});
+	CHECK(Equal.bValid);
+	CHECK_NEAR(Equal.InputOmega, Default.InputOmega, 1e-6);
+	CHECK_NEAR(Equal.LeftOmega, Default.LeftOmega, 1e-6);
+	CHECK_NEAR(Equal.RightOmega, Default.RightOmega, 1e-6);
+
+	const FDifferentialTestOutcome Weighted = RunDifferentialWeights({0.75f, 0.25f});
+	CHECK(Weighted.bValid);
+	CHECK_NEAR(Weighted.InputOmega, 0.75f * Weighted.LeftOmega + 0.25f * Weighted.RightOmega, 1e-4);
+	CHECK_NEAR(Weighted.LeftOmega, 3.0f * Weighted.RightOmega, 1e-3);
+	CHECK(Weighted.LeftOmega > Weighted.RightOmega);
+	CHECK(Weighted.LeftOmega > Default.LeftOmega + 0.1f);
+
+	const FDifferentialTestOutcome Scaled = RunDifferentialWeights({3.0f, 1.0f});
+	CHECK(Scaled.bValid);
+	CHECK_NEAR(Scaled.InputOmega, Weighted.InputOmega, 1e-4);
+	CHECK_NEAR(Scaled.LeftOmega, Weighted.LeftOmega, 1e-4);
+	CHECK_NEAR(Scaled.RightOmega, Weighted.RightOmega, 1e-4);
+
+	for (const std::vector<float>& Invalid : {
+		std::vector<float>{-1.0f, std::nanf("")},
+		std::vector<float>{0.0f, 0.0f},
+		std::vector<float>{3.0f}})
+	{
+		const FDifferentialTestOutcome Fallback = RunDifferentialWeights(Invalid);
+		CHECK(Fallback.bValid);
+		CHECK_NEAR(Fallback.InputOmega, Default.InputOmega, 1e-6);
+		CHECK_NEAR(Fallback.LeftOmega, Default.LeftOmega, 1e-6);
+		CHECK_NEAR(Fallback.RightOmega, Default.RightOmega, 1e-6);
+	}
+
+	FDifferential Unit(2, 0.0f, 0.5f);
+	Unit.SetOutputWeights({0.75f, 0.25f});
+	CHECK(Unit.OutputWeights().size() == 2);
+	CHECK_NEAR(Unit.OutputWeights()[0], 0.75f, 1e-6);
+	CHECK_NEAR(Unit.OutputWeights()[1], 0.25f, 1e-6);
+}
+
+static void TestMaxAngularVelocityClamp()
+{
+	// 单元自身极限对称钳制
+	{
+		FGraph Graph;
+		auto Rotor = std::make_shared<FLimitedRotor>();
+		Rotor->Inertia = 1.0f;
+		Rotor->Torque = 100.0f;
+		Rotor->Limit = 5.0f;
+		auto Node = Graph.AddNode(Rotor);
+		auto Ports = PortsOf(Graph, Node);
+		auto Sim = FSimulator::Create(std::move(Graph));
+		CHECK(Sim != nullptr);
+		CHECK(Sim->WriteOmega(Ports[0], 4.0f));
+		CHECK(Sim->Step(0.1f));
+		CHECK_NEAR(Omega(*Sim, Ports[0]), 5.0f, 1e-4);
+		Rotor->Torque = -100.0f;
+		CHECK(Sim->WriteOmega(Ports[0], -4.0f));
+		CHECK(Sim->Step(0.1f));
+		CHECK_NEAR(Omega(*Sim, Ports[0]), -5.0f, 1e-4);
+	}
+
+	// 齿比折算：输出端上限 5、齿比 0.5 → 输入轴上限 10
+	{
+		FGraph Graph;
+		auto Driver = std::make_shared<FLimitedRotor>();
+		Driver->Inertia = 1.0f;
+		Driver->Torque = 1000.0f;
+		auto Limited = std::make_shared<FLimitedRotor>();
+		Limited->Inertia = 1.0f;
+		Limited->Limit = 5.0f;
+		auto DriverNode = Graph.AddNode(Driver);
+		auto GearNode = Graph.AddNode(std::make_shared<FGearbox>(std::vector<float>{0.5f}, 0.1f));
+		auto LimitedNode = Graph.AddNode(Limited);
+		auto DP = PortsOf(Graph, DriverNode);
+		auto GP = PortsOf(Graph, GearNode);
+		auto LP = PortsOf(Graph, LimitedNode);
+		CHECK(Graph.Connect(DP[0], GP[FGearbox::INPUT_PORT]));
+		CHECK(Graph.Connect(GP[FGearbox::OUTPUT_PORT], LP[0]));
+		auto Sim = FSimulator::Create(std::move(Graph));
+		CHECK(Sim != nullptr);
+		CHECK(Sim->WriteSignal(GP[FGearbox::GEAR_PORT], 1.0f));
+		CHECK(Sim->Step(0.1f));
+		CHECK_NEAR(Omega(*Sim, LP[0]), 5.0f, 1e-4);
+		CHECK_NEAR(Omega(*Sim, DP[0]), 10.0f, 1e-4);
+	}
+
+	// 多个端口上限取最小值
+	{
+		FGraph Graph;
+		auto Driver = std::make_shared<FLimitedRotor>();
+		Driver->Inertia = 1.0f;
+		Driver->Torque = 1000.0f;
+		auto LimitA = std::make_shared<FLimitedRotor>();
+		LimitA->Inertia = 0.0f;
+		LimitA->Limit = 5.0f;
+		auto LimitB = std::make_shared<FLimitedRotor>();
+		LimitB->Inertia = 0.0f;
+		LimitB->Limit = 2.0f;
+		auto DNode = Graph.AddNode(Driver);
+		auto ANode = Graph.AddNode(LimitA);
+		auto BNode = Graph.AddNode(LimitB);
+		auto DP = PortsOf(Graph, DNode);
+		auto AP = PortsOf(Graph, ANode);
+		auto BP = PortsOf(Graph, BNode);
+		CHECK(Graph.Connect(DP[0], AP[0]));
+		CHECK(Graph.Connect(AP[0], BP[0]));
+		auto Sim = FSimulator::Create(std::move(Graph));
+		CHECK(Sim != nullptr);
+		CHECK(Sim->Step(0.1f));
+		CHECK_NEAR(Omega(*Sim, BP[0]), 2.0f, 1e-4);
+	}
+
+	// FWheel 可选最大角速度参数（旧三参数构造保持不限）
+	{
+		FGraph Graph;
+		auto Driver = std::make_shared<FLimitedRotor>();
+		Driver->Inertia = 1.0f;
+		Driver->Torque = 100.0f;
+		auto DNode = Graph.AddNode(Driver);
+		auto Wheel = Graph.AddNode(std::make_shared<FWheel>(1.0f, 0.0f, 0.3f, 2.0f));
+		auto DP = PortsOf(Graph, DNode);
+		auto WP = PortsOf(Graph, Wheel);
+		CHECK(Graph.Connect(DP[0], WP[FWheel::SHAFT_PORT]));
+		auto Sim = FSimulator::Create(std::move(Graph));
+		CHECK(Sim != nullptr);
+		CHECK(Sim->Step(0.1f));
+		CHECK_NEAR(Omega(*Sim, WP[FWheel::SHAFT_PORT]), 2.0f, 1e-4);
+	}
+}
+
+static void TestSimulatorTorqueAndOmegaApi()
+{
+	FGraph Graph;
+	auto Rotor = Graph.AddNode(std::make_shared<FRotor>(2.0f, 0.0f));
+	auto RP = PortsOf(Graph, Rotor);
+	auto Sim = FSimulator::Create(std::move(Graph));
+	CHECK(Sim != nullptr);
+
+	CHECK(Sim->WriteOmega(RP[0], 3.0f));
+	float Value = 0.0f;
+	CHECK(Sim->ReadOmega(RP[0], Value));
+	CHECK_NEAR(Value, 3.0f, 1e-6);
+	CHECK(!Sim->WriteOmega(RP[0], std::numeric_limits<float>::quiet_NaN()));
+	CHECK(!Sim->WriteOmega(RP[0], std::numeric_limits<float>::infinity()));
+	CHECK(Sim->ReadOmega(RP[0], Value));
+	CHECK_NEAR(Value, 3.0f, 1e-6);
+
+	// WriteOmega 保留载荷其他字段
+	CHECK(Sim->WriteTorque(RP[0], 4.0f));
+	CHECK(Sim->WriteOmega(RP[0], 2.0f));
+	FPortPayload Payload;
+	CHECK(Sim->Payloads().Read(RP[0], Payload));
+	CHECK_NEAR(Payload.Torque, 4.0f, 1e-6);
+	CHECK_NEAR(Payload.AngularVelocity, 2.0f, 1e-6);
+
+	// AddTorque 累加并在既有值非有限时按 0 处理
+	CHECK(Sim->AddTorque(RP[0], 1.5f));
+	CHECK(Sim->AddTorque(RP[0], -0.5f));
+	CHECK(Sim->Payloads().Read(RP[0], Payload));
+	CHECK_NEAR(Payload.Torque, 5.0f, 1e-6);
+	CHECK(!Sim->AddTorque(RP[0], std::numeric_limits<float>::quiet_NaN()));
+	CHECK(!Sim->AddTorque(RP[0], std::numeric_limits<float>::infinity()));
+	CHECK(Sim->Payloads().Read(RP[0], Payload));
+	CHECK_NEAR(Payload.Torque, 5.0f, 1e-6);
+
+	FPortPayload Corrupt = Payload;
+	Corrupt.Torque = std::numeric_limits<float>::quiet_NaN();
+	CHECK(Sim->Payloads().Write(RP[0], Corrupt));
+	CHECK(Sim->AddTorque(RP[0], 0.75f));
+	CHECK(Sim->Payloads().Read(RP[0], Payload));
+	CHECK_NEAR(Payload.Torque, 0.75f, 1e-6);
+
+	// 求和溢出时限幅到有限最大值
+	CHECK(Sim->WriteTorque(RP[0], std::numeric_limits<float>::max()));
+	CHECK(Sim->AddTorque(RP[0], std::numeric_limits<float>::max()));
+	CHECK(Sim->Payloads().Read(RP[0], Payload));
+	CHECK(std::isfinite(Payload.Torque));
+	CHECK(Payload.Torque > 0.0f);
+
+	// WriteTorque 为非有限输入时拒绝且不覆盖
+	CHECK(Sim->WriteTorque(RP[0], 2.0f));
+	CHECK(!Sim->WriteTorque(RP[0], std::numeric_limits<float>::quiet_NaN()));
+	CHECK(!Sim->WriteTorque(RP[0], std::numeric_limits<float>::infinity()));
+	CHECK(Sim->Payloads().Read(RP[0], Payload));
+	CHECK_NEAR(Payload.Torque, 2.0f, 1e-6);
+
+	// 非旋转端口返回 false
+	FGraph SignalGraph;
+	auto Cockpit = SignalGraph.AddNode(std::make_shared<FCockpitInput>());
+	auto CP = PortsOf(SignalGraph, Cockpit);
+	auto SignalSim = FSimulator::Create(std::move(SignalGraph));
+	CHECK(SignalSim != nullptr);
+	CHECK(!SignalSim->WriteOmega(CP[FCockpitInput::THROTTLE_PORT], 1.0f));
+	CHECK(!SignalSim->AddTorque(CP[FCockpitInput::THROTTLE_PORT], 1.0f));
+	CHECK(!SignalSim->WriteTorque(CP[FCockpitInput::THROTTLE_PORT], 1.0f));
+}
+
+static void TestDrivetrainCalculations()
+{
+	FCirrovaTransmissionShiftSettings Settings;
+	CHECK_NEAR(Settings.ShiftUpRPMRatio, 0.9f, 1e-6);
+	CHECK_NEAR(Settings.ShiftDownRPMRatio, 0.55f, 1e-6);
+
+	// 基本前进挡：maxStep = 2 → ratioBound = 0.45
+	const FCirrovaTransmissionShiftPoints Basic = CalculateTransmissionShiftPoints(
+		Settings, std::vector<float>{3.0f, 2.0f, 1.0f}, std::vector<float>{}, 6000.0f, 800.0f);
+	CHECK(Basic.bAutoCalculated);
+	CHECK_NEAR(Basic.ChangeUpRPM, 5480.0f, 1e-3);
+	CHECK_NEAR(Basic.ChangeDownRPM, 2466.0f, 1e-2);
+
+	// 倒挡参与最大齿比步长：maxStep = 3 → ratioBound = 0.3
+	const FCirrovaTransmissionShiftPoints WithReverse = CalculateTransmissionShiftPoints(
+		Settings, std::vector<float>{2.0f, 1.0f}, std::vector<float>{3.0f, 1.0f}, 6000.0f, 500.0f);
+	CHECK(WithReverse.bAutoCalculated);
+	CHECK_NEAR(WithReverse.ChangeUpRPM, 5450.0f, 1e-3);
+	CHECK_NEAR(WithReverse.ChangeDownRPM, 1635.0f, 1e-2);
+
+	// band <= 100 回退安全边界
+	const FCirrovaTransmissionShiftPoints Narrow = CalculateTransmissionShiftPoints(
+		Settings, std::vector<float>{3.0f}, std::vector<float>{}, 6000.0f, 5950.0f);
+	CHECK(Narrow.bAutoCalculated);
+	CHECK_NEAR(Narrow.ChangeUpRPM, 6000.0f, 1e-3);
+	CHECK_NEAR(Narrow.ChangeDownRPM, 5950.0f, 1e-3);
+
+	// 怠速被钳制到最大转速内
+	const FCirrovaTransmissionShiftPoints ClampedIdle = CalculateTransmissionShiftPoints(
+		Settings, std::vector<float>{3.0f}, std::vector<float>{}, 1000.0f, 2000.0f);
+	CHECK(ClampedIdle.bAutoCalculated);
+	CHECK_NEAR(ClampedIdle.ChangeUpRPM, 1000.0f, 1e-3);
+	CHECK_NEAR(ClampedIdle.ChangeDownRPM, 1000.0f, 1e-3);
+
+	// MaxRPM<=0 或非有限输入 → 失败
+	CHECK(!CalculateTransmissionShiftPoints(
+		Settings, std::vector<float>{3.0f}, std::vector<float>{}, 0.0f, 800.0f).bAutoCalculated);
+	CHECK(!CalculateTransmissionShiftPoints(
+		Settings, std::vector<float>{3.0f}, std::vector<float>{}, -100.0f, 0.0f).bAutoCalculated);
+	CHECK(!CalculateTransmissionShiftPoints(
+		Settings, std::vector<float>{3.0f}, std::vector<float>{}, std::nanf(""), 800.0f).bAutoCalculated);
+	CHECK(!CalculateTransmissionShiftPoints(
+		Settings, std::vector<float>{3.0f}, std::vector<float>{}, 6000.0f,
+		std::numeric_limits<float>::infinity()).bAutoCalculated);
+
+	// 空数组：无步长约束，ratioBound = 1 → 降挡比例取配置值 0.55
+	const FCirrovaTransmissionShiftPoints Empty = CalculateTransmissionShiftPoints(
+		Settings, std::vector<float>{}, std::vector<float>{}, 6000.0f, 1000.0f);
+	CHECK(Empty.bAutoCalculated);
+	CHECK_NEAR(Empty.ChangeUpRPM, 5500.0f, 1e-3);
+	CHECK_NEAR(Empty.ChangeDownRPM, 3025.0f, 1e-2);
+
+	// 乱序/含零/非有限齿比安全处理：{1,3,2} 的最大步长 3/2 = 1.5 → ratioBound 0.6 > 0.55，不限制
+	const FCirrovaTransmissionShiftPoints Unsorted = CalculateTransmissionShiftPoints(
+		Settings,
+		std::vector<float>{1.0f, 3.0f, 2.0f, 0.0f, std::nanf("")},
+		std::vector<float>{},
+		6000.0f,
+		1000.0f);
+	CHECK(Unsorted.bAutoCalculated);
+	CHECK(std::isfinite(Unsorted.ChangeUpRPM) && std::isfinite(Unsorted.ChangeDownRPM));
+	CHECK_NEAR(Unsorted.ChangeUpRPM, 5500.0f, 1e-3);
+	CHECK_NEAR(Unsorted.ChangeDownRPM, 3025.0f, 1e-2);
+
+	// 齿比步长限制降挡点：{2,1} → ratioBound 0.45
+	const FCirrovaTransmissionShiftPoints StepLimited = CalculateTransmissionShiftPoints(
+		Settings, std::vector<float>{2.0f, 1.0f}, std::vector<float>{}, 6000.0f, 1000.0f);
+	CHECK(StepLimited.bAutoCalculated);
+	CHECK_NEAR(StepLimited.ChangeUpRPM, 5500.0f, 1e-3);
+	CHECK_NEAR(StepLimited.ChangeDownRPM, 2475.0f, 1e-2);
+
+	// 非有限设置按 1.0 回退（与基线一致）并保持结果有限
+	FCirrovaTransmissionShiftSettings BadSettings;
+	BadSettings.ShiftUpRPMRatio = std::nanf("");
+	BadSettings.ShiftDownRPMRatio = std::numeric_limits<float>::infinity();
+	const FCirrovaTransmissionShiftPoints BadSettingsPoints = CalculateTransmissionShiftPoints(
+		BadSettings, std::vector<float>{2.0f, 1.0f}, std::vector<float>{}, 6000.0f, 1000.0f);
+	CHECK(BadSettingsPoints.bAutoCalculated);
+	CHECK(std::isfinite(BadSettingsPoints.ChangeUpRPM) && std::isfinite(BadSettingsPoints.ChangeDownRPM));
+	CHECK_NEAR(BadSettingsPoints.ChangeUpRPM, 6000.0f, 1e-3);
+	CHECK_NEAR(BadSettingsPoints.ChangeDownRPM, 2700.0f, 1e-2);
+}
+
+static void TestDrivetrainCurves()
+{
+	// 空曲线线性衰减
+	const std::vector<std::pair<float, float>> EmptyCurve;
+	CHECK_NEAR(EvaluateTorqueCurve(EmptyCurve, 0.0f), 1.0f, 1e-6);
+	CHECK_NEAR(EvaluateTorqueCurve(EmptyCurve, 0.25f), 0.75f, 1e-6);
+	CHECK_NEAR(EvaluateTorqueCurve(EmptyCurve, 1.0f), 0.0f, 1e-6);
+	CHECK_NEAR(EvaluateTorqueCurve(EmptyCurve, 2.0f), 0.0f, 1e-6);
+	CHECK_NEAR(EvaluateTorqueCurve(EmptyCurve, -1.0f), 1.0f, 1e-6);
+	CHECK_NEAR(EvaluateTorqueCurve(EmptyCurve, std::nanf("")), 1.0f, 1e-6);
+
+	// 乱序输入排序插值与端点钳制
+	const std::vector<std::pair<float, float>> Curve = {{1.0f, 0.4f}, {0.5f, 1.0f}, {0.0f, 0.2f}};
+	CHECK_NEAR(EvaluateTorqueCurve(Curve, 0.0f), 0.2f, 1e-5);
+	CHECK_NEAR(EvaluateTorqueCurve(Curve, 0.25f), 0.6f, 1e-5);
+	CHECK_NEAR(EvaluateTorqueCurve(Curve, 0.5f), 1.0f, 1e-5);
+	CHECK_NEAR(EvaluateTorqueCurve(Curve, 0.75f), 0.7f, 1e-5);
+	CHECK_NEAR(EvaluateTorqueCurve(Curve, 1.0f), 0.4f, 1e-5);
+	CHECK_NEAR(EvaluateTorqueCurve(Curve, -0.5f), 0.2f, 1e-5);
+	CHECK_NEAR(EvaluateTorqueCurve(Curve, 1.5f), 0.4f, 1e-5);
+	CHECK_NEAR(EvaluateTorqueCurve(Curve, std::nanf("")), 0.2f, 1e-5);
+
+	// 过滤非有限点与单点常值
+	const std::vector<std::pair<float, float>> Sparse = {
+		{0.5f, 1.0f},
+		{std::nanf(""), 5.0f},
+		{0.0f, 0.2f},
+		{1.0f, std::numeric_limits<float>::infinity()}};
+	CHECK_NEAR(EvaluateTorqueCurve(Sparse, 0.25f), 0.6f, 1e-5);
+	CHECK_NEAR(EvaluateTorqueCurve(Sparse, 0.5f), 1.0f, 1e-5);
+	CHECK_NEAR(EvaluateTorqueCurve(Sparse, 0.8f), 1.0f, 1e-5);
+	const std::vector<std::pair<float, float>> Single = {{0.5f, 0.7f}};
+	CHECK_NEAR(EvaluateTorqueCurve(Single, 0.0f), 0.7f, 1e-5);
+	CHECK_NEAR(EvaluateTorqueCurve(Single, 1.0f), 0.7f, 1e-5);
+	const std::vector<std::pair<float, float>> AllInvalid = {{std::numeric_limits<float>::quiet_NaN(), 1.0f}};
+	CHECK_NEAR(EvaluateTorqueCurve(AllInvalid, 0.5f), 0.5f, 1e-5);
+
+	// 电机连续形状采样
+	CHECK_NEAR(EvaluateMotorShape(0.0f), 0.5f, 1e-6);
+	CHECK_NEAR(EvaluateMotorShape(0.25f), 0.875f, 1e-6);
+	CHECK_NEAR(EvaluateMotorShape(0.5f), 1.0f, 1e-6);
+	CHECK_NEAR(EvaluateMotorShape(0.75f), 0.875f, 1e-6);
+	CHECK_NEAR(EvaluateMotorShape(0.9f), 0.68f, 1e-5);
+	CHECK_NEAR(EvaluateMotorShape(0.95f), 0.2975f, 1e-5);
+	CHECK_NEAR(EvaluateMotorShape(1.0f), 0.0f, 1e-6);
+	CHECK_NEAR(EvaluateMotorShape(1.5f), 0.0f, 1e-6);
+	CHECK_NEAR(EvaluateMotorShape(-1.0f), 0.5f, 1e-6);
+	CHECK(std::isfinite(EvaluateMotorShape(std::nanf(""))));
+	CHECK(EvaluateMotorShape(0.999f) > 0.0f);
+
+	// 发动机制动曲线插值
+	const std::vector<std::pair<float, float>> Braking = {{3000.0f, 60.0f}, {1000.0f, 20.0f}};
+	CHECK_NEAR(EvaluateEngineBrakingCurve(Braking, 2000.0f), 40.0f, 1e-4);
+	CHECK_NEAR(EvaluateEngineBrakingCurve(Braking, 500.0f), 20.0f, 1e-4);
+	CHECK_NEAR(EvaluateEngineBrakingCurve(Braking, 4000.0f), 60.0f, 1e-4);
+	CHECK_NEAR(EvaluateEngineBrakingCurve(EmptyCurve, 2000.0f), 0.0f, 1e-6);
+	CHECK_NEAR(EvaluateEngineBrakingCurve(Braking, 0.0f), 0.0f, 1e-6);
+	CHECK_NEAR(EvaluateEngineBrakingCurve(Braking, -10.0f), 0.0f, 1e-6);
+	CHECK_NEAR(EvaluateEngineBrakingCurve(Braking, std::nanf("")), 0.0f, 1e-6);
+}
+
+static void TestSolverRobustness()
+{
+	// 零惯量体不因除零产生非有限值
+	{
+		FGraph Graph;
+		auto Zero = Graph.AddNode(std::make_shared<FRotor>(0.0f, 100.0f));
+		auto P = PortsOf(Graph, Zero);
+		auto Sim = FSimulator::Create(std::move(Graph));
+		CHECK(Sim != nullptr);
+		CHECK(Sim->Step(0.1f));
+		CHECK_NEAR(Omega(*Sim, P[0]), 0.0f, 1e-6);
+	}
+
+	// 非有限初始角速度被清零且不传播
+	{
+		FGraph Graph;
+		auto A = Graph.AddNode(std::make_shared<FRotor>(1.0f, 1.0f));
+		auto B = Graph.AddNode(std::make_shared<FRotor>(2.0f, 0.0f));
+		auto AP = PortsOf(Graph, A);
+		auto BP = PortsOf(Graph, B);
+		CHECK(Graph.Connect(AP[0], BP[0]));
+		auto Sim = FSimulator::Create(std::move(Graph));
+		CHECK(Sim != nullptr);
+		FPortPayload Bad = FPortPayload::MakeRotational(0.0f, std::numeric_limits<float>::quiet_NaN());
+		CHECK(Sim->Payloads().Write(AP[0], Bad));
+		CHECK(Sim->Payloads().Write(BP[0], Bad));
+		CHECK(Sim->Step(0.1f));
+		CHECK(std::isfinite(Omega(*Sim, AP[0])));
+		CHECK(std::isfinite(Omega(*Sim, BP[0])));
+	}
+
+	// 闭合刚性回路不产生非有限值
+	{
+		FGraph Graph;
+		auto First = Graph.AddNode(std::make_shared<FShaftUnit>());
+		auto Second = Graph.AddNode(std::make_shared<FShaftUnit>());
+		auto FP = PortsOf(Graph, First);
+		auto SP = PortsOf(Graph, Second);
+		CHECK(Graph.Connect(FP[0], SP[0]));
+		CHECK(Graph.Connect(FP[1], SP[1]));
+		auto Sim = FSimulator::Create(std::move(Graph));
+		CHECK(Sim != nullptr);
+		CHECK(Sim->WriteOmega(FP[0], 3.0f));
+		CHECK(Sim->WriteOmega(FP[1], 3.0f));
+		CHECK(Sim->WriteOmega(SP[0], 3.0f));
+		CHECK(Sim->WriteOmega(SP[1], 3.0f));
+		CHECK(Sim->Step(0.01f));
+		CHECK(std::isfinite(Omega(*Sim, FP[0])));
+		CHECK(std::isfinite(Omega(*Sim, SP[1])));
+		CHECK_NEAR(Omega(*Sim, SP[0]), 3.0f, 1e-4);
+	}
+}
+
 static void TestDisconnectedModule()
 {
 	FGraph Graph;
@@ -902,9 +1505,28 @@ FCirrovaCoreSelfTestResult RunCirrovaContainerSelfTests()
 	CirrovaSelfTest::TestModesExternalFork();
 	CirrovaSelfTest::TestTireAndSuspension();
 	CirrovaSelfTest::TestSimulatorSignalPreservation();
+	CirrovaSelfTest::TestMotorAndGearboxExtensions();
+	CirrovaSelfTest::TestDifferentialWeights();
+	CirrovaSelfTest::TestMaxAngularVelocityClamp();
+	CirrovaSelfTest::TestSimulatorTorqueAndOmegaApi();
+	CirrovaSelfTest::TestDrivetrainCalculations();
+	CirrovaSelfTest::TestDrivetrainCurves();
+	CirrovaSelfTest::TestSolverRobustness();
 	CirrovaSelfTest::TestDisconnectedModule();
 	FCirrovaCoreSelfTestResult Result;
 	Result.Checks = CirrovaSelfTest::GSelfTestChecks;
 	Result.Failures = CirrovaSelfTest::GSelfTestFailures;
+
+	const FCirrovaNetworkSelfTestResult NetworkSerialization = RunCirrovaNetworkSerializationSelfTests();
+	const FCirrovaNetworkSelfTestResult NetworkSemantics = RunCirrovaNetworkSemanticsSelfTests();
+	Result.Checks += static_cast<size_t>(NetworkSerialization.Checks + NetworkSemantics.Checks);
+	for (const FString& Failure : NetworkSerialization.Failures)
+	{
+		Result.Failures.push_back(std::string(TCHAR_TO_UTF8(*Failure)));
+	}
+	for (const FString& Failure : NetworkSemantics.Failures)
+	{
+		Result.Failures.push_back(std::string(TCHAR_TO_UTF8(*Failure)));
+	}
 	return Result;
 }

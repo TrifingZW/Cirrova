@@ -5,6 +5,7 @@
 #include "CirrovaTestVehicle.h"
 
 class ACirrovaTestGround;
+class ACirrovaTestDynamicBox;
 class ACirrovaTestVehicle;
 class FArchive;
 
@@ -70,6 +71,13 @@ public:
 		float StaticFriction = 1.0f
 	);
 	ACirrovaTestVehicle* SpawnVehicle(const FTransform& Transform, const FCirrovaTestVehicleSetup& Setup);
+	ACirrovaTestDynamicBox* SpawnDynamicBox(
+		const FTransform& Transform,
+		const FVector& HalfExtentCm,
+		float MassKg,
+		float Friction = 1.0f,
+		float StaticFriction = 1.0f
+	);
 	void DestroySpawned();
 
 	int32 GetVehicleCount() const { return Vehicles.Num(); }

@@ -115,6 +115,49 @@ void CirrovaTest::GetScenarioNames(TArray<FString>& OutNames)
 		TEXT("T34"),
 		TEXT("T35"),
 		TEXT("T36"),
+		TEXT("T40"),
+		TEXT("T41"),
+		TEXT("T42"),
+		TEXT("T43"),
+		TEXT("T44"),
+		TEXT("T45"),
+		TEXT("T46"),
+		TEXT("T47"),
+		TEXT("T48"),
+		TEXT("T49"),
+		TEXT("T50"),
+		TEXT("T51"),
+		TEXT("T52"),
+		TEXT("T53"),
+		TEXT("T54"),
+		TEXT("T55"),
+		TEXT("T56"),
+		TEXT("T57"),
+		TEXT("T58"),
+		TEXT("T59"),
+		TEXT("T60"),
+		TEXT("T61"),
+		TEXT("T62"),
+		TEXT("T63"),
+		TEXT("T64"),
+		TEXT("T65"),
+		TEXT("T66"),
+		TEXT("T67"),
+		TEXT("T68"),
+		TEXT("T69"),
+		TEXT("T70"),
+		TEXT("T71"),
+		TEXT("T72"),
+		TEXT("T73"),
+		TEXT("T74"),
+		TEXT("T75"),
+		TEXT("T76"),
+		TEXT("T77"),
+		TEXT("T78"),
+		TEXT("T79"),
+		TEXT("T80"),
+		TEXT("T81"),
+		TEXT("T82"),
 		TEXT("CORE")
 	};
 }
@@ -143,6 +186,14 @@ TUniquePtr<FCirrovaTestScenario> CirrovaTest::CreateScenario(const FString& Name
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreatePropellerScenario(Name)) { return Scenario; }
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateControlGraphScenario(Name)) { return Scenario; }
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateControlGraph2Scenario(Name)) { return Scenario; }
+	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateExtendedScenario(Name)) { return Scenario; }
+	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateModulesExtendedScenario(Name)) { return Scenario; }
+	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateExtended2Scenario(Name)) { return Scenario; }
+	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateNetworkScenario(Name)) { return Scenario; }
+	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateNetworkRuntimeScenario(Name)) { return Scenario; }
+	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateClusterScenario(Name)) { return Scenario; }
+	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateRaycastCacheScenario(Name)) { return Scenario; }
+	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateTrackerScenario(Name)) { return Scenario; }
 	return CreateModuleScenario(Name);
 }
 

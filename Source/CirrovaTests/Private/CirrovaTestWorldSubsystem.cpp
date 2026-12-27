@@ -2,6 +2,7 @@
 
 #include "CirrovaLog.h"
 #include "CirrovaTestScenarios.h"
+#include "Engine/Engine.h"
 #include "HAL/PlatformMisc.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
@@ -32,6 +33,16 @@ void UCirrovaTestWorldSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 
 	if (!bEnabled || ScenarioQueue.IsEmpty()) { return; }
 
+	// 测试固定 60 Hz 逻辑步：避免帧毛刺改变物理步长，导致采样相位/瞬态断言抖动。
+	if (GEngine && !bAppliedFixedFrameRate)
+	{
+		bSavedUseFixedFrameRate = GEngine->bUseFixedFrameRate != 0;
+		SavedFixedFrameRate = GEngine->FixedFrameRate;
+		GEngine->bUseFixedFrameRate = true;
+		GEngine->FixedFrameRate = 60.0f;
+		bAppliedFixedFrameRate = true;
+	}
+
 	Harness = MakeUnique<FCirrovaTestHarness>(&InWorld, OutputDir);
 	UE_LOG(
 		LogCirrova,
@@ -45,6 +56,12 @@ void UCirrovaTestWorldSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 
 void UCirrovaTestWorldSubsystem::Deinitialize()
 {
+	if (bAppliedFixedFrameRate && GEngine)
+	{
+		GEngine->bUseFixedFrameRate = bSavedUseFixedFrameRate;
+		GEngine->FixedFrameRate = SavedFixedFrameRate;
+		bAppliedFixedFrameRate = false;
+	}
 	ActiveScenario.Reset();
 	Harness.Reset();
 	Super::Deinitialize();

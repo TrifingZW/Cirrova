@@ -21,7 +21,8 @@ public class CirrovaTests : ModuleRules
 		PrivateDependencyModuleNames.AddRange(
 			[
 				"Json",
-				"PhysicsCore"
+				"PhysicsCore",
+				"Chaos"
 			]
 		);
 	}

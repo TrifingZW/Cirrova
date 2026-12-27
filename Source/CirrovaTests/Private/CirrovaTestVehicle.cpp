@@ -2,6 +2,21 @@
 
 #include "Components/BoxComponent.h"
 #include "PhysicsEngine/BodyInstance.h"
+#include "Runtime/Experimental/Chaos/Private/Chaos/PhysicsObjectInternal.h"
+
+float UCirrovaTestClusterUnionComponent::GetMass() const
+{
+	// BeginPlay 阶段粒子尚未同步（引擎默认报告 1 kg），统一返回夹具装配质量。
+	if (ReportedMassKg > 0.0f) { return ReportedMassKg; }
+	return Super::GetMass();
+}
+
+float UCirrovaTestClusterUnionComponent::GetPhysicsObjectMassKg() const
+{
+	if (!HasValidPhysicsState() || GetPhysicsObjectById(0) == nullptr) { return 0.0f; }
+	const float PhysicsMass = Super::GetMass();
+	return FMath::IsFinite(PhysicsMass) ? PhysicsMass : 0.0f;
+}
 
 ACirrovaTestVehicle::ACirrovaTestVehicle()
 {
@@ -27,14 +42,25 @@ void ACirrovaTestVehicle::PostInitializeComponents()
 {
 	Super::PostInitializeComponents();
 
-	Chassis->SetBoxExtent(ChassisExtentCm);
-	// 测试载具禁用休眠：休眠会跳过约束求解，静态斜坡与气动载荷会读到零轮胎力。
-	Chassis->BodyInstance.SleepFamily = ESleepFamily::Custom;
-	Chassis->BodyInstance.CustomSleepThresholdMultiplier = 0.0f;
-	Chassis->SetSimulatePhysics(true);
-	Chassis->SetMassOverrideInKg(NAME_None, FMath::Max(ChassisMassKg, 1.0f), true);
-	Chassis->SetPhysicsLinearVelocity(FVector::ZeroVector);
-	Chassis->SetPhysicsAngularVelocityInDegrees(FVector::ZeroVector);
+	if (UsesClusterUnionRoot())
+	{
+		// Cluster Union 模式：原盒形底盘仅作无碰撞占位，复合子盒体加入集群根。
+		Chassis->SetBoxExtent(ChassisExtentCm);
+		Chassis->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Chassis->SetSimulatePhysics(false);
+		AddClusterBoxesToCluster();
+	}
+	else
+	{
+		Chassis->SetBoxExtent(ChassisExtentCm);
+		// 测试载具禁用休眠：休眠会跳过约束求解，静态斜坡与气动载荷会读到零轮胎力。
+		Chassis->BodyInstance.SleepFamily = ESleepFamily::Custom;
+		Chassis->BodyInstance.CustomSleepThresholdMultiplier = 0.0f;
+		Chassis->SetSimulatePhysics(true);
+		Chassis->SetMassOverrideInKg(NAME_None, FMath::Max(ChassisMassKg, 1.0f), true);
+		Chassis->SetPhysicsLinearVelocity(FVector::ZeroVector);
+		Chassis->SetPhysicsAngularVelocityInDegrees(FVector::ZeroVector);
+	}
 
 	Vehicle->DriveLayout = DriveLayout;
 	Vehicle->WheelProbeMode = ProbeMode;
@@ -98,6 +124,11 @@ void ACirrovaTestVehicle::PostInitializeComponents()
 			AddPoint(0.15f, 1.5f);
 		}
 	}
+
+	if (CustomizeComponent && Vehicle)
+	{
+		CustomizeComponent(*Vehicle);
+	}
 }
 
 void ACirrovaTestVehicle::Configure(const FCirrovaTestVehicleSetup& InSetup)
@@ -126,7 +157,151 @@ void ACirrovaTestVehicle::Configure(const FCirrovaTestVehicleSetup& InSetup)
 	bUseEngineBrakingCurve = InSetup.bUseEngineBrakingCurve;
 	bEnableTorqueVectoring = InSetup.bEnableTorqueVectoring;
 	TorqueVectoringStrength = InSetup.TorqueVectoringStrength;
+	bUseClusterUnionRoot = InSetup.bUseClusterUnionRoot;
 	Modules = InSetup.Modules;
+	CustomizeComponent = InSetup.CustomizeComponent;
+
+	if (bUseClusterUnionRoot)
+	{
+		CreateClusterUnionComponents();
+	}
+}
+
+void ACirrovaTestVehicle::CreateClusterUnionComponents()
+{
+	if (ClusterRoot) { return; }
+
+	// SpawnActorDeferred 已提前注册默认组件；新增组件必须显式注册后才有物理状态。
+	const FTransform VehicleTransform = Chassis ? Chassis->GetComponentTransform() : GetActorTransform();
+
+	ClusterRoot = NewObject<UCirrovaTestClusterUnionComponent>(this, TEXT("ClusterRoot"));
+	ClusterRoot->SetMobility(EComponentMobility::Movable);
+	ClusterRoot->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+	ClusterRoot->SetCollisionObjectType(ECC_Vehicle);
+	ClusterRoot->SetCollisionResponseToAllChannels(ECR_Block);
+	ClusterRoot->SetGenerateOverlapEvents(false);
+	ClusterRoot->SetCanEverAffectNavigation(false);
+	ClusterRoot->BodyInstance.LinearDamping = 0.0f;
+	ClusterRoot->BodyInstance.AngularDamping = 0.0f;
+	ClusterRoot->BodyInstance.SleepFamily = ESleepFamily::Custom;
+	ClusterRoot->BodyInstance.CustomSleepThresholdMultiplier = 0.0f;
+	ClusterRoot->SetReportedMassKg(FMath::Max(ChassisMassKg, 1.0f));
+	SetRootComponent(ClusterRoot);
+	ClusterRoot->SetWorldTransform(VehicleTransform, false, nullptr, ETeleportType::ResetPhysics);
+	ClusterRoot->RegisterComponent();
+
+	// 原盒形底盘退化为无碰撞占位，跟随集群根运动。
+	if (Chassis)
+	{
+		Chassis->AttachToComponent(ClusterRoot, FAttachmentTransformRules::KeepWorldTransform);
+		Chassis->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Chassis->SetGenerateOverlapEvents(false);
+		Chassis->SetSimulatePhysics(false);
+		Chassis->SetVisibility(false);
+	}
+
+	// 复合底盘：前后两个盒体沿 X 轴拼接，外包络与质量与原单盒底盘一致。
+	const float HalfX = FMath::Max(ChassisExtentCm.X, 2.0f) * 0.5f;
+	const FVector BoxExtent(HalfX, ChassisExtentCm.Y, ChassisExtentCm.Z);
+	const float BoxMassKg = FMath::Max(ChassisMassKg, 1.0f) * 0.5f;
+
+	auto AddBox = [this, BoxExtent, BoxMassKg](const FName Name, const FVector& LocalLocation)
+	{
+		UBoxComponent* Box = NewObject<UBoxComponent>(this, Name);
+		Box->SetMobility(EComponentMobility::Movable);
+		// 运行时物理模拟组件不允许挂接在其它组件下（引擎会强制解绑）；子件世界位姿由集群同步驱动。
+		if (Chassis)
+		{
+			const FTransform VehicleTM = Chassis->GetComponentTransform();
+			Box->SetWorldTransform(
+				FTransform(VehicleTM.GetRotation(), VehicleTM.TransformPosition(LocalLocation)),
+				false,
+				nullptr,
+				ETeleportType::ResetPhysics
+			);
+		}
+		Box->SetBoxExtent(BoxExtent);
+		Box->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+		Box->SetCollisionObjectType(ECC_Vehicle);
+		Box->SetCollisionResponseToAllChannels(ECR_Block);
+		Box->SetGenerateOverlapEvents(false);
+		Box->SetCanEverAffectNavigation(false);
+		Box->BodyInstance.LinearDamping = 0.0f;
+		Box->BodyInstance.AngularDamping = 0.0f;
+		Box->BodyInstance.SleepFamily = ESleepFamily::Custom;
+		Box->BodyInstance.CustomSleepThresholdMultiplier = 0.0f;
+		Box->BodyInstance.SetMassOverride(BoxMassKg, true);
+		Box->SetSimulatePhysics(true);
+		Box->RegisterComponent();
+		ClusterBoxes.Add(Box);
+		ClusterBoxLocalLocations.Add(LocalLocation);
+		ClusterBoxExtents.Add(BoxExtent);
+		ClusterBoxMasses.Add(BoxMassKg);
+	};
+
+	AddBox(TEXT("ClusterBoxFront"), FVector(HalfX, 0.0f, 0.0f));
+	AddBox(TEXT("ClusterBoxRear"), FVector(-HalfX, 0.0f, 0.0f));
+}
+
+void ACirrovaTestVehicle::AddClusterBoxesToCluster()
+{
+	if (!ClusterRoot) { return; }
+
+	const FTransform RootTM = ClusterRoot->GetComponentTransform();
+	for (int32 Index = 0; Index < ClusterBoxes.Num(); ++Index)
+	{
+		UBoxComponent* Box = ClusterBoxes[Index];
+		if (!Box) { continue; }
+		Box->SetBoxExtent(ClusterBoxExtents[Index]);
+		const FTransform BoxTM(RootTM.GetRotation(), RootTM.TransformPosition(ClusterBoxLocalLocations[Index]));
+		Box->SetWorldTransform(BoxTM, false, nullptr, ETeleportType::ResetPhysics);
+		// 已模拟的组件再次 SetSimulatePhysics(true) 会解绑附件；保持初始模拟设置即可。
+		if (!Box->IsSimulatingPhysics()) { Box->SetSimulatePhysics(true); }
+		Box->SetMassOverrideInKg(NAME_None, ClusterBoxMasses[Index], true);
+		if (FBodyInstance* BoxBody = Box->GetBodyInstance())
+		{
+			BoxBody->SetBodyTransform(BoxTM, ETeleportType::ResetPhysics, false);
+		}
+		Box->SetPhysicsLinearVelocity(FVector::ZeroVector);
+		Box->SetPhysicsAngularVelocityInDegrees(FVector::ZeroVector);
+	}
+	for (UBoxComponent* Box : ClusterBoxes)
+	{
+		if (!Box) { continue; }
+		// 单粒子物理对象的 BodyIndex 默认为 INDEX_NONE；AddComponentToCluster 按该索引归档子件。
+		if (Chaos::FPhysicsObject* Object = Box->GetPhysicsObjectById(0))
+		{
+			Object->SetBodyIndex(0);
+		}
+		ClusterRoot->AddComponentToCluster(Box, {0}, true);
+	}
+
+	ClusterRoot->SetReportedMassKg(FMath::Max(ChassisMassKg, 1.0f));
+	ClusterRoot->BodyInstance.SleepFamily = ESleepFamily::Custom;
+	ClusterRoot->BodyInstance.CustomSleepThresholdMultiplier = 0.0f;
+	ClusterRoot->SetSimulatePhysics(true);
+	ClusterRoot->SetPhysicsLinearVelocity(FVector::ZeroVector);
+	ClusterRoot->SetPhysicsAngularVelocityInDegrees(FVector::ZeroVector);
+	ClusterRoot->WakeAllRigidBodies();
+}
+
+void ACirrovaTestVehicle::RecreateClusterUnionPhysics()
+{
+	if (!UsesClusterUnionRoot()) { return; }
+
+	// 先释放载具组件的旧约束与调度器注册，再重建集群根物理状态（新粒子身份），
+	// 重新加入子盒体后重建组件物理状态以把悬挂/轮胎约束重绑到新粒子。
+	if (Vehicle) { Vehicle->OnDestroyPhysicsState(); }
+	ClusterRoot->RecreatePhysicsState();
+	AddClusterBoxesToCluster();
+	if (Vehicle) { Vehicle->OnCreatePhysicsState(); }
+}
+
+UPrimitiveComponent* ACirrovaTestVehicle::GetChassis() const
+{
+	return UsesClusterUnionRoot()
+		? static_cast<UPrimitiveComponent*>(ClusterRoot.Get())
+		: Chassis.Get();
 }
 
 void ACirrovaTestVehicle::SetInputs(
@@ -151,32 +326,40 @@ void ACirrovaTestVehicle::SetHandbrake(const float Value) const
 
 void ACirrovaTestVehicle::ZeroMotion() const
 {
-	if (!Chassis) { return; }
+	UPrimitiveComponent* Root = GetChassis();
+	if (!Root) { return; }
 
-	Chassis->SetPhysicsLinearVelocity(FVector::ZeroVector);
-	Chassis->SetPhysicsAngularVelocityInDegrees(FVector::ZeroVector);
+	Root->SetPhysicsLinearVelocity(FVector::ZeroVector);
+	Root->SetPhysicsAngularVelocityInDegrees(FVector::ZeroVector);
 }
 
 void ACirrovaTestVehicle::SetHorizontalVelocity(const FVector& Velocity) const
 {
-	if (!Chassis) { return; }
+	UPrimitiveComponent* Root = GetChassis();
+	if (!Root) { return; }
 
-	Chassis->SetPhysicsLinearVelocity(FVector(Velocity.X, Velocity.Y, 0.0f));
-	Chassis->SetPhysicsAngularVelocityInDegrees(FVector::ZeroVector);
+	Root->SetPhysicsLinearVelocity(FVector(Velocity.X, Velocity.Y, 0.0f));
+	Root->SetPhysicsAngularVelocityInDegrees(FVector::ZeroVector);
 }
 
 void ACirrovaTestVehicle::KeepAwake() const
 {
-	if (Chassis) { Chassis->WakeRigidBody(); }
+	UPrimitiveComponent* Root = GetChassis();
+	if (Root) { Root->WakeAllRigidBodies(); }
 }
 
 float ACirrovaTestVehicle::GetChassisMass() const
 {
-	return Chassis ? Chassis->GetMass() : 0.0f;
+	const UPrimitiveComponent* Root = GetChassis();
+	return Root ? Root->GetMass() : 0.0f;
 }
 
 float ACirrovaTestVehicle::GetBodyMass() const
 {
-	const FBodyInstance* BodyInstance = Chassis ? Chassis->GetBodyInstance() : nullptr;
+	const UPrimitiveComponent* Root = GetChassis();
+	if (!Root) { return 0.0f; }
+	if (UsesClusterUnionRoot()) { return Root->GetMass(); }
+
+	const FBodyInstance* BodyInstance = Root->GetBodyInstance();
 	return BodyInstance ? BodyInstance->GetBodyMass() : 0.0f;
 }
