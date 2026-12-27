@@ -384,6 +384,8 @@ namespace
 					}
 				}
 			}
+			AddCheck(Harness.GetVehicleCount() == TotalVehicles,
+				FString::Printf(TEXT("台阶测试载具数 %d != %d"), Harness.GetVehicleCount(), TotalVehicles));
 		}
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override

@@ -31,8 +31,9 @@ namespace
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override
 		{
-			UCirrovaVehicleComponent* Vehicle = Harness.GetVehicle(0) ? Harness.GetVehicle(0)->GetVehicleComponent() : nullptr;
-			if (!Vehicle) { return; }
+			ACirrovaTestVehicle* TestVehicle = Harness.GetVehicle(0);
+			UCirrovaVehicleComponent* Vehicle = TestVehicle ? TestVehicle->GetVehicleComponent() : nullptr;
+			if (!Vehicle) { Fail(TEXT("生命周期测试载具组件丢失")); return; }
 
 			if (!bDestroyed && Elapsed >= 0.4f)
 			{
@@ -83,7 +84,7 @@ namespace
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f), Setup);
 			ACirrovaTestVehicle* TestVehicle = Harness.GetVehicle(0);
 			UCirrovaVehicleComponent* Vehicle = TestVehicle ? TestVehicle->GetVehicleComponent() : nullptr;
-			if (!TestVehicle || !Vehicle) { return; }
+			if (!TestVehicle || !Vehicle) { Fail(TEXT("声音测试载具创建失败")); return; }
 
 			Audio = NewObject<UAudioComponent>(TestVehicle, TEXT("CirrovaTestAudio"));
 			if (Audio)
@@ -92,6 +93,11 @@ namespace
 				Audio->bAutoActivate = false;
 				Audio->RegisterComponent();
 			}
+			else
+			{
+				Fail(TEXT("声音测试音频组件创建失败"));
+				return;
+			}
 			Sound = NewObject<UCirrovaVehicleSoundComponent>(TestVehicle, TEXT("CirrovaTestSound"));
 			if (Sound)
 			{
@@ -99,6 +105,11 @@ namespace
 				Sound->AudioComponentReference.OverrideComponent = Audio;
 				Sound->bAutoPlay = false;
 				Sound->RegisterComponent();
+			}
+			else
+			{
+				Fail(TEXT("声音测试组件创建失败"));
+				return;
 			}
 			if (Sound && Audio)
 			{
@@ -109,8 +120,9 @@ namespace
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override
 		{
-			UCirrovaVehicleComponent* Vehicle = Harness.GetVehicle(0) ? Harness.GetVehicle(0)->GetVehicleComponent() : nullptr;
-			if (!Vehicle || !Sound) { return; }
+			ACirrovaTestVehicle* TestVehicle = Harness.GetVehicle(0);
+			UCirrovaVehicleComponent* Vehicle = TestVehicle ? TestVehicle->GetVehicleComponent() : nullptr;
+			if (!Vehicle || !Sound) { if (Elapsed > 2.0f) { Fail(TEXT("声音测试夹具丢失")); } return; }
 			if (!bDriving && Elapsed >= 0.2f)
 			{
 				bDriving = true;
@@ -154,15 +166,23 @@ namespace
 			Harness.SpawnGround(Ground);
 			FCirrovaTestVehicleSetup Setup;
 			Setup.bEnableAerodynamics = false;
-			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f), Setup);
-			Harness.GetVehicle(0)->SetInputs(0.6f, 0.1f, 0.0f, 1);
+			ACirrovaTestVehicle* TestVehicle = Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f), Setup);
+			if (TestVehicle)
+			{
+				TestVehicle->SetInputs(0.6f, 0.1f, 0.0f, 1);
+			}
+			else
+			{
+				Fail(TEXT("无法创建遥测测试载具"));
+			}
 		}
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override
 		{
 			if (Elapsed < 1.0f) { return; }
-			UCirrovaVehicleComponent* Vehicle = Harness.GetVehicle(0)->GetVehicleComponent();
-			if (!Vehicle) { return; }
+			ACirrovaTestVehicle* TestVehicle = Harness.GetVehicle(0);
+			UCirrovaVehicleComponent* Vehicle = TestVehicle ? TestVehicle->GetVehicleComponent() : nullptr;
+			if (!Vehicle) { Fail(TEXT("遥测测试载具组件丢失")); return; }
 			const FCirrovaVehicleTelemetry Telemetry = Vehicle->GetVehicleTelemetry();
 			AddMetric(TEXT("telemetry_speed_kmh"), Telemetry.SpeedKmh);
 			AddMetric(TEXT("telemetry_rpm"), Telemetry.EngineRPM);
@@ -207,8 +227,9 @@ namespace
 		void OnTick(FCirrovaTestHarness& Harness, float) override
 		{
 			if (Elapsed < 0.5f) { return; }
-			UCirrovaVehicleComponent* Vehicle = Harness.GetVehicle(0)->GetVehicleComponent();
-			if (!Vehicle) { return; }
+			ACirrovaTestVehicle* TestVehicle = Harness.GetVehicle(0);
+			UCirrovaVehicleComponent* Vehicle = TestVehicle ? TestVehicle->GetVehicleComponent() : nullptr;
+			if (!Vehicle) { Fail(TEXT("诊断测试载具组件丢失")); return; }
 			UWorld* World = Harness.GetWorld();
 			const int32 Count = UCirrovaDiagnostics::GetRegisteredVehicleCount(World);
 			const int32 ActiveConstraints = UCirrovaDiagnostics::GetActiveWheelConstraintCount(World);
@@ -271,8 +292,9 @@ namespace
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override
 		{
-			UCirrovaVehicleComponent* Vehicle = Harness.GetVehicle(0)->GetVehicleComponent();
-			if (!Vehicle) { return; }
+			ACirrovaTestVehicle* TestVehicle = Harness.GetVehicle(0);
+			UCirrovaVehicleComponent* Vehicle = TestVehicle ? TestVehicle->GetVehicleComponent() : nullptr;
+			if (!Vehicle) { Fail(TEXT("脉冲测试载具组件丢失")); return; }
 
 			if (!bObservedSolverDt && Elapsed >= 0.2f)
 			{
@@ -328,16 +350,20 @@ namespace
 				TempState.Records = SnapshotA.Records;
 				FCirrovaNetworkStateRecord PulseRecord;
 				const uint32 PulseHash = CirrovaNetworkStableKeyHash(TEXT("Runtime.Pulses"));
-				AddCheck(CirrovaFindNetworkStateRecord(TempState, PulseHash, PulseRecord),
-					TEXT("T79 快照缺少 Runtime.Pulses 记录"));
-				PulseRecord.Values[0] = 1.0f;
-				PulseRecord.Values[1] = 0.0f;
-				PulseRecord.Values[2] = 0.0f;
-				CirrovaSetNetworkStateRecord(TempState, PulseRecord);
+				const bool bFoundPulse = CirrovaFindNetworkStateRecord(TempState, PulseHash, PulseRecord);
+				AddCheck(bFoundPulse, TEXT("T79 快照缺少 Runtime.Pulses 记录"));
+				if (bFoundPulse)
+				{
+					PulseRecord.Values[0] = 1.0f;
+					PulseRecord.Values[1] = 0.0f;
+					PulseRecord.Values[2] = 0.0f;
+					CirrovaSetNetworkStateRecord(TempState, PulseRecord);
+				}
 				FCirrovaStateSnapshot RestoreSnapshot = SnapshotA;
 				RestoreSnapshot.Records = TempState.Records;
 				FString RestoreError;
-				AddCheck(Vehicle->TryRestoreStateSnapshot(RestoreSnapshot, &RestoreError),
+				const bool bRestored = Vehicle->TryRestoreStateSnapshot(RestoreSnapshot, &RestoreError);
+				AddCheck(bRestored,
 					FString::Printf(TEXT("T79 恢复 ClearAfterConsumed 快照失败：%s"), *RestoreError));
 			}
 			if (!bRestoreConsumedChecked && Elapsed >= 2.2f)
@@ -352,9 +378,10 @@ namespace
 				TempStateB.Records = SnapshotB.Records;
 				FCirrovaNetworkStateRecord PulseRecordB;
 				const uint32 PulseHash = CirrovaNetworkStableKeyHash(TEXT("Runtime.Pulses"));
-				AddCheck(CirrovaFindNetworkStateRecord(TempStateB, PulseHash, PulseRecordB),
-					TEXT("T79 恢复后快照缺少 Runtime.Pulses 记录"));
-				AddCheck(PulseRecordB.Values[0] == 0.0f && PulseRecordB.Values[1] == 0.0f && PulseRecordB.Values[2] == 0.0f,
+				const bool bFoundPulseB = CirrovaFindNetworkStateRecord(TempStateB, PulseHash, PulseRecordB);
+				AddCheck(bFoundPulseB, TEXT("T79 恢复后快照缺少 Runtime.Pulses 记录"));
+				AddCheck(bFoundPulseB
+					&& PulseRecordB.Values[0] == 0.0f && PulseRecordB.Values[1] == 0.0f && PulseRecordB.Values[2] == 0.0f,
 					TEXT("ClearAfterConsumed 脉冲消费后状态记录未清零"));
 			}
 			if (bRestoreConsumedChecked && Elapsed >= 2.5f)

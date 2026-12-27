@@ -135,13 +135,17 @@ namespace
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, 0.0f), Setup);
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, 16.0f), Setup);
 
-			if (UCirrovaVehicleComponent* Vehicle0 = Harness.GetVehicle(0)->GetVehicleComponent())
+			ACirrovaTestVehicle* Vehicle0 = Harness.GetVehicle(0);
+			ACirrovaTestVehicle* Vehicle1 = Harness.GetVehicle(1);
+			ACirrovaTestVehicle* Vehicle2 = Harness.GetVehicle(2);
+			if (!Vehicle0 || !Vehicle1 || !Vehicle2) { Fail(TEXT("确定性测试载具创建失败")); return; }
+			if (UCirrovaVehicleComponent* Component0 = Vehicle0->GetVehicleComponent())
 			{
-				Vehicle0->StartInputRecording();
+				Component0->StartInputRecording();
 			}
-			Harness.GetVehicle(0)->SetInputs(0.6f, 0.15f, 0.0f, 1);
-			Harness.GetVehicle(1)->SetInputs(0.6f, 0.15f, 0.0f, 1);
-			Harness.GetVehicle(2)->SetInputs(0.0f, 0.0f, 0.0f, 1);
+			Vehicle0->SetInputs(0.6f, 0.15f, 0.0f, 1);
+			Vehicle1->SetInputs(0.6f, 0.15f, 0.0f, 1);
+			Vehicle2->SetInputs(0.0f, 0.0f, 0.0f, 1);
 		}
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override
@@ -149,8 +153,11 @@ namespace
 			if (!bPlaybackStarted && Elapsed >= 1.0f)
 			{
 				bPlaybackStarted = true;
-				UCirrovaVehicleComponent* Vehicle0 = Harness.GetVehicle(0)->GetVehicleComponent();
-				UCirrovaVehicleComponent* Vehicle2 = Harness.GetVehicle(2)->GetVehicleComponent();
+				ACirrovaTestVehicle* Vehicle0Actor = Harness.GetVehicle(0);
+				ACirrovaTestVehicle* Vehicle2Actor = Harness.GetVehicle(2);
+				UCirrovaVehicleComponent* Vehicle0 = Vehicle0Actor ? Vehicle0Actor->GetVehicleComponent() : nullptr;
+				UCirrovaVehicleComponent* Vehicle2 = Vehicle2Actor ? Vehicle2Actor->GetVehicleComponent() : nullptr;
+				if (!Vehicle0 || !Vehicle2) { Fail(TEXT("确定性测试载具组件丢失")); return; }
 				Vehicle0->StopInputRecording();
 				RecordedCount = Vehicle0->GetRecordedFrameCount();
 				AddCheck(RecordedCount > 20, FString::Printf(TEXT("录制帧数过少 %d"), RecordedCount));
@@ -206,8 +213,10 @@ namespace
 			Harness.SpawnGround(Ground);
 			FCirrovaTestVehicleSetup Setup;
 			Setup.bEnableAerodynamics = false;
-			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f), Setup);
-			Harness.GetVehicle(0)->SetInputs(0.8f, 0.0f, 0.0f, 1);
+			if (ACirrovaTestVehicle* TestVehicle = Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f), Setup))
+			{
+				TestVehicle->SetInputs(0.8f, 0.0f, 0.0f, 1);
+			}
 
 			// 纯函数：分母守卫与时间戳插值。
 			AddCheck(FMath::IsNearlyEqual(CirrovaOutput::ComputeInterpolationAlpha(0.0f, 0.0f, 0.02f, 0.016f), 0.0f), TEXT("分母 0 未返回 0"));
@@ -218,7 +227,9 @@ namespace
 		void OnTick(FCirrovaTestHarness& Harness, float) override
 		{
 			if (Elapsed < 0.5f) { return; }
-			UCirrovaVehicleComponent* Vehicle = Harness.GetVehicle(0)->GetVehicleComponent();
+			ACirrovaTestVehicle* TestVehicle = Harness.GetVehicle(0);
+			UCirrovaVehicleComponent* Vehicle = TestVehicle ? TestVehicle->GetVehicleComponent() : nullptr;
+			if (!Vehicle) { Fail(TEXT("输出插值测试载具组件丢失")); return; }
 			const TArray<FCirrovaInterpolatedWheelState>& Interp = Vehicle->GetInterpolatedWheelStates();
 			const TArray<FCirrovaWheelState>& Raw = Vehicle->GetWheelStates();
 			AddCheck(Raw.Num() == 4, TEXT("原始轮状态数量不为 4"));
@@ -276,15 +287,23 @@ namespace
 			};
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, 8.0f), ZeroRPM);
 
-			Harness.GetVehicle(0)->SetInputs(1.0f, 0.0f, 0.0f, 1);
-			Harness.GetVehicle(1)->SetInputs(1.0f, 0.0f, 0.0f, 1);
+			for (int32 Index = 0; Index < 2; ++Index)
+			{
+				if (ACirrovaTestVehicle* Vehicle = Harness.GetVehicle(Index))
+				{
+					Vehicle->SetInputs(1.0f, 0.0f, 0.0f, 1);
+				}
+			}
 		}
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override
 		{
 			if (Elapsed < 1.2f) { return; }
-			UCirrovaVehicleComponent* MotorVehicle = Harness.GetVehicle(0)->GetVehicleComponent();
-			UCirrovaVehicleComponent* ZeroVehicle = Harness.GetVehicle(1)->GetVehicleComponent();
+			ACirrovaTestVehicle* MotorActor = Harness.GetVehicle(0);
+			ACirrovaTestVehicle* ZeroActor = Harness.GetVehicle(1);
+			UCirrovaVehicleComponent* MotorVehicle = MotorActor ? MotorActor->GetVehicleComponent() : nullptr;
+			UCirrovaVehicleComponent* ZeroVehicle = ZeroActor ? ZeroActor->GetVehicleComponent() : nullptr;
+			if (!MotorVehicle) { Fail(TEXT("电机测试载具组件丢失")); return; }
 			const float MotorSpeed = LatestSpeedMps(Harness, 0);
 			const float ZeroSpeed = LatestSpeedMps(Harness, 1);
 			AddMetric(TEXT("motor_speed"), MotorSpeed);
@@ -328,21 +347,33 @@ namespace
 				);
 			}
 			// v0 默认接合；v1 踩下离合分离；v2 先分离后接合；v3 离合 NaN。
-			Harness.GetVehicle(0)->SetInputs(1.0f, 0.0f, 0.0f, 1);
-			Harness.GetVehicle(1)->SetInputs(1.0f, 0.0f, 0.0f, 1);
-			Harness.GetVehicle(1)->GetVehicleComponent()->SetClutch(1.0f);
-			Harness.GetVehicle(2)->SetInputs(1.0f, 0.0f, 0.0f, 1);
-			Harness.GetVehicle(2)->GetVehicleComponent()->SetClutch(1.0f);
-			Harness.GetVehicle(3)->SetInputs(1.0f, 0.0f, 0.0f, 1);
-			Harness.GetVehicle(3)->GetVehicleComponent()->SetClutch(FMath::Sqrt(-1.0f));
+			for (int32 Index = 0; Index < 4; ++Index)
+			{
+				ACirrovaTestVehicle* Vehicle = Harness.GetVehicle(Index);
+				if (!Vehicle || !Vehicle->GetVehicleComponent())
+				{
+					Fail(TEXT("离合测试载具创建失败"));
+					return;
+				}
+				Vehicle->SetInputs(1.0f, 0.0f, 0.0f, 1);
+				if (Index == 1 || Index == 2) { Vehicle->GetVehicleComponent()->SetClutch(1.0f); }
+				if (Index == 3) { Vehicle->GetVehicleComponent()->SetClutch(FMath::Sqrt(-1.0f)); }
+			}
 		}
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override
 		{
+			ACirrovaTestVehicle* EngagedActor = Harness.GetVehicle(0);
+			ACirrovaTestVehicle* DisengagedActor = Harness.GetVehicle(1);
+			ACirrovaTestVehicle* ReleasedActor = Harness.GetVehicle(2);
+			UCirrovaVehicleComponent* Engaged = EngagedActor ? EngagedActor->GetVehicleComponent() : nullptr;
+			UCirrovaVehicleComponent* Disengaged = DisengagedActor ? DisengagedActor->GetVehicleComponent() : nullptr;
+			UCirrovaVehicleComponent* Released = ReleasedActor ? ReleasedActor->GetVehicleComponent() : nullptr;
+			if (!Engaged || !Disengaged || !Released) { Fail(TEXT("离合测试载具组件丢失")); return; }
 			if (!bEngaged && Elapsed >= 0.6f)
 			{
 				bEngaged = true;
-				Harness.GetVehicle(2)->GetVehicleComponent()->SetClutch(0.0f);
+				Released->SetClutch(0.0f);
 			}
 			if (Elapsed < 1.6f) { return; }
 
@@ -350,19 +381,18 @@ namespace
 			const float DisengagedSpeed = LatestSpeedMps(Harness, 1);
 			const float ReleasedSpeed = LatestSpeedMps(Harness, 2);
 			const float NaNSpeed = LatestSpeedMps(Harness, 3);
-			UCirrovaVehicleComponent* Disengaged = Harness.GetVehicle(1)->GetVehicleComponent();
 			AddMetric(TEXT("engaged_speed"), EngagedSpeed);
 			AddMetric(TEXT("disengaged_speed"), DisengagedSpeed);
 			AddMetric(TEXT("released_speed"), ReleasedSpeed);
 			AddMetric(TEXT("nan_clutch_speed"), NaNSpeed);
 			AddMetric(TEXT("disengaged_rpm"), Disengaged->GetVehicleTelemetry().EngineRPM);
-			AddMetric(TEXT("engaged_clutch"), Harness.GetVehicle(0)->GetVehicleComponent()->GetClutchEngagement());
+			AddMetric(TEXT("engaged_clutch"), Engaged->GetClutchEngagement());
 
 			AddCheck(EngagedSpeed > 1.0f, FString::Printf(TEXT("默认接合未驱动 %.3f"), EngagedSpeed));
 			AddCheck(DisengagedSpeed < 0.1f, FString::Printf(TEXT("分离后车辆仍移动 %.3f"), DisengagedSpeed));
 			AddCheck(Disengaged->GetVehicleTelemetry().EngineRPM > 1000.0f, TEXT("分离后引擎未自由升速"));
 			AddCheck(Disengaged->GetClutchEngagement() < 0.05f, TEXT("分离时接合量未降低"));
-			AddCheck(FMath::IsNearlyEqual(Harness.GetVehicle(0)->GetVehicleComponent()->GetClutchEngagement(), 1.0f, 0.01f), TEXT("默认接合量不是 1"));
+			AddCheck(FMath::IsNearlyEqual(Engaged->GetClutchEngagement(), 1.0f, 0.01f), TEXT("默认接合量不是 1"));
 			AddCheck(ReleasedSpeed > 0.5f, FString::Printf(TEXT("重新接合未驱动 %.3f"), ReleasedSpeed));
 			AddCheck(NaNSpeed > 0.5f && FMath::IsFinite(NaNSpeed), TEXT("NaN 离合输入未按中性值处理"));
 			Complete(TEXT("离合器接合/分离/NaN 清洗通过"));
@@ -402,14 +432,18 @@ namespace
 				Vehicle.GearChangeTime = 0.1f;
 				Vehicle.bAutoReverse = true;
 			};
-			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, -10.0f), Auto);
-			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, 10.0f), Auto);
+			ACirrovaTestVehicle* AutoVehicle0 = Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, -10.0f), Auto);
+			ACirrovaTestVehicle* AutoVehicle1 = Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, 10.0f), Auto);
+			if (!AutoVehicle0 || !AutoVehicle1) { Fail(TEXT("自动变速箱测试载具创建失败")); return; }
 
-			Harness.GetVehicle(0)->SetInputs(1.0f, 0.0f, 0.0f, 1);
-			Harness.GetVehicle(1)->SetInputs(0.0f, 0.0f, 0.0f, 1);
-			Harness.GetVehicle(1)->GetVehicleComponent()->SetReverse(true);
+			AutoVehicle0->SetInputs(1.0f, 0.0f, 0.0f, 1);
+			AutoVehicle1->SetInputs(0.0f, 0.0f, 0.0f, 1);
+			if (UCirrovaVehicleComponent* Vehicle1 = AutoVehicle1->GetVehicleComponent())
+			{
+				Vehicle1->SetReverse(true);
+			}
 
-			if (UCirrovaVehicleComponent* Vehicle0 = Harness.GetVehicle(0)->GetVehicleComponent())
+			if (UCirrovaVehicleComponent* Vehicle0 = AutoVehicle0->GetVehicleComponent())
 			{
 				Vehicle0->OnGearShiftedNative.AddLambda([this](const int32 OldGear, const int32 NewGear)
 				{
@@ -420,8 +454,11 @@ namespace
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override
 		{
-			UCirrovaVehicleComponent* Vehicle0 = Harness.GetVehicle(0)->GetVehicleComponent();
-			UCirrovaVehicleComponent* Vehicle1 = Harness.GetVehicle(1)->GetVehicleComponent();
+			ACirrovaTestVehicle* AutoActor0 = Harness.GetVehicle(0);
+			ACirrovaTestVehicle* AutoActor1 = Harness.GetVehicle(1);
+			UCirrovaVehicleComponent* Vehicle0 = AutoActor0 ? AutoActor0->GetVehicleComponent() : nullptr;
+			UCirrovaVehicleComponent* Vehicle1 = AutoActor1 ? AutoActor1->GetVehicleComponent() : nullptr;
+			if (!Vehicle0 || !Vehicle1) { Fail(TEXT("自动变速箱测试载具组件丢失")); return; }
 			MaxGear = FMath::Max(MaxGear, Vehicle0->GetCurrentGear());
 			bSawShifting |= Vehicle0->IsShifting();
 			AddMetric(TEXT("max_gear"), MaxGear);
@@ -470,9 +507,8 @@ namespace
 			{
 				Vehicle.ReverseGearRatios = {0.3f};
 			};
-			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, -12.0f), ReverseSetup);
-			Harness.GetVehicle(0)->SetInputs(0.8f, 0.0f, 0.0f, 0);
-			Harness.GetVehicle(0)->GetVehicleComponent()->SetGearInput(-1);
+			ACirrovaTestVehicle* ReverseActor = Harness.SpawnVehicle(
+				Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, -12.0f), ReverseSetup);
 
 			FCirrovaTestVehicleSetup ShiftSetup;
 			ShiftSetup.bEnableAerodynamics = false;
@@ -480,55 +516,75 @@ namespace
 			{
 				Vehicle.GearChangeTime = 0.3f;
 			};
-			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, 0.0f), ShiftSetup);
-			Harness.GetVehicle(1)->GetVehicleComponent()->SetGearInput(2);
+			ACirrovaTestVehicle* ShiftActor = Harness.SpawnVehicle(
+				Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, 0.0f), ShiftSetup);
 
 			FCirrovaTestVehicleSetup NeutralSetup;
 			NeutralSetup.bEnableAerodynamics = false;
-			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, 12.0f), NeutralSetup);
-			Harness.GetVehicle(2)->SetInputs(0.8f, 0.0f, 0.0f, 1);
+			ACirrovaTestVehicle* NeutralActor = Harness.SpawnVehicle(
+				Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, 12.0f), NeutralSetup);
 
-			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, 24.0f), ShiftSetup);
-			Harness.GetVehicle(3)->GetVehicleComponent()->SetGearInput(99);
+			ACirrovaTestVehicle* ClampedActor = Harness.SpawnVehicle(
+				Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, 24.0f), ShiftSetup);
+			if (!ReverseActor || !ShiftActor || !NeutralActor || !ClampedActor)
+			{
+				Fail(TEXT("手动变速箱测试载具创建失败"));
+				return;
+			}
+			ReverseActor->SetInputs(0.8f, 0.0f, 0.0f, 0);
+			if (UCirrovaVehicleComponent* Reverse = ReverseActor->GetVehicleComponent()) { Reverse->SetGearInput(-1); }
+			if (UCirrovaVehicleComponent* Shift = ShiftActor->GetVehicleComponent()) { Shift->SetGearInput(2); }
+			NeutralActor->SetInputs(0.8f, 0.0f, 0.0f, 1);
+			if (UCirrovaVehicleComponent* Clamped = ClampedActor->GetVehicleComponent()) { Clamped->SetGearInput(99); }
 		}
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override
 		{
+			ACirrovaTestVehicle* ReverseActor = Harness.GetVehicle(0);
+			ACirrovaTestVehicle* ShiftActor = Harness.GetVehicle(1);
+			ACirrovaTestVehicle* NeutralActor = Harness.GetVehicle(2);
+			ACirrovaTestVehicle* ClampedActor = Harness.GetVehicle(3);
+			UCirrovaVehicleComponent* ReverseVehicle = ReverseActor ? ReverseActor->GetVehicleComponent() : nullptr;
+			UCirrovaVehicleComponent* Shifting = ShiftActor ? ShiftActor->GetVehicleComponent() : nullptr;
+			UCirrovaVehicleComponent* NeutralVehicle = NeutralActor ? NeutralActor->GetVehicleComponent() : nullptr;
+			UCirrovaVehicleComponent* ClampedVehicle = ClampedActor ? ClampedActor->GetVehicleComponent() : nullptr;
+			if (!ReverseVehicle || !Shifting || !NeutralVehicle || !ClampedVehicle)
+			{
+				Fail(TEXT("手动变速箱测试载具组件丢失"));
+				return;
+			}
 			if (!bNeutralRequested && Elapsed >= 0.8f)
 			{
 				bNeutralRequested = true;
 				SpeedBeforeNeutral = LatestSpeedMps(Harness, 2);
-				Harness.GetVehicle(2)->GetVehicleComponent()->ResetTransmissionToNeutral();
+				NeutralVehicle->ResetTransmissionToNeutral();
 			}
 			if (!bEarlyChecked && Elapsed >= 0.12f)
 			{
 				bEarlyChecked = true;
-				UCirrovaVehicleComponent* Shifting = Harness.GetVehicle(1)->GetVehicleComponent();
 				AddCheck(Shifting->IsShifting(), TEXT("换挡过渡期未报告换挡中"));
 				AddCheck(Shifting->GetCurrentGear() == 0, TEXT("换挡过渡期当前挡位应为空挡"));
 			}
 			if (!bLateChecked && Elapsed >= 0.7f)
 			{
 				bLateChecked = true;
-				AddCheck(Harness.GetVehicle(1)->GetVehicleComponent()->GetCurrentGear() == 2, TEXT("换挡过渡结束未进入 2 挡"));
+				AddCheck(Shifting->GetCurrentGear() == 2, TEXT("换挡过渡结束未进入 2 挡"));
 			}
 			if (Elapsed < 1.6f) { return; }
 
-			UCirrovaVehicleComponent* ReverseVehicle = Harness.GetVehicle(0)->GetVehicleComponent();
-			const float ReverseDisp = DisplacementM(Harness, 0, ReverseVehicle->GetOwner()->GetActorForwardVector());
+			const float ReverseDisp = DisplacementM(
+				Harness, 0, ReverseVehicle->GetOwner() ? ReverseVehicle->GetOwner()->GetActorForwardVector() : FVector::ForwardVector);
 			AddMetric(TEXT("reverse_disp_m"), ReverseDisp);
 			AddMetric(TEXT("reverse_gear"), ReverseVehicle->GetCurrentGear());
 			AddCheck(ReverseVehicle->GetCurrentGear() == -1, TEXT("手动倒挡未进入 -1"));
 			AddCheck(ReverseVehicle->IsReversing(), TEXT("倒挡 IsReversing 为假"));
 			AddCheck(ReverseDisp < -0.3f, FString::Printf(TEXT("倒挡行驶方向错误：%.3f m"), ReverseDisp));
 
-			UCirrovaVehicleComponent* NeutralVehicle = Harness.GetVehicle(2)->GetVehicleComponent();
 			AddMetric(TEXT("neutral_gear"), NeutralVehicle->GetCurrentGear());
 			AddCheck(NeutralVehicle->GetCurrentGear() == 0, FString::Printf(TEXT("空挡复位未回到空挡：%d"), NeutralVehicle->GetCurrentGear()));
 			AddCheck(LatestSpeedMps(Harness, 2) <= SpeedBeforeNeutral + 0.05f,
 				FString::Printf(TEXT("空挡后仍持续加速 %.2f -> %.2f"), SpeedBeforeNeutral, LatestSpeedMps(Harness, 2)));
 
-			UCirrovaVehicleComponent* ClampedVehicle = Harness.GetVehicle(3)->GetVehicleComponent();
 			AddMetric(TEXT("clamped_gear"), ClampedVehicle->GetCurrentGear());
 			AddCheck(ClampedVehicle->GetCurrentGear() <= 4 && ClampedVehicle->GetCurrentGear() >= 1, TEXT("越界挡位未钳制到有效范围"));
 			Complete(TEXT("手动倒挡/换挡时间/空挡复位/越界钳制通过"));
@@ -576,14 +632,16 @@ namespace
 					Vehicle.WheelConfigs[Index].AxleIndex = Index < 2 ? 0 : 1;
 				}
 			};
-			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f), Setup);
-			Harness.GetVehicle(0)->SetInputs(0.25f, 0.0f, 0.0f, 1);
+			ACirrovaTestVehicle* TestVehicle = Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f), Setup);
+			if (TestVehicle) { TestVehicle->SetInputs(0.25f, 0.0f, 0.0f, 1); }
 		}
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override
 		{
 			if (Elapsed < 1.2f) { return; }
-			UCirrovaVehicleComponent* Vehicle = Harness.GetVehicle(0)->GetVehicleComponent();
+			ACirrovaTestVehicle* TestVehicle = Harness.GetVehicle(0);
+			UCirrovaVehicleComponent* Vehicle = TestVehicle ? TestVehicle->GetVehicleComponent() : nullptr;
+			if (!Vehicle) { Fail(TEXT("轴配置测试载具组件丢失")); return; }
 			const TArray<FCirrovaWheelState>& Wheels = Vehicle->GetWheelStates();
 			if (Wheels.Num() != 4)
 			{
@@ -645,7 +703,10 @@ namespace
 				Vehicle.SetEngineEnabled(false);
 			};
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, 4.0f), Disabled);
-			Harness.GetVehicle(3)->SetInputs(1.0f, 0.0f, 0.0f, 1);
+			if (ACirrovaTestVehicle* DisabledVehicle = Harness.GetVehicle(3))
+			{
+				DisabledVehicle->SetInputs(1.0f, 0.0f, 0.0f, 1);
+			}
 
 			FCirrovaTestVehicleSetup RevRate;
 			RevRate.bEnableAerodynamics = false;
@@ -655,7 +716,10 @@ namespace
 				Vehicle.EngineRevUpRateRPM = 1000.0f;
 			};
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, 12.0f), RevRate);
-			Harness.GetVehicle(4)->SetInputs(1.0f, 0.0f, 0.0f, 0);
+			if (ACirrovaTestVehicle* RevVehicle = Harness.GetVehicle(4))
+			{
+				RevVehicle->SetInputs(1.0f, 0.0f, 0.0f, 0);
+			}
 
 			FCirrovaTestVehicleSetup Clamped;
 			Clamped.bEnableAerodynamics = false;
@@ -668,11 +732,17 @@ namespace
 				Vehicle.bClampEngineMaxOmega = true;
 			};
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, 20.0f), Clamped);
-			Harness.GetVehicle(5)->SetInputs(1.0f, 0.0f, 0.0f, 0);
+			if (ACirrovaTestVehicle* ClampedVehicle = Harness.GetVehicle(5))
+			{
+				ClampedVehicle->SetInputs(1.0f, 0.0f, 0.0f, 0);
+			}
 
 			for (int32 Index = 0; Index < 4; ++Index)
 			{
-				Harness.GetVehicle(Index)->SetInputs(0.0f, 0.0f, 0.0f, 1);
+				if (ACirrovaTestVehicle* Vehicle = Harness.GetVehicle(Index))
+				{
+					Vehicle->SetInputs(0.0f, 0.0f, 0.0f, 1);
+				}
 			}
 		}
 
@@ -681,16 +751,24 @@ namespace
 			if (!bBrakeApplied && Elapsed >= 0.8f)
 			{
 				bBrakeApplied = true;
-				Harness.GetVehicle(2)->SetInputs(0.0f, 0.0f, 1.0f, 1);
+				if (ACirrovaTestVehicle* BrakeVehicle = Harness.GetVehicle(2))
+				{
+					BrakeVehicle->SetInputs(0.0f, 0.0f, 1.0f, 1);
+				}
 			}
 			if (Elapsed < 2.0f) { return; }
 
+			ACirrovaTestVehicle* RevActor = Harness.GetVehicle(4);
+			ACirrovaTestVehicle* ClampActor = Harness.GetVehicle(5);
+			UCirrovaVehicleComponent* RevVehicle = RevActor ? RevActor->GetVehicleComponent() : nullptr;
+			UCirrovaVehicleComponent* ClampedVehicle = ClampActor ? ClampActor->GetVehicleComponent() : nullptr;
+			if (!RevVehicle || !ClampedVehicle) { Fail(TEXT("发动机运行态测试载具组件丢失")); return; }
 			const float CreepSpeed = LatestSpeedMps(Harness, 0);
 			const float NoCreepSpeed = LatestSpeedMps(Harness, 1);
 			const float BrakeSpeed = LatestSpeedMps(Harness, 2);
 			const float DisabledSpeed = LatestSpeedMps(Harness, 3);
-			const float RevRPM = Harness.GetVehicle(4)->GetVehicleComponent()->GetVehicleTelemetry().EngineRPM;
-			const float ClampedOmega = FMath::Abs(Harness.GetVehicle(5)->GetVehicleComponent()->GetEngineOmega());
+			const float RevRPM = RevVehicle->GetVehicleTelemetry().EngineRPM;
+			const float ClampedOmega = FMath::Abs(ClampedVehicle->GetEngineOmega());
 			AddMetric(TEXT("creep_speed"), CreepSpeed);
 			AddMetric(TEXT("no_creep_speed"), NoCreepSpeed);
 			AddMetric(TEXT("brake_speed"), BrakeSpeed);
@@ -741,8 +819,13 @@ namespace
 				Vehicle.TransmissionEfficiency = 0.8f;
 			};
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, 8.0f), Efficient);
-			Harness.GetVehicle(0)->SetInputs(1.0f, 0.0f, 0.0f, 1);
-			Harness.GetVehicle(1)->SetInputs(1.0f, 0.0f, 0.0f, 1);
+			for (int32 Index = 0; Index < 2; ++Index)
+			{
+				if (ACirrovaTestVehicle* Vehicle = Harness.GetVehicle(Index))
+				{
+					Vehicle->SetInputs(1.0f, 0.0f, 0.0f, 1);
+				}
+			}
 		}
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override
@@ -834,13 +917,18 @@ namespace
 				}
 			};
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f), Setup);
-			Harness.GetVehicle(0)->SetInputs(0.6f, 0.0f, 0.0f, 1);
+			if (ACirrovaTestVehicle* Vehicle = Harness.GetVehicle(0))
+			{
+				Vehicle->SetInputs(0.6f, 0.0f, 0.0f, 1);
+			}
 		}
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override
 		{
 			if (Elapsed < 1.2f) { return; }
-			AddCheck(LatestSpeedMps(Harness, 0) > 1.0f && Harness.GetLatest(0)->IsFinite(), TEXT("曲线轮胎配置载具行驶异常"));
+			const FCirrovaTestVehicleSample* Latest = Harness.GetLatest(0);
+			AddCheck(Latest && Latest->IsFinite() && LatestSpeedMps(Harness, 0) > 1.0f,
+				TEXT("曲线轮胎配置载具行驶异常"));
 			Complete(TEXT("侧滑曲线/侧偏角限幅/SlipModifier/校验通过"));
 		}
 	};
@@ -924,37 +1012,53 @@ namespace
 			};
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, 8.0f), RatioSetup);
 
-			Harness.GetVehicle(0)->GetVehicleComponent()->SetSteering(1.0f);
-			Harness.GetVehicle(1)->GetVehicleComponent()->SetSteering(0.5f);
+			if (ACirrovaTestVehicle* RateActor = Harness.GetVehicle(0))
+			{
+				if (UCirrovaVehicleComponent* RateComp = RateActor->GetVehicleComponent()) { RateComp->SetSteering(1.0f); }
+			}
+			if (ACirrovaTestVehicle* RatioActor = Harness.GetVehicle(1))
+			{
+				if (UCirrovaVehicleComponent* RatioComp = RatioActor->GetVehicleComponent()) { RatioComp->SetSteering(0.5f); }
+			}
 		}
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override
 		{
-			UCirrovaVehicleComponent* Rate = Harness.GetVehicle(0)->GetVehicleComponent();
+			ACirrovaTestVehicle* RateVehicle = Harness.GetVehicle(0);
+			UCirrovaVehicleComponent* Rate = RateVehicle ? RateVehicle->GetVehicleComponent() : nullptr;
+			if (!Rate) { Fail(TEXT("未找到转向测试载具")); return; }
+			const TArray<FCirrovaWheelState>& RateWheels = Rate->GetWheelStates();
+			if (!RateWheels.IsValidIndex(0))
+			{
+				if (Elapsed >= 0.2f) { Fail(TEXT("转向测试车轮状态缺失")); }
+				return;
+			}
 			if (!bEarly && Elapsed >= 0.12f)
 			{
 				bEarly = true;
-				EarlyAngle = FMath::Abs(Rate->GetWheelStates()[0].SteeringAngleDegrees);
+				EarlyAngle = FMath::Abs(RateWheels[0].SteeringAngleDegrees);
 				AddMetric(TEXT("early_angle"), EarlyAngle);
 				AddCheck(EarlyAngle > 2.0f && EarlyAngle < 10.0f, FString::Printf(TEXT("升速阶段转角 %.2f 不符"), EarlyAngle));
 			}
 			if (!bReleased && Elapsed >= 0.65f)
 			{
 				bReleased = true;
-				BeforeReleaseAngle = FMath::Abs(Rate->GetWheelStates()[0].SteeringAngleDegrees);
+				BeforeReleaseAngle = FMath::Abs(RateWheels[0].SteeringAngleDegrees);
 				Rate->SetSteering(0.0f);
 			}
 			if (!bFallChecked && Elapsed >= 0.8f)
 			{
 				bFallChecked = true;
-				const float AfterAngle = FMath::Abs(Rate->GetWheelStates()[0].SteeringAngleDegrees);
+				const float AfterAngle = FMath::Abs(RateWheels[0].SteeringAngleDegrees);
 				AddMetric(TEXT("before_release_angle"), BeforeReleaseAngle);
 				AddMetric(TEXT("after_fall_angle"), AfterAngle);
 				AddCheck(BeforeReleaseAngle > 20.0f, FString::Printf(TEXT("升速到位角度 %.2f 过低"), BeforeReleaseAngle));
 				AddCheck(AfterAngle < BeforeReleaseAngle * 0.75f, FString::Printf(TEXT("回正降速过慢 %.2f -> %.2f"), BeforeReleaseAngle, AfterAngle));
 			}
 			if (Elapsed < 0.7f) { return; }
-			UCirrovaVehicleComponent* Ratio = Harness.GetVehicle(1)->GetVehicleComponent();
+			ACirrovaTestVehicle* RatioVehicle = Harness.GetVehicle(1);
+			UCirrovaVehicleComponent* Ratio = RatioVehicle ? RatioVehicle->GetVehicleComponent() : nullptr;
+			if (!Ratio) { Fail(TEXT("未找到角度比例测试载具")); return; }
 			const TArray<FCirrovaWheelState>& Wheels = Ratio->GetWheelStates();
 			if (Wheels.Num() == 4)
 			{
@@ -1017,7 +1121,11 @@ namespace
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override
 		{
-			UCirrovaVehicleComponent* Auto = Harness.GetVehicle(0)->GetVehicleComponent();
+			ACirrovaTestVehicle* AutoActor = Harness.GetVehicle(0);
+			ACirrovaTestVehicle* BiasActor = Harness.GetVehicle(1);
+			UCirrovaVehicleComponent* Auto = AutoActor ? AutoActor->GetVehicleComponent() : nullptr;
+			UCirrovaVehicleComponent* Bias = BiasActor ? BiasActor->GetVehicleComponent() : nullptr;
+			if (!Auto || !Bias || !BiasActor) { Fail(TEXT("制动辅助测试载具组件丢失")); return; }
 			if (!bCheckedAutoRest && Elapsed >= 0.5f)
 			{
 				bCheckedAutoRest = true;
@@ -1040,12 +1148,11 @@ namespace
 				AddCheck(!bAnyAuto, TEXT("踩油门后自动手刹未释放"));
 			}
 
-			UCirrovaVehicleComponent* Bias = Harness.GetVehicle(1)->GetVehicleComponent();
 			if (!bBrakeApplied && Elapsed >= 0.8f)
 			{
 				bBrakeApplied = true;
-				SetHeldVelocity(Harness.GetVehicle(1), FVector::ForwardVector, 15.0f);
-				Harness.GetVehicle(1)->GetVehicleComponent()->SetBrake(1.0f);
+				SetHeldVelocity(BiasActor, FVector::ForwardVector, 15.0f);
+				Bias->SetBrake(1.0f);
 			}
 			if (Elapsed >= 1.0f && !bBiasChecked)
 			{
@@ -1096,7 +1203,10 @@ namespace
 				}
 			};
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, -16.0f), AxisY);
-			Harness.GetVehicle(0)->SetInputs(0.3f, 0.0f, 0.0f, 1);
+			if (ACirrovaTestVehicle* AxisVehicle = Harness.GetVehicle(0))
+			{
+				AxisVehicle->SetInputs(0.3f, 0.0f, 0.0f, 1);
+			}
 
 			FCirrovaTestVehicleSetup Reversed;
 			Reversed.bEnableAerodynamics = false;
@@ -1116,12 +1226,18 @@ namespace
 				}
 			};
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, 0.0f), Capped);
-			Harness.GetVehicle(2)->SetInputs(1.0f, 0.0f, 0.0f, 1);
+			if (ACirrovaTestVehicle* CappedActor = Harness.GetVehicle(2))
+			{
+				CappedActor->SetInputs(1.0f, 0.0f, 0.0f, 1);
+			}
 
 			FCirrovaTestVehicleSetup Unlimited;
 			Unlimited.bEnableAerodynamics = false;
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, 8.0f), Unlimited);
-			Harness.GetVehicle(3)->SetInputs(1.0f, 0.0f, 0.0f, 1);
+			if (ACirrovaTestVehicle* UnlimitedActor = Harness.GetVehicle(3))
+			{
+				UnlimitedActor->SetInputs(1.0f, 0.0f, 0.0f, 1);
+			}
 		}
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override
@@ -1130,8 +1246,10 @@ namespace
 			if (!bAxisChecked && Elapsed >= 0.4f)
 			{
 				bAxisChecked = true;
-				UCirrovaVehicleComponent* Axis = Harness.GetVehicle(0)->GetVehicleComponent();
-				if (Axis->GetWheelStates().Num() == 4)
+				ACirrovaTestVehicle* AxisVehicle = Harness.GetVehicle(0);
+				UCirrovaVehicleComponent* Axis = AxisVehicle ? AxisVehicle->GetVehicleComponent() : nullptr;
+				if (!Axis) { AddFailure(TEXT("Y 轴车轮测试载具组件丢失")); }
+				else if (Axis->GetWheelStates().Num() == 4)
 				{
 					const FVector Longitudinal = Axis->GetWheelStates()[0].LongitudinalAxis;
 					const FVector ChassisX = Axis->GetOwner()->GetActorForwardVector();
@@ -1140,8 +1258,10 @@ namespace
 					AddCheck(FVector::DotProduct(Longitudinal, ChassisY) > 0.9f, TEXT("Y 轴车轮前向未沿底盘 Y"));
 					AddCheck(FMath::Abs(FVector::DotProduct(Longitudinal, ChassisX)) < 0.2f, TEXT("Y 轴车轮前向混入底盘 X"));
 				}
-				UCirrovaVehicleComponent* ReversedVehicle = Harness.GetVehicle(1)->GetVehicleComponent();
-				if (ReversedVehicle->GetWheelStates().Num() == 4)
+				ACirrovaTestVehicle* ReversedActor = Harness.GetVehicle(1);
+				UCirrovaVehicleComponent* ReversedVehicle = ReversedActor ? ReversedActor->GetVehicleComponent() : nullptr;
+				if (!ReversedVehicle) { AddFailure(TEXT("反转车轮测试载具组件丢失")); }
+				else if (ReversedVehicle->GetWheelStates().Num() == 4)
 				{
 					const FVector Forward = ReversedVehicle->GetOwner()->GetActorForwardVector();
 					const float Dot0 = FVector::DotProduct(ReversedVehicle->GetWheelStates()[0].LongitudinalAxis, Forward);
@@ -1150,8 +1270,11 @@ namespace
 				}
 			}
 			if (Elapsed < 1.3f) { return; }
-			UCirrovaVehicleComponent* CappedVehicle = Harness.GetVehicle(2)->GetVehicleComponent();
-			UCirrovaVehicleComponent* UnlimitedVehicle = Harness.GetVehicle(3)->GetVehicleComponent();
+			ACirrovaTestVehicle* CappedActor = Harness.GetVehicle(2);
+			ACirrovaTestVehicle* UnlimitedActor = Harness.GetVehicle(3);
+			UCirrovaVehicleComponent* CappedVehicle = CappedActor ? CappedActor->GetVehicleComponent() : nullptr;
+			UCirrovaVehicleComponent* UnlimitedVehicle = UnlimitedActor ? UnlimitedActor->GetVehicleComponent() : nullptr;
+			if (!CappedVehicle || !UnlimitedVehicle) { Fail(TEXT("车轮轴测试载具组件丢失")); return; }
 			float MaxCappedOmega = 0.0f;
 			for (const FCirrovaWheelState& Wheel : CappedVehicle->GetWheelStates())
 			{
@@ -1199,7 +1322,8 @@ namespace
 			};
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 1.5f, 0.0f, -8.0f), Setup);
 
-			if (UCirrovaVehicleComponent* Vehicle = Harness.GetVehicle(0)->GetVehicleComponent())
+			ACirrovaTestVehicle* MainVehicle = Harness.GetVehicle(0);
+			if (UCirrovaVehicleComponent* Vehicle = MainVehicle ? MainVehicle->GetVehicleComponent() : nullptr)
 			{
 				Vehicle->OnWheelTouchChangedNative.AddLambda([this](int32, bool)
 				{
@@ -1230,7 +1354,8 @@ namespace
 			FCirrovaTestVehicleSetup GearSetup;
 			GearSetup.bEnableAerodynamics = false;
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, 12.0f), GearSetup);
-			if (UCirrovaVehicleComponent* GearVehicle = Harness.GetVehicle(1)->GetVehicleComponent())
+			ACirrovaTestVehicle* GearActor = Harness.GetVehicle(1);
+			if (UCirrovaVehicleComponent* GearVehicle = GearActor ? GearActor->GetVehicleComponent() : nullptr)
 			{
 				GearVehicle->OnGearShiftedNative.AddLambda([this](int32 OldGear, int32 NewGear)
 				{
@@ -1241,26 +1366,29 @@ namespace
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override
 		{
+			ACirrovaTestVehicle* MainVehicle = Harness.GetVehicle(0);
+			ACirrovaTestVehicle* GearActor = Harness.GetVehicle(1);
+			UCirrovaVehicleComponent* Vehicle = MainVehicle ? MainVehicle->GetVehicleComponent() : nullptr;
+			UCirrovaVehicleComponent* GearVehicle = GearActor ? GearActor->GetVehicleComponent() : nullptr;
+			if (!Vehicle || !GearVehicle) { Fail(TEXT("车轮事件测试载具组件丢失")); return; }
 			if (!bLaunched && Elapsed >= 1.2f)
 			{
 				bLaunched = true;
-				Harness.GetVehicle(0)->GetVehicleComponent()->SetThrottle(1.0f);
-				Harness.GetVehicle(0)->GetVehicleComponent()->SetGear(1);
+				Vehicle->SetThrottle(1.0f);
+				Vehicle->SetGear(1);
 			}
 			if (!bGearRequested && Elapsed >= 1.0f)
 			{
 				bGearRequested = true;
-				Harness.GetVehicle(1)->GetVehicleComponent()->SetGearInput(2);
+				GearVehicle->SetGearInput(2);
 			}
 			if (!bBraking && Elapsed >= 2.2f)
 			{
 				bBraking = true;
-				Harness.GetVehicle(0)->GetVehicleComponent()->SetThrottle(0.0f);
-				Harness.GetVehicle(0)->GetVehicleComponent()->SetBrake(1.0f);
+				Vehicle->SetThrottle(0.0f);
+				Vehicle->SetBrake(1.0f);
 			}
 			if (Elapsed < 2.8f) { return; }
-
-			UCirrovaVehicleComponent* Vehicle = Harness.GetVehicle(0)->GetVehicleComponent();
 			AddMetric(TEXT("touch_events"), TouchEvents);
 			AddMetric(TEXT("slip_started"), SlipStartedEvents);
 			AddMetric(TEXT("slip_stopped"), SlipStoppedEvents);
@@ -1339,8 +1467,14 @@ namespace
 				}
 			};
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, 8.0f), FullEffect);
-			Harness.GetVehicle(0)->SetInputs(0.8f, 0.0f, 0.0f, 1);
-			Harness.GetVehicle(1)->SetInputs(0.8f, 0.0f, 0.0f, 1);
+			if (ACirrovaTestVehicle* ZeroActor = Harness.GetVehicle(0))
+			{
+				ZeroActor->SetInputs(0.8f, 0.0f, 0.0f, 1);
+			}
+			if (ACirrovaTestVehicle* FullActor = Harness.GetVehicle(1))
+			{
+				FullActor->SetInputs(0.8f, 0.0f, 0.0f, 1);
+			}
 		}
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override
@@ -1348,7 +1482,9 @@ namespace
 			if (Elapsed < 1.2f) { return; }
 			const float ZeroSpeed = LatestSpeedMps(Harness, 0);
 			const float FullSpeed = LatestSpeedMps(Harness, 1);
-			UCirrovaVehicleComponent* ZeroVehicle = Harness.GetVehicle(0)->GetVehicleComponent();
+			ACirrovaTestVehicle* ZeroActor = Harness.GetVehicle(0);
+			UCirrovaVehicleComponent* ZeroVehicle = ZeroActor ? ZeroActor->GetVehicleComponent() : nullptr;
+			if (!ZeroVehicle) { Fail(TEXT("悬挂力效应测试载具组件丢失")); return; }
 			float MeanLoad = 0.0f;
 			for (const FCirrovaWheelState& Wheel : ZeroVehicle->GetWheelStates()) { MeanLoad += Wheel.NormalLoad; }
 			MeanLoad /= FMath::Max(ZeroVehicle->GetWheelStates().Num(), 1);
@@ -1385,8 +1521,8 @@ namespace
 			};
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f), Setup);
 			ACirrovaTestVehicle* TestVehicle = Harness.GetVehicle(0);
-			UCirrovaVehicleComponent* Component = TestVehicle->GetVehicleComponent();
-			if (!Component) { return; }
+			UCirrovaVehicleComponent* Component = TestVehicle ? TestVehicle->GetVehicleComponent() : nullptr;
+			if (!TestVehicle || !Component) { Fail(TEXT("视觉碰撞测试载具组件丢失")); return; }
 
 			VisualBox = NewObject<UBoxComponent>(TestVehicle, TEXT("CirrovaVisualWheel0"));
 			VisualBox->SetupAttachment(TestVehicle->GetRootComponent());
@@ -1411,7 +1547,8 @@ namespace
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override
 		{
-			UCirrovaVehicleComponent* Component = Harness.GetVehicle(0)->GetVehicleComponent();
+			ACirrovaTestVehicle* TestVehicle = Harness.GetVehicle(0);
+			UCirrovaVehicleComponent* Component = TestVehicle ? TestVehicle->GetVehicleComponent() : nullptr;
 			if (!Component || !VisualBox) { return; }
 
 			if (!bCheckedSuppress && Elapsed >= 0.3f)
@@ -1474,7 +1611,10 @@ namespace
 				Vehicle.DriveLayout = ECirrovaDriveLayout::AWD;
 			};
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, -12.0f), TwoWheel);
-			Harness.GetVehicle(0)->SetInputs(0.8f, 0.0f, 0.0f, 1);
+			if (ACirrovaTestVehicle* TwoWheelActor = Harness.GetVehicle(0))
+			{
+				TwoWheelActor->SetInputs(0.8f, 0.0f, 0.0f, 1);
+			}
 
 			FCirrovaTestVehicleSetup SixWheel;
 			SixWheel.bEnableAerodynamics = false;
@@ -1500,12 +1640,18 @@ namespace
 				}
 			};
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, 0.0f), SixWheel);
-			Harness.GetVehicle(1)->SetInputs(0.8f, 0.0f, 0.0f, 1);
+			if (ACirrovaTestVehicle* SixWheelActor = Harness.GetVehicle(1))
+			{
+				SixWheelActor->SetInputs(0.8f, 0.0f, 0.0f, 1);
+			}
 
 			FCirrovaTestVehicleSetup Base;
 			Base.bEnableAerodynamics = false;
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, 12.0f), Base);
-			Harness.GetVehicle(2)->SetInputs(0.6f, 0.0f, 0.0f, 1);
+			if (ACirrovaTestVehicle* BaseActor = Harness.GetVehicle(2))
+			{
+				BaseActor->SetInputs(0.6f, 0.0f, 0.0f, 1);
+			}
 		}
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override
@@ -1536,8 +1682,11 @@ namespace
 				AddCheck(Base->GetWheelStates().Num() == BeforeWheels, TEXT("失败重建改变了轮数"));
 			}
 			if (Elapsed < 1.3f) { return; }
-			UCirrovaVehicleComponent* TwoWheel = Harness.GetVehicle(0)->GetVehicleComponent();
-			UCirrovaVehicleComponent* SixWheel = Harness.GetVehicle(1)->GetVehicleComponent();
+			ACirrovaTestVehicle* TwoWheelActor = Harness.GetVehicle(0);
+			ACirrovaTestVehicle* SixWheelActor = Harness.GetVehicle(1);
+			UCirrovaVehicleComponent* TwoWheel = TwoWheelActor ? TwoWheelActor->GetVehicleComponent() : nullptr;
+			UCirrovaVehicleComponent* SixWheel = SixWheelActor ? SixWheelActor->GetVehicleComponent() : nullptr;
+			if (!TwoWheel || !SixWheel) { Fail(TEXT("拓扑测试载具组件丢失")); return; }
 			AddMetric(TEXT("two_wheel_count"), TwoWheel->GetWheelStates().Num());
 			AddMetric(TEXT("six_wheel_count"), SixWheel->GetWheelStates().Num());
 			AddMetric(TEXT("two_wheel_speed"), LatestSpeedMps(Harness, 0));
@@ -1592,7 +1741,8 @@ namespace
 
 			for (int32 Index = 0; Index < 2; ++Index)
 			{
-				if (UPrimitiveComponent* Chassis = Harness.GetVehicle(Index)->GetChassis())
+				ACirrovaTestVehicle* Vehicle = Harness.GetVehicle(Index);
+				if (UPrimitiveComponent* Chassis = Vehicle ? Vehicle->GetChassis() : nullptr)
 				{
 					Chassis->SetPhysicsLinearVelocity(FVector(0.0f, 0.0f, 0.0f));
 					Chassis->SetPhysicsAngularVelocityInDegrees(FVector(0.0f, 0.0f, 200.0f));
@@ -1603,8 +1753,13 @@ namespace
 		void OnTick(FCirrovaTestHarness& Harness, float) override
 		{
 			if (Elapsed < 0.5f) { return; }
-			const float BaseAngular = static_cast<float>(Harness.GetVehicle(0)->GetChassis()->GetPhysicsAngularVelocityInDegrees().Size());
-			const float DampedAngular = static_cast<float>(Harness.GetVehicle(1)->GetChassis()->GetPhysicsAngularVelocityInDegrees().Size());
+			ACirrovaTestVehicle* BaseVehicle = Harness.GetVehicle(0);
+			ACirrovaTestVehicle* DampedVehicle = Harness.GetVehicle(1);
+			UPrimitiveComponent* BaseChassis = BaseVehicle ? BaseVehicle->GetChassis() : nullptr;
+			UPrimitiveComponent* DampedChassis = DampedVehicle ? DampedVehicle->GetChassis() : nullptr;
+			if (!BaseChassis || !DampedChassis) { Fail(TEXT("气动测试底盘缺失")); return; }
+			const float BaseAngular = static_cast<float>(BaseChassis->GetPhysicsAngularVelocityInDegrees().Size());
+			const float DampedAngular = static_cast<float>(DampedChassis->GetPhysicsAngularVelocityInDegrees().Size());
 			AddMetric(TEXT("base_angular"), BaseAngular);
 			AddMetric(TEXT("damped_angular"), DampedAngular);
 			AddCheck(DampedAngular < BaseAngular * 0.6f, FString::Printf(TEXT("气动角阻尼未衰减角速度 %.1f / %.1f"), DampedAngular, BaseAngular));
@@ -1674,8 +1829,7 @@ namespace
 				if (Elapsed >= 0.8f && Wheels.Num() == 4 && FMath::Abs(Wheels[0].WheelAngleRad) > 0.05f)
 				{
 					PreAngle = Wheels[0].WheelAngleRad;
-					bDisableOk = Vehicle->SetWheelEnabled(1, false);
-					AddCheck(bDisableOk, TEXT("禁用轮失败"));
+					AddCheck(Vehicle->SetWheelEnabled(1, false), TEXT("禁用轮失败"));
 					PhaseStartTime = Elapsed;
 					Phase = EPhase::WaitDisabled;
 				}
@@ -1794,7 +1948,6 @@ namespace
 		EPhase Phase = EPhase::WaitInitial;
 		float PhaseStartTime = 0.0f;
 		float NextActionTime = 0.0f;
-		bool bDisableOk = false;
 		float PreAngle = 0.0f;
 		int32 RemovedEvents = 0;
 		int32 AddedEvents = 0;
@@ -1822,14 +1975,15 @@ namespace
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override
 		{
-			UCirrovaVehicleComponent* Vehicle = Harness.GetVehicle(0)->GetVehicleComponent();
-			if (!Vehicle) { return; }
+			ACirrovaTestVehicle* TestVehicle = Harness.GetVehicle(0);
+			UCirrovaVehicleComponent* Vehicle = TestVehicle ? TestVehicle->GetVehicleComponent() : nullptr;
+			if (!Vehicle) { Fail(TEXT("部件快照测试载具组件丢失")); return; }
 
 			if (!bSetup && Elapsed >= 0.3f)
 			{
 				bSetup = true;
 				FString Error;
-				for (int32 Index = 0; Index < 4; ++Index)
+				for (int32 Index = 0; Index < 4 && Vehicle->WheelConfigs.IsValidIndex(Index); ++Index)
 				{
 					FCirrovaPartSnapshot& Part = SavedParts.AddDefaulted_GetRef();
 					Part.StableId = 10 + Index;
@@ -1853,13 +2007,13 @@ namespace
 				AddCheck(Vehicle->TryApplyParts({}, Error), TEXT("空快照清空失败"));
 				AddCheck(Vehicle->GetWheelStates().Num() == 0, TEXT("清空后轮数应为 0"));
 				AddCheck(!Vehicle->GetVehicleTelemetry().bValid, TEXT("解体后遥测应无效"));
-				Harness.GetVehicle(0)->ZeroMotion();
+				if (TestVehicle) { TestVehicle->ZeroMotion(); }
 			}
 			if (!bReadded && Elapsed >= 1.1f)
 			{
 				bReadded = true;
 				Vehicle->TeleportVehicle(InitialTransform, false);
-				Harness.GetVehicle(0)->ZeroMotion();
+				if (TestVehicle) { TestVehicle->ZeroMotion(); }
 				FString Error;
 				const bool bApplied = Vehicle->TryApplyParts(SavedParts, Error);
 				AddCheck(bApplied, FString::Printf(TEXT("重新应用部件失败：%s"), *Error));
@@ -1906,8 +2060,8 @@ namespace
 			};
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f), Setup);
 			ACirrovaTestVehicle* TestVehicle = Harness.GetVehicle(0);
-			UCirrovaVehicleComponent* Component = TestVehicle->GetVehicleComponent();
-			if (!Component) { return; }
+			UCirrovaVehicleComponent* Component = TestVehicle ? TestVehicle->GetVehicleComponent() : nullptr;
+			if (!TestVehicle || !Component) { Fail(TEXT("视觉动画测试载具组件丢失")); return; }
 
 			VisualBox = NewObject<UBoxComponent>(TestVehicle, TEXT("CirrovaVisualWheel0"));
 			VisualBox->SetupAttachment(TestVehicle->GetRootComponent());
@@ -1928,7 +2082,8 @@ namespace
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override
 		{
-			UCirrovaVehicleComponent* Component = Harness.GetVehicle(0)->GetVehicleComponent();
+			ACirrovaTestVehicle* TestVehicle = Harness.GetVehicle(0);
+			UCirrovaVehicleComponent* Component = TestVehicle ? TestVehicle->GetVehicleComponent() : nullptr;
 			if (!Component || !VisualBox) { return; }
 
 			if (!bDriveStarted && Elapsed >= 0.3f)
@@ -1952,15 +2107,17 @@ namespace
 			if (!bRebuild1 && Elapsed >= 1.4f)
 			{
 				bRebuild1 = true;
-				Harness.GetVehicle(0)->ZeroMotion();
+				if (TestVehicle) { TestVehicle->ZeroMotion(); }
 				FString Error;
-				AddCheck(Component->TryRebuildTopology(Error) || Error.IsEmpty(), TEXT("视觉重建失败"));
+				const bool bRebuilt = Component->TryRebuildTopology(Error);
+				AddCheck(bRebuilt, FString::Printf(TEXT("视觉重建失败：%s"), *Error));
 			}
 			if (!bRebuild2 && Elapsed >= 1.6f)
 			{
 				bRebuild2 = true;
 				FString Error;
-				Component->TryRebuildTopology(Error);
+				const bool bRebuilt = Component->TryRebuildTopology(Error);
+				AddCheck(bRebuilt, FString::Printf(TEXT("第二次视觉重建失败：%s"), *Error));
 				Component->SetSteering(0.0f);
 				Component->SetThrottle(0.0f);
 				Component->SetBrake(0.0f);
@@ -1979,8 +2136,8 @@ namespace
 				// 离地伸张：传送抬升后悬挂应伸张到最大行程。
 				Component->bDisableAnimation = false;
 				Component->SetSteering(0.0f);
-				Harness.GetVehicle(0)->ZeroMotion();
-				FTransform Lift = Harness.GetVehicle(0)->GetActorTransform();
+				if (TestVehicle) { TestVehicle->ZeroMotion(); }
+				FTransform Lift = TestVehicle ? TestVehicle->GetActorTransform() : FTransform::Identity;
 				Lift.AddToTranslation(FVector(0.0f, 0.0f, 400.0f));
 				Component->TeleportVehicle(Lift, false);
 			}
@@ -2025,8 +2182,8 @@ namespace
 			Setup.bEnableAerodynamics = false;
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f), Setup);
 			ACirrovaTestVehicle* TestVehicle = Harness.GetVehicle(0);
-			UCirrovaVehicleComponent* Vehicle = TestVehicle->GetVehicleComponent();
-			if (!Vehicle) { return; }
+			UCirrovaVehicleComponent* Vehicle = TestVehicle ? TestVehicle->GetVehicleComponent() : nullptr;
+			if (!TestVehicle || !Vehicle) { Fail(TEXT("点火测试载具组件丢失")); return; }
 
 			Ignition = NewObject<UCirrovaIgnitionComponent>(TestVehicle, TEXT("CirrovaIgnition"));
 			Ignition->SimulationComponentReference.OverrideComponent = Vehicle;
@@ -2037,7 +2194,8 @@ namespace
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override
 		{
-			UCirrovaVehicleComponent* Vehicle = Harness.GetVehicle(0)->GetVehicleComponent();
+			ACirrovaTestVehicle* TestVehicle = Harness.GetVehicle(0);
+			UCirrovaVehicleComponent* Vehicle = TestVehicle ? TestVehicle->GetVehicleComponent() : nullptr;
 			if (!Vehicle || !Ignition) { return; }
 			if (!bStarted && Elapsed >= 0.5f)
 			{
@@ -2097,9 +2255,9 @@ namespace
 			const FTransform Ground = Harness.MakeFlatGround(Harness.GetTestOrigin(), 50.0f);
 			Harness.SpawnGround(Ground);
 			FCirrovaTestVehicleSetup Setup;
-			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f), Setup);
-			UCirrovaVehicleComponent* Vehicle = Harness.GetVehicle(0)->GetVehicleComponent();
-			if (!Vehicle) { return; }
+			ACirrovaTestVehicle* TestVehicle = Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f), Setup);
+			UCirrovaVehicleComponent* Vehicle = TestVehicle ? TestVehicle->GetVehicleComponent() : nullptr;
+			if (!TestVehicle || !Vehicle) { Fail(TEXT("Socket 测试载具组件丢失")); return; }
 
 			FCirrovaVehicleSocket Socket;
 			Socket.SocketName = TEXT("Hood");
@@ -2181,8 +2339,9 @@ namespace
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override
 		{
-			UCirrovaVehicleComponent* Vehicle = Harness.GetVehicle(0)->GetVehicleComponent();
-			if (!Vehicle) { return; }
+			ACirrovaTestVehicle* TestVehicle = Harness.GetVehicle(0);
+			UCirrovaVehicleComponent* Vehicle = TestVehicle ? TestVehicle->GetVehicleComponent() : nullptr;
+			if (!Vehicle) { Fail(TEXT("性能测量测试载具组件丢失")); return; }
 			if (!bAccelerating && Elapsed >= 0.3f)
 			{
 				bAccelerating = true;
@@ -2225,8 +2384,9 @@ namespace
 		void OnTick(FCirrovaTestHarness& Harness, float) override
 		{
 			if (Elapsed < 0.4f) { return; }
-			UCirrovaVehicleComponent* Vehicle = Harness.GetVehicle(0)->GetVehicleComponent();
-			if (!Vehicle) { return; }
+			ACirrovaTestVehicle* TestVehicle = Harness.GetVehicle(0);
+			UCirrovaVehicleComponent* Vehicle = TestVehicle ? TestVehicle->GetVehicleComponent() : nullptr;
+			if (!Vehicle) { Fail(TEXT("配置扫描测试载具组件丢失")); return; }
 			if (bDone) { return; }
 			bDone = true;
 

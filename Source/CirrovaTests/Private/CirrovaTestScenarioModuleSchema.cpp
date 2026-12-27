@@ -210,7 +210,8 @@ namespace
 			Dual.TypeId = TEXT("T33DualMode");
 			Dual.StableId = 101;
 			FString Error;
-			AddCheck(Component.TrySetModules({Dual}, Error), TEXT("Dual-mode module rejected: ") + Error);
+			const bool bDualAccepted = Component.TrySetModules({Dual}, Error);
+			AddCheck(bDualAccepted, TEXT("Dual-mode module rejected: ") + Error);
 
 			uint32 ModeId = 0;
 			uint32 ClassMask = 0;
@@ -241,7 +242,8 @@ namespace
 			}
 
 			FString RestoreError;
-			AddCheck(Component.TrySetModules({Dual}, RestoreError), TEXT("Fallback resubmission rejected: ") + RestoreError);
+			const bool bRestored = Component.TrySetModules({Dual}, RestoreError);
+			AddCheck(bRestored, TEXT("Fallback resubmission rejected: ") + RestoreError);
 			uint32 RestoredMode = 0;
 			uint32 RestoredMask = 0;
 			AddCheck(Component.GetModuleExecutionMode(101, RestoredMode, RestoredMask)
@@ -281,7 +283,8 @@ namespace
 			FCirrovaModuleRegistry& Registry = FCirrovaModuleRegistry::Get();
 			const FCirrovaModuleConfig Balloon = MakeBalloonConfig(201);
 			FString Error;
-			AddCheck(Component.TrySetModules({Balloon}, Error), TEXT("Balloon with LiftN=6000 rejected: ") + Error);
+			const bool bBalloonAccepted = Component.TrySetModules({Balloon}, Error);
+			AddCheck(bBalloonAccepted, TEXT("Balloon with LiftN=6000 rejected: ") + Error);
 			uint32 ModeId = 0;
 			uint32 ClassMask = 0;
 			AddCheck(Component.GetModuleExecutionMode(201, ModeId, ClassMask)
@@ -325,7 +328,8 @@ namespace
 			Empty.TypeId = TEXT("Balloon");
 			Empty.StableId = 203;
 			FString MissingError;
-			AddCheck(Component.TrySetModules({Empty}, MissingError),
+			const bool bEmptyAccepted = Component.TrySetModules({Empty}, MissingError);
+			AddCheck(bEmptyAccepted,
 				TEXT("Balloon with missing LiftN rejected: ") + MissingError);
 			TUniquePtr<FCirrovaModuleExecutor> CreatedEmpty = Registry.Create(Empty);
 			AddCheck(CreatedEmpty.IsValid(), TEXT("Registry.Create rejected missing-parameter config"));
@@ -336,7 +340,8 @@ namespace
 				FString::Printf(TEXT("Balloon 203 mode %u/%u, expected 1/%u"),
 					EmptyMode, EmptyMask, T33EffectorMask));
 			FString ValidateError;
-			AddCheck(Registry.ValidateConfig(Empty, ValidateError),
+			const bool bEmptyValid = Registry.ValidateConfig(Empty, ValidateError);
+			AddCheck(bEmptyValid,
 				TEXT("Registry rejected missing-parameter config: ") + ValidateError);
 
 			FCirrovaModuleConfig Invalid = MakeBalloonConfig(203);
@@ -372,9 +377,11 @@ namespace
 				TEXT("Graph document with unknown parameter should fail validation"));
 			Module.Parameters.Remove(FName(TEXT("Bogus")));
 			DocError.Reset();
-			AddCheck(Doc.Validate(DocError), TEXT("Graph document validation failed: ") + DocError);
+			const bool bDocValid = Doc.Validate(DocError);
+			AddCheck(bDocValid, TEXT("Graph document validation failed: ") + DocError);
 			FString GraphError;
-			AddCheck(Component.TrySetModuleGraph(Doc, GraphError), TEXT("Graph document rejected: ") + GraphError);
+			const bool bGraphAccepted = Component.TrySetModuleGraph(Doc, GraphError);
+			AddCheck(bGraphAccepted, TEXT("Graph document rejected: ") + GraphError);
 			uint32 ModeId = 0;
 			uint32 ClassMask = 0;
 			AddCheck(Component.GetModuleExecutionMode(4002, ModeId, ClassMask)

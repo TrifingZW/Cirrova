@@ -119,7 +119,9 @@ namespace
 			ClusterSetup.bEnableAerodynamics = false;
 
 			// v0：静态单粒子地面上的 Cluster Union 复合底盘。
-			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, 0.0f), ClusterSetup);
+			ACirrovaTestVehicle* V0 = Harness.SpawnVehicle(
+				Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, 0.0f), ClusterSetup);
+			AddCheck(V0 != nullptr, TEXT("v0 Cluster Union 载具创建失败"));
 			Harness.SetVehicleLabel(0, TEXT("cluster_root_static"));
 
 			// v1：动态盒体地面（半尺寸 400×300×25 cm，质量 8000 kg，底面贴地、顶面 Z=50 cm）。
@@ -130,7 +132,9 @@ namespace
 				FQuat::Identity,
 				FVector(BoxCenter.X, BoxCenter.Y, BoxCenter.Z + BoxHalfExtent.Z - 50.0f)
 			);
-			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(DynamicTop, 0.02f), ClusterSetup);
+			ACirrovaTestVehicle* V1 = Harness.SpawnVehicle(
+				Harness.MakeVehicleOnGround(DynamicTop, 0.02f), ClusterSetup);
+			AddCheck(V1 != nullptr, TEXT("v1 动态盒体地面载具创建失败"));
 			Harness.SetVehicleLabel(1, TEXT("dynamic_box_ground"));
 
 			// v2：Cluster Union 地面（运动学锚定，顶面 Z=40 cm）。
@@ -142,6 +146,7 @@ namespace
 				ClusterGroundHalfExtent
 			);
 			ClusterGroundActor = GroundActor;
+			AddCheck(GroundActor != nullptr, TEXT("v2 Cluster Union 地面创建失败"));
 			if (GroundActor)
 			{
 				const FTransform ClusterTop(
@@ -149,7 +154,9 @@ namespace
 					FVector(ClusterGroundCenter.X, ClusterGroundCenter.Y,
 						ClusterGroundCenter.Z + ClusterGroundHalfExtent.Z - 50.0f)
 				);
-				Harness.SpawnVehicle(Harness.MakeVehicleOnGround(ClusterTop, 0.02f), ClusterSetup);
+				ACirrovaTestVehicle* V2 = Harness.SpawnVehicle(
+					Harness.MakeVehicleOnGround(ClusterTop, 0.02f), ClusterSetup);
+				AddCheck(V2 != nullptr, TEXT("v2 Cluster Union 地面载具创建失败"));
 				Harness.SetVehicleLabel(2, TEXT("cluster_ground_fallback"));
 			}
 		}

@@ -448,19 +448,25 @@ static void TestSpatial()
 		CHECK(Compile(Graph, Compiled, &Error));
 		const auto& Links = Compiled.SpatialLinks();
 		CHECK(Links.size() == 3);
-		CHECK(Links[0].Joint.Kind == EJointKind::PrismaticSpring);
-		CHECK_NEAR(Links[0].Joint.Stiffness, 30.0f, 1e-5);
-		CHECK(Links[1].Joint.Kind == EJointKind::Revolute);
-		CHECK_NEAR(Links[1].Joint.Axis[1], 1.0f, 1e-5);
-		CHECK(Links[1].ControlPort.has_value());
-		CHECK(*Links[1].ControlPort == KP[FSteeringKnuckle::STEERING_PORT]);
-		CHECK(Links[2].Joint.Kind == EJointKind::Revolute);
-		CHECK_NEAR(Links[2].Joint.Axis[0], 1.0f, 1e-5);
-		CHECK(Links[2].Child == Wheel);
-		CHECK_NEAR(Links[2].PoseInRoot.Translation[0], 0.5f, 1e-6);
-		CHECK_NEAR(Links[2].PoseInRoot.Translation[1], -0.2f, 1e-6);
-		CHECK_NEAR(Links[2].PoseInRoot.Translation[2], 1.0f, 1e-6);
-		CHECK(Links[2].PoseInRoot.Rotation[3] == 1.0f);
+		if (Links.size() == 3)
+		{
+			CHECK(Links[0].Joint.Kind == EJointKind::PrismaticSpring);
+			CHECK_NEAR(Links[0].Joint.Stiffness, 30.0f, 1e-5);
+			CHECK(Links[1].Joint.Kind == EJointKind::Revolute);
+			CHECK_NEAR(Links[1].Joint.Axis[1], 1.0f, 1e-5);
+			CHECK(Links[1].ControlPort.has_value());
+			if (Links[1].ControlPort.has_value())
+			{
+				CHECK(*Links[1].ControlPort == KP[FSteeringKnuckle::STEERING_PORT]);
+			}
+			CHECK(Links[2].Joint.Kind == EJointKind::Revolute);
+			CHECK_NEAR(Links[2].Joint.Axis[0], 1.0f, 1e-5);
+			CHECK(Links[2].Child == Wheel);
+			CHECK_NEAR(Links[2].PoseInRoot.Translation[0], 0.5f, 1e-6);
+			CHECK_NEAR(Links[2].PoseInRoot.Translation[1], -0.2f, 1e-6);
+			CHECK_NEAR(Links[2].PoseInRoot.Translation[2], 1.0f, 1e-6);
+			CHECK(Links[2].PoseInRoot.Rotation[3] == 1.0f);
+		}
 	}
 
 	// Removing intermediate units yields hard mount
@@ -476,11 +482,14 @@ static void TestSpatial()
 		CHECK(Compile(Graph, Compiled, &Error));
 		const auto& Links = Compiled.SpatialLinks();
 		CHECK(Links.size() == 1);
-		CHECK(Links[0].Parent == Chassis);
-		CHECK(Links[0].Child == Wheel);
-		CHECK(Links[0].Joint.Kind == EJointKind::Revolute);
-		CHECK_NEAR(Links[0].Joint.Axis[0], 1.0f, 1e-5);
-		CHECK(!Links[0].ControlPort.has_value());
+		if (Links.size() == 1)
+		{
+			CHECK(Links[0].Parent == Chassis);
+			CHECK(Links[0].Child == Wheel);
+			CHECK(Links[0].Joint.Kind == EJointKind::Revolute);
+			CHECK_NEAR(Links[0].Joint.Axis[0], 1.0f, 1e-5);
+			CHECK(!Links[0].ControlPort.has_value());
+		}
 	}
 
 	// Spatial cycle rejected
@@ -558,11 +567,14 @@ static void TestModesExternalFork()
 		CHECK(Sim != nullptr);
 		const auto& Modules = Sim->Compiled().Modules();
 		CHECK(Modules.size() == 1);
-		CHECK(Modules[0].Node == External);
-		CHECK(Modules[0].Metadata.ModuleType == 1001);
-		CHECK(Modules[0].Metadata.StableId == 9001);
-		CHECK(Modules[0].Metadata.ExecutionClass == EExecutionClass::Drivetrain1D);
-		CHECK(Modules[0].Ports.size() == 2);
+		if (Modules.size() == 1)
+		{
+			CHECK(Modules[0].Node == External);
+			CHECK(Modules[0].Metadata.ModuleType == 1001);
+			CHECK(Modules[0].Metadata.StableId == 9001);
+			CHECK(Modules[0].Metadata.ExecutionClass == EExecutionClass::Drivetrain1D);
+			CHECK(Modules[0].Ports.size() == 2);
+		}
 		CHECK(Sim->WriteSignal(EP[FEngine::THROTTLE_PORT], 1.0f));
 		CHECK(Sim->Step(0.01f));
 		CHECK(Omega(*Sim, WP[FWheel::SHAFT_PORT]) > 0.0f);
@@ -1114,8 +1126,11 @@ static void TestDifferentialWeights()
 	FDifferential Unit(2, 0.0f, 0.5f);
 	Unit.SetOutputWeights({0.75f, 0.25f});
 	CHECK(Unit.OutputWeights().size() == 2);
-	CHECK_NEAR(Unit.OutputWeights()[0], 0.75f, 1e-6);
-	CHECK_NEAR(Unit.OutputWeights()[1], 0.25f, 1e-6);
+	if (Unit.OutputWeights().size() == 2)
+	{
+		CHECK_NEAR(Unit.OutputWeights()[0], 0.75f, 1e-6);
+		CHECK_NEAR(Unit.OutputWeights()[1], 0.25f, 1e-6);
+	}
 }
 
 static void TestMaxAngularVelocityClamp()
@@ -1602,10 +1617,13 @@ static void TestCurve1D()
 	// FromPairs 保持输入顺序，不做排序/过滤
 	FCirrovaCurve1D Unordered = FCirrovaCurve1D::FromPairs({{2.0f, 3.0f}, {1.0f, 4.0f}});
 	CHECK(Unordered.Points.size() == 2);
-	CHECK_NEAR(Unordered.Points[0].X, 2.0f, 1e-6);
-	CHECK_NEAR(Unordered.Points[0].Y, 3.0f, 1e-6);
-	CHECK_NEAR(Unordered.Points[1].X, 1.0f, 1e-6);
-	CHECK_NEAR(Unordered.Points[1].Y, 4.0f, 1e-6);
+	if (Unordered.Points.size() == 2)
+	{
+		CHECK_NEAR(Unordered.Points[0].X, 2.0f, 1e-6);
+		CHECK_NEAR(Unordered.Points[0].Y, 3.0f, 1e-6);
+		CHECK_NEAR(Unordered.Points[1].X, 1.0f, 1e-6);
+		CHECK_NEAR(Unordered.Points[1].Y, 4.0f, 1e-6);
+	}
 	CHECK(!Unordered.Validate(&Error));
 	FCirrovaCurve1D FromEmpty = FCirrovaCurve1D::FromPairs({});
 	CHECK(FromEmpty.IsEmpty());
@@ -3767,8 +3785,11 @@ static void TestTrackAndTrackPairUnits()
 	CHECK(Track.WheelCount() == 2);
 	CHECK(Track.BrakePort() == 3);
 	CHECK(Track.WheelRatios().size() == 2);
-	CHECK_NEAR(Track.WheelRatios()[0], 2.0f, 1e-6);
-	CHECK_NEAR(Track.WheelRatios()[1], 0.5f, 1e-6);
+	if (Track.WheelRatios().size() == 2)
+	{
+		CHECK_NEAR(Track.WheelRatios()[0], 2.0f, 1e-6);
+		CHECK_NEAR(Track.WheelRatios()[1], 0.5f, 1e-6);
+	}
 	CHECK_NEAR(Track.RotationalInertia(), 1.5f, 1e-6);
 	const std::vector<FPortDescriptor> TrackDescriptors = Track.PortDescriptors();
 	CHECK(TrackDescriptors.size() == 4);
@@ -3793,16 +3814,22 @@ static void TestTrackAndTrackPairUnits()
 		-2.0f);
 	CHECK(InvalidTrack.WheelCount() == 5);
 	CHECK(InvalidTrack.BrakePort() == 6);
-	CHECK_NEAR(InvalidTrack.WheelRatios()[0], 1.0f, 1e-6);
-	CHECK_NEAR(InvalidTrack.WheelRatios()[1], 1.0f, 1e-6);
-	CHECK_NEAR(InvalidTrack.WheelRatios()[2], 1.0f, 1e-6);
-	CHECK_NEAR(InvalidTrack.WheelRatios()[3], 1.0f, 1e-6);
-	CHECK_NEAR(InvalidTrack.WheelRatios()[4], 3.0f, 1e-6);
+	if (InvalidTrack.WheelRatios().size() == 5)
+	{
+		CHECK_NEAR(InvalidTrack.WheelRatios()[0], 1.0f, 1e-6);
+		CHECK_NEAR(InvalidTrack.WheelRatios()[1], 1.0f, 1e-6);
+		CHECK_NEAR(InvalidTrack.WheelRatios()[2], 1.0f, 1e-6);
+		CHECK_NEAR(InvalidTrack.WheelRatios()[3], 1.0f, 1e-6);
+		CHECK_NEAR(InvalidTrack.WheelRatios()[4], 3.0f, 1e-6);
+	}
 	CHECK(InvalidTrack.RotationalInertia() == 0.0f);
 
 	FTrack EmptyTrack(std::vector<float>{}, 2.0f, 1.0f);
 	CHECK(EmptyTrack.WheelCount() == 1);
-	CHECK_NEAR(EmptyTrack.WheelRatios()[0], 1.0f, 1e-6);
+	if (!EmptyTrack.WheelRatios().empty())
+	{
+		CHECK_NEAR(EmptyTrack.WheelRatios()[0], 1.0f, 1e-6);
+	}
 	CHECK(EmptyTrack.BrakePort() == 2);
 
 	// FTrack 耦合与制动约束
@@ -4855,7 +4882,10 @@ static void TestWheelFrictionPersistentState()
 		TArray<FCirrovaWheelFrictionPersistentSlot> Capped;
 		Container.CapturePersistentState(1, Capped);
 		CHECK(Capped.Num() == 1);
-		CHECK(Capped[0].OwnerId == 7 && Capped[0].SlotOrdinal == 0);
+		if (Capped.Num() == 1)
+		{
+			CHECK(Capped[0].OwnerId == 7 && Capped[0].SlotOrdinal == 0);
+		}
 		Container.CapturePersistentState(0, Capped);
 		CHECK(Capped.Num() == 0);
 
@@ -5075,8 +5105,11 @@ static void TestPreparedNetworkChannels()
 	CHECK(HasChannel(Prepared.Channels, CirrovaInput::RightTrackRatio(), -0.75f));
 	CHECK(HasChannel(Prepared.Channels, FName(TEXT("Test.SteerTrim")), 0.4f));
 	CHECK(HasState(Prepared.States, FName(TEXT("Test.State")), true));
-	CHECK(Prepared.Channels[0].Name.ToString() <= Prepared.Channels[1].Name.ToString()
-		&& Prepared.Channels[1].Name.ToString() <= Prepared.Channels[2].Name.ToString());
+	if (Prepared.Channels.Num() == 3)
+	{
+		CHECK(Prepared.Channels[0].Name.ToString() <= Prepared.Channels[1].Name.ToString()
+			&& Prepared.Channels[1].Name.ToString() <= Prepared.Channels[2].Name.ToString());
+	}
 
 	FCirrovaVehicleAsyncInput EffectiveInput;
 	EffectiveInput.bHasTrackRatios = true;

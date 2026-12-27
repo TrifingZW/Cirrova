@@ -280,7 +280,11 @@ void ACirrovaTestVehicle::AddClusterBoxesToCluster()
 	for (int32 Index = 0; Index < ClusterBoxes.Num(); ++Index)
 	{
 		UBoxComponent* Box = ClusterBoxes[Index];
-		if (!Box) { continue; }
+		if (!Box || !ClusterBoxLocalLocations.IsValidIndex(Index)
+			|| !ClusterBoxExtents.IsValidIndex(Index) || !ClusterBoxMasses.IsValidIndex(Index))
+		{
+			continue;
+		}
 		Box->SetBoxExtent(ClusterBoxExtents[Index]);
 		const FTransform BoxTM(RootTM.GetRotation(), RootTM.TransformPosition(ClusterBoxLocalLocations[Index]));
 		Box->SetWorldTransform(BoxTM, false, nullptr, ETeleportType::ResetPhysics);

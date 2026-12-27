@@ -180,7 +180,6 @@ namespace
 			Harness.SpawnGround(Ground);
 			FCirrovaTestVehicleSetup WingSetup;
 			WingSetup.bEnableAerodynamics = false;
-			MakeWingConfig(20.0f, 10.0f);
 			WingSetup.Modules.Add(MakeWingConfig(20.0f, 10.0f));
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 60.0f, 0.0f, -12.0f), WingSetup);
 
@@ -190,13 +189,15 @@ namespace
 
 			for (int32 Index = 0; Index < 2; ++Index)
 			{
-				if (UPrimitiveComponent* Chassis = Harness.GetVehicle(Index)->GetChassis())
+				ACirrovaTestVehicle* Vehicle = Harness.GetVehicle(Index);
+				if (UPrimitiveComponent* Chassis = Vehicle ? Vehicle->GetChassis() : nullptr)
 				{
 					Chassis->SetPhysicsLinearVelocity(FVector(2500.0f, 0.0f, 0.0f));
 					Chassis->WakeRigidBody();
 				}
 			}
-			if (UCirrovaVehicleComponent* WingVehicle = Harness.GetVehicle(0)->GetVehicleComponent())
+			ACirrovaTestVehicle* WingActor = Harness.GetVehicle(0);
+			if (UCirrovaVehicleComponent* WingVehicle = WingActor ? WingActor->GetVehicleComponent() : nullptr)
 			{
 				// 控制偏转 9°：总攻角 19° 仍未进入深度失速，同时可观测动画偏转。
 				WingVehicle->SetRoll(0.3f);
@@ -211,8 +212,13 @@ namespace
 			AddMetric(TEXT("wing_vz"), WingVz);
 			AddMetric(TEXT("base_vz"), BaseVz);
 			AddCheck(WingVz > BaseVz + 1.0f, FString::Printf(TEXT("翼面升力未减缓下落：%.2f / %.2f"), WingVz, BaseVz));
-			UCirrovaVehicleComponent* Vehicle = Harness.GetVehicle(0)->GetVehicleComponent();
-			if (Vehicle)
+			ACirrovaTestVehicle* WingActor = Harness.GetVehicle(0);
+			UCirrovaVehicleComponent* Vehicle = WingActor ? WingActor->GetVehicleComponent() : nullptr;
+			if (!Vehicle)
+			{
+				AddFailure(TEXT("翼面测试载具组件丢失"));
+			}
+			else
 			{
 				FCirrovaModuleAnimationState Anim;
 				const bool bHasAnim = Vehicle->GetModuleAnimationState(1, Anim);
@@ -278,7 +284,8 @@ namespace
 			Baseline.bEnableAerodynamics = false;
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 60.0f, 0.0f, 10.0f), Baseline);
 
-			if (UCirrovaVehicleComponent* ThrusterVehicle = Harness.GetVehicle(0)->GetVehicleComponent())
+			ACirrovaTestVehicle* ThrusterActor = Harness.GetVehicle(0);
+			if (UCirrovaVehicleComponent* ThrusterVehicle = ThrusterActor ? ThrusterActor->GetVehicleComponent() : nullptr)
 			{
 				ThrusterVehicle->SetModuleTrigger(0, true);
 				ThrusterVehicle->SetThrottle(1.0f);
@@ -295,9 +302,14 @@ namespace
 			AddMetric(TEXT("base_vz"), BaseVz);
 			AddCheck(ThrusterVz > BaseVz + 3.0f, FString::Printf(TEXT("增强推进器未产生预期推力：%.2f / %.2f"), ThrusterVz, BaseVz));
 			FCirrovaModuleAnimationState Anim;
-			if (UCirrovaVehicleComponent* Vehicle = Harness.GetVehicle(0)->GetVehicleComponent())
+			ACirrovaTestVehicle* ThrusterActor = Harness.GetVehicle(0);
+			if (UCirrovaVehicleComponent* Vehicle = ThrusterActor ? ThrusterActor->GetVehicleComponent() : nullptr)
 			{
 				AddCheck(Vehicle->GetModuleAnimationState(2, Anim) && Anim.bRotate, TEXT("推进器动画未到达 GT"));
+			}
+			else
+			{
+				AddFailure(TEXT("推进器测试载具组件丢失"));
 			}
 			Complete(TEXT("推进器增强：油门/Boost/矢量/最大速度公式与运行时推力通过"));
 		}
@@ -347,12 +359,17 @@ namespace
 				Edge.TargetNode = 2;
 				Edge.TargetPort = CirrovaControlGraph::PortA;
 				FString Error;
-				if (UCirrovaVehicleComponent* Vehicle = Harness.GetVehicle(VehicleIndex)->GetVehicleComponent())
+				ACirrovaTestVehicle* TestVehicle = Harness.GetVehicle(VehicleIndex);
+				if (UCirrovaVehicleComponent* Vehicle = TestVehicle ? TestVehicle->GetVehicleComponent() : nullptr)
 				{
 					const bool bOk = Vehicle->TrySetControlGraph(Doc, Error);
 					if (!bOk) { AddFailure(FString::Printf(TEXT("控制图设置失败：%s"), *Error)); }
 					Vehicle->SetThrottle(0.6f);
 					Vehicle->SetSteering(0.25f);
+				}
+				else
+				{
+					AddFailure(FString::Printf(TEXT("探针测试载具 %d 组件丢失"), VehicleIndex));
 				}
 			};
 			ApplyControlGraph(0, 0.8f);
@@ -364,7 +381,8 @@ namespace
 			if (Elapsed < 0.6f) { return; }
 			for (int32 Index = 0; Index < 2; ++Index)
 			{
-				UCirrovaVehicleComponent* Vehicle = Harness.GetVehicle(Index)->GetVehicleComponent();
+				ACirrovaTestVehicle* TestVehicle = Harness.GetVehicle(Index);
+				UCirrovaVehicleComponent* Vehicle = TestVehicle ? TestVehicle->GetVehicleComponent() : nullptr;
 				FCirrovaModuleAnimationState State;
 				const bool bHas = Vehicle && Vehicle->GetModuleAnimationState(5, State);
 				AddCheck(bHas, TEXT("探针模块动画/上下文输出未到达 GT"));

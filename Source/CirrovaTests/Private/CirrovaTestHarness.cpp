@@ -316,7 +316,7 @@ void FCirrovaTestHarness::Tick(const float DeltaTime)
 		{
 			const FCirrovaWheelState& Wheel = Latest.Wheels[WheelIndex];
 			TArray<FString> Fields;
-			Fields.Reserve(3 + 22 + 35);
+			Fields.Reserve(63);
 			Fields.Add(FString::Printf(TEXT("%.4f"), Time));
 			Fields.Add(Pose);
 			Fields.Add(FString::Printf(TEXT("%d"), WheelIndex));

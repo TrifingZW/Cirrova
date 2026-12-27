@@ -334,7 +334,8 @@ namespace
 				if (UCirrovaVehicleComponent* Component = GetTestComponent(Harness, Index))
 				{
 					FString Error;
-					AddCheck(Component->ValidateResolvedSettings(Error),
+					const bool bValidSettings = Component->ValidateResolvedSettings(Error);
+					AddCheck(bValidSettings,
 						FString::Printf(TEXT("%s 解析设置无效：%s"), *Label, *Error));
 					if (Index == 4)
 					{
@@ -626,7 +627,8 @@ namespace
 					continue;
 				}
 				FString Error;
-				AddCheck(Component->ValidateResolvedSettings(Error),
+				const bool bValidSettings = Component->ValidateResolvedSettings(Error);
+				AddCheck(bValidSettings,
 					FString::Printf(TEXT("%s 配置校验失败：%s"), *Label, *Error));
 				const TArray<FCirrovaWheelState>& WheelStates = Component->GetWheelStates();
 				AddCheck(WheelStates.Num() == 4,
@@ -893,7 +895,8 @@ namespace
 					continue;
 				}
 				FString Error;
-				AddCheck(Component->ValidateResolvedSettings(Error),
+				const bool bValidSettings = Component->ValidateResolvedSettings(Error);
+				AddCheck(bValidSettings,
 					FString::Printf(TEXT("%s 解析设置无效：%s"), *Label, *Error));
 				const FString Json = Component->GetResolvedSettingsJson();
 				const bool bExpectedGeometry = Index == 1 || Index == 3;
@@ -1068,7 +1071,8 @@ namespace
 					continue;
 				}
 				FString Error;
-				AddCheck(Component->ValidateResolvedSettings(Error),
+				const bool bValidSettings = Component->ValidateResolvedSettings(Error);
+				AddCheck(bValidSettings,
 					FString::Printf(TEXT("%s 解析设置无效：%s"), *Label, *Error));
 				AddCheck(Telemetry.bNativeSuspensionDisabledByForcePoint == (Index == 1),
 					FString::Printf(TEXT("%s 固定点禁用原生悬挂遥测标志与预期不符"), *Label));
@@ -1841,7 +1845,8 @@ namespace
 				if (UCirrovaVehicleComponent* Component = GetTestComponent(Harness, Index))
 				{
 					FString Error;
-					AddCheck(Component->ValidateResolvedSettings(Error),
+					const bool bValidSettings = Component->ValidateResolvedSettings(Error);
+					AddCheck(bValidSettings,
 						FString::Printf(TEXT("%s 轴配置校验失败：%s"), *Label, *Error));
 					AddCheck(Component->GetWheelStates().Num() == 4, Label + TEXT(" 轮数不为 4"));
 				}
@@ -2020,7 +2025,8 @@ namespace
 					continue;
 				}
 				FString Error;
-				AddCheck(Component->ValidateResolvedSettings(Error),
+				const bool bValidSettings = Component->ValidateResolvedSettings(Error);
+				AddCheck(bValidSettings,
 					FString::Printf(TEXT("%s 探针参数校验失败：%s"), *Label, *Error));
 				AddCheck(Component->CylinderConvexSides == ExpectedSides[Index],
 					FString::Printf(TEXT("%s 凸包边数 %d != %d"), *Label, Component->CylinderConvexSides, ExpectedSides[Index]));

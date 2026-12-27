@@ -107,6 +107,14 @@ namespace
 			for (int32 Index = 0; Index < Record.FieldCount; ++Index)
 			{
 				const float Diff = FMath::Abs(Match->Values[Index] - Record.Values[Index]);
+				if (!FMath::IsFinite(Diff))
+				{
+					if (OutFirstDifference.IsEmpty())
+					{
+						OutFirstDifference = FString::Printf(TEXT("记录 %u 字段 %d 非有限"), Record.KeyHash, Index);
+					}
+					return false;
+				}
 				OutMaxDifference = FMath::Max(OutMaxDifference, Diff);
 				if (Diff > Tolerance)
 				{
@@ -124,6 +132,15 @@ namespace
 					return false;
 				}
 			}
+		}
+		if (Reference.Records.Num() != Other.Records.Num())
+		{
+			if (OutFirstDifference.IsEmpty())
+			{
+				OutFirstDifference = FString::Printf(
+					TEXT("记录数量不同：%d vs %d"), Reference.Records.Num(), Other.Records.Num());
+			}
+			return false;
 		}
 		return true;
 	}
@@ -251,8 +268,8 @@ namespace
 				AddCheck(Run1DisplacementM > 0.05f, TEXT("第一次运行未产生位移"));
 
 				FString RestoreError;
-				AddCheck(Vehicle->TryRestoreStateSnapshot(SnapshotA, &RestoreError),
-					FString::Printf(TEXT("恢复快照失败：%s"), *RestoreError));
+				const bool bRestored = Vehicle->TryRestoreStateSnapshot(SnapshotA, &RestoreError);
+				AddCheck(bRestored, FString::Printf(TEXT("恢复快照失败：%s"), *RestoreError));
 				RestoreTime = Elapsed;
 			}
 
@@ -577,6 +594,7 @@ namespace
 
 		~FT70NetworkIntegrationScenario() override
 		{
+			if (!bPredictionSettingCaptured) { return; }
 			if (UPhysicsSettings* Settings = UPhysicsSettings::Get())
 			{
 				Settings->PhysicsPrediction.bEnablePhysicsPrediction = OriginalPredictionSetting;
@@ -591,7 +609,11 @@ namespace
 			FCirrovaTestVehicleSetup Setup;
 			Setup.bEnableAerodynamics = false;
 			GroundTransform = Ground;
-			OriginalPredictionSetting = UPhysicsSettings::Get()->PhysicsPrediction.bEnablePhysicsPrediction;
+			if (const UPhysicsSettings* Settings = UPhysicsSettings::Get())
+			{
+				OriginalPredictionSetting = Settings->PhysicsPrediction.bEnablePhysicsPrediction;
+				bPredictionSettingCaptured = true;
+			}
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f), Setup);
 			PredictionEnabled = FCirrovaPhysicsAdapter::IsNetworkPhysicsPredictionEnabled();
 		}
@@ -712,7 +734,10 @@ namespace
 				{
 					// 临时开启引擎预测设置，验证运行时创建/注册网络组件与数据历史路径。
 					bEnabledVehicleSpawned = true;
-					UPhysicsSettings::Get()->PhysicsPrediction.bEnablePhysicsPrediction = true;
+					if (UPhysicsSettings* Settings = UPhysicsSettings::Get())
+					{
+						Settings->PhysicsPrediction.bEnablePhysicsPrediction = true;
+					}
 					FCirrovaTestVehicleSetup EnabledSetup;
 					EnabledSetup.bEnableAerodynamics = false;
 					Harness.SpawnVehicle(
@@ -723,7 +748,13 @@ namespace
 				}
 				else
 				{
-					UPhysicsSettings::Get()->PhysicsPrediction.bEnablePhysicsPrediction = OriginalPredictionSetting;
+					if (bPredictionSettingCaptured)
+					{
+						if (UPhysicsSettings* Settings = UPhysicsSettings::Get())
+						{
+							Settings->PhysicsPrediction.bEnablePhysicsPrediction = OriginalPredictionSetting;
+						}
+					}
 					Complete(TEXT("网络预测关闭零开销/本地控制优先级/生命周期幂等/状态重置验证通过"));
 				}
 			}
@@ -744,7 +775,13 @@ namespace
 					AddMetric(TEXT("enabled_snapshot_records"), EnabledSnapshot.Records.Num());
 					AddCheck(bSaved && EnabledSnapshot.Records.Num() > 0, TEXT("预测开启路径无法保存有效状态快照"));
 				}
-				UPhysicsSettings::Get()->PhysicsPrediction.bEnablePhysicsPrediction = OriginalPredictionSetting;
+				if (bPredictionSettingCaptured)
+				{
+					if (UPhysicsSettings* Settings = UPhysicsSettings::Get())
+					{
+						Settings->PhysicsPrediction.bEnablePhysicsPrediction = OriginalPredictionSetting;
+					}
+				}
 				Complete(TEXT("网络预测关闭与开启路径/本地控制优先级/生命周期幂等/状态重置通过"));
 			}
 		}
@@ -762,6 +799,7 @@ namespace
 		bool bEnabledVehicleSpawned = false;
 		bool bEnabledVehicleChecked = false;
 		bool OriginalPredictionSetting = false;
+		bool bPredictionSettingCaptured = false;
 		FTransform GroundTransform = FTransform::Identity;
 		AActor* Owner = nullptr;
 		ENetRole OriginalRole = ROLE_Authority;

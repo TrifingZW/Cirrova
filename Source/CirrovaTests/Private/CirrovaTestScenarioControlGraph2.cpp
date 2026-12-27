@@ -1448,7 +1448,8 @@ namespace
 			{
 				const FCirrovaControlGraphDocument CycleDoc = MakeCycleDoc();
 				FString ValidateError;
-				AddCheck(CycleDoc.Validate(ValidateError),
+				const bool bCycleValid = CycleDoc.Validate(ValidateError);
+				AddCheck(bCycleValid,
 					TEXT("Cycle document should pass structural validation: ") + ValidateError);
 				FCirrovaControlGraph CycleGraph;
 				FString CompileError;
@@ -1505,8 +1506,10 @@ namespace
 
 			const FCirrovaControlGraphDocument Rich = MakeRichDocument();
 			FString Error;
-			AddCheck(Rich.Validate(Error), TEXT("Rich document failed Validate: ") + Error);
+			const bool bRichValid = Rich.Validate(Error);
+			AddCheck(bRichValid, TEXT("Rich document failed Validate: ") + Error);
 			FString Json;
+			Error.Reset();
 			const bool bToJson = Rich.ToJson(Json, Error);
 			AddCheck(bToJson && !Json.IsEmpty(), TEXT("Rich document ToJson failed: ") + Error);
 			if (bToJson)
@@ -1520,7 +1523,8 @@ namespace
 				if (bFromJson)
 				{
 					FString ValidateError;
-					AddCheck(Parsed.Validate(ValidateError), TEXT("Parsed rich document failed Validate: ") + ValidateError);
+					const bool bParsedValid = Parsed.Validate(ValidateError);
+					AddCheck(bParsedValid, TEXT("Parsed rich document failed Validate: ") + ValidateError);
 					FString Json2;
 					FString Error2;
 					const bool bToJson2 = Parsed.ToJson(Json2, Error2);
@@ -1535,8 +1539,10 @@ namespace
 
 			const FCirrovaControlGraphDocument OldStyle = MakeOldStyleDocument();
 			FString OldError;
-			AddCheck(OldStyle.Validate(OldError), TEXT("Old-style document failed Validate: ") + OldError);
+			const bool bOldValid = OldStyle.Validate(OldError);
+			AddCheck(bOldValid, TEXT("Old-style document failed Validate: ") + OldError);
 			FString OldJson;
+			OldError.Reset();
 			const bool bOldJson = OldStyle.ToJson(OldJson, OldError);
 			AddCheck(bOldJson && !OldJson.IsEmpty(), TEXT("Old-style document ToJson failed: ") + OldError);
 			if (bOldJson)

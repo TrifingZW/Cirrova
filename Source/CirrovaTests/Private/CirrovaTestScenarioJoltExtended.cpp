@@ -311,7 +311,8 @@ namespace
 				AddCheck(SaveTelemetry.Gear == 1,
 					FString::Printf(TEXT("快照保存时挡位 %d != 1，重演挡位状态不一致"), SaveTelemetry.Gear));
 				FString SettingsError;
-				AddCheck(Component->ValidateResolvedSettings(SettingsError),
+				const bool bValidSettings = Component->ValidateResolvedSettings(SettingsError);
+				AddCheck(bValidSettings,
 					FString::Printf(TEXT("载具解析设置无效：%s"), *SettingsError));
 				FCirrovaNetworkBridge* Bridge = Component->GetNetworkBridgeForPhysicsThread();
 				AddCheck(Bridge != nullptr, TEXT("网络桥不存在，无法检查快照应用计数"));
@@ -596,7 +597,8 @@ namespace
 				if (UCirrovaVehicleComponent* Component = GetTestComponent(Harness, Index))
 				{
 					FString Error;
-					AddCheck(Component->ValidateResolvedSettings(Error),
+					const bool bValidSettings = Component->ValidateResolvedSettings(Error);
+					AddCheck(bValidSettings,
 						FString::Printf(TEXT("%s 履带配置校验失败：%s"), *Label, *Error));
 					AddCheck(Component->GetWheelStates().Num() == 4, Label + TEXT(" 车轮状态数不为 4"));
 				}
@@ -836,7 +838,8 @@ namespace
 					Vehicle->SetInputs(0.0f, 0.0f, 0.0f, 0);
 				}
 				FString RestoreError;
-				AddCheck(Component->TryRestoreStateSnapshot(SnapshotA, &RestoreError),
+				const bool bRestoreOk = Component->TryRestoreStateSnapshot(SnapshotA, &RestoreError);
+				AddCheck(bRestoreOk,
 					FString::Printf(TEXT("履带恢复快照失败：%s"), *RestoreError));
 				RestoreTime = Elapsed;
 			}
@@ -1084,7 +1087,8 @@ namespace
 					Vehicle->SetInputs(0.0f, 0.0f, 0.0f, 0);
 				}
 				FString RestoreError;
-				AddCheck(Component->TryRestoreStateSnapshot(SnapshotA, &RestoreError),
+				const bool bRestoreOk = Component->TryRestoreStateSnapshot(SnapshotA, &RestoreError);
+				AddCheck(bRestoreOk,
 					FString::Printf(TEXT("倾角辅助恢复快照失败：%s"), *RestoreError));
 				RestoreTime = Elapsed;
 			}
@@ -1401,7 +1405,8 @@ namespace
 			if (!Component) { return; }
 
 			FString Error;
-			AddCheck(Component->ValidateResolvedSettings(Error),
+			const bool bValidSettings = Component->ValidateResolvedSettings(Error);
+			AddCheck(bValidSettings,
 				FString::Printf(TEXT("默认解析设置校验失败：%s"), *Error));
 			TArray<uint8> BinaryV1;
 			FString JsonV1;
@@ -1820,7 +1825,8 @@ namespace
 				EvaluateInjectedPhase(Harness);
 				Component->RemoveStepHook(HookView);
 				FString Error;
-				AddCheck(Component->TryRebuildTopology(Error),
+				const bool bRebuilt = Component->TryRebuildTopology(Error);
+				AddCheck(bRebuilt,
 					FString::Printf(TEXT("卸载钩子后拓扑重建失败：%s"), *Error));
 				ActionTime = Elapsed;
 				Stage = EStage::UnhookGrace;
@@ -1845,7 +1851,8 @@ namespace
 					FString::Printf(TEXT("卸载钩子后事件仍增长 %d -> %d"), UnhookBaselineCount, Count));
 				Component->AddStepHook(HookView);
 				FString Error;
-				AddCheck(Component->TryRebuildTopology(Error),
+				const bool bRebuilt = Component->TryRebuildTopology(Error);
+				AddCheck(bRebuilt,
 					FString::Printf(TEXT("重新注册钩子拓扑重建失败：%s"), *Error));
 				RehookBaselineCount = Hook->GetEventCount();
 				ActionTime = Elapsed;
@@ -1880,7 +1887,8 @@ namespace
 						ResetCountBefore, ResetCountNow));
 				Component->ClearStepHooks();
 				FString Error;
-				AddCheck(Component->TryRebuildTopology(Error),
+				const bool bRebuilt = Component->TryRebuildTopology(Error);
+				AddCheck(bRebuilt,
 					FString::Printf(TEXT("清空钩子后拓扑重建失败：%s"), *Error));
 				ActionTime = Elapsed;
 				Stage = EStage::ClearGrace;
@@ -2050,13 +2058,15 @@ namespace
 			if (Component)
 			{
 				FString Error;
-				AddCheck(Component->ValidateResolvedSettings(Error),
+				const bool bValidSettings = Component->ValidateResolvedSettings(Error);
+				AddCheck(bValidSettings,
 					FString::Printf(TEXT("钩子车解析设置无效：%s"), *Error));
 			}
 			if (ControlComponent)
 			{
 				FString Error;
-				AddCheck(ControlComponent->ValidateResolvedSettings(Error),
+				const bool bControlValid = ControlComponent->ValidateResolvedSettings(Error);
+				AddCheck(bControlValid,
 					FString::Printf(TEXT("对照车解析设置无效：%s"), *Error));
 			}
 

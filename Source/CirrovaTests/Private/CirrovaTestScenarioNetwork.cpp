@@ -469,7 +469,6 @@ namespace CirrovaNetworkScenarioPrivate
 
 			FCirrovaNetworkState State;
 			State.Records = { MakeRawRecord(1, 4.0f) };
-			const FCirrovaNetworkState StateBefore = State;
 			State.DecayData(0.5f);
 			Check(State.Records.Num() == 1 && State.Records[0].Values[0] == 4.0f && State.Records[0].KeyHash == 1,
 				TEXT("State DecayData 不衰减"));

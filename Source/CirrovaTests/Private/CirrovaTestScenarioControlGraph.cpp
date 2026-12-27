@@ -610,7 +610,8 @@ namespace
 			{
 				const FCirrovaControlGraphDocument CycleDoc = MakeT35CycleDocument();
 				FString ValidateError;
-				AddCheck(CycleDoc.Validate(ValidateError),
+				const bool bCycleValid = CycleDoc.Validate(ValidateError);
+				AddCheck(bCycleValid,
 					TEXT("Cycle document should pass structural validation: ") + ValidateError);
 
 				float OldValue = 0.0f;
@@ -760,7 +761,8 @@ namespace
 						FString::Printf(TEXT("Parsed edges %d, expected %d"),
 							Parsed.Edges.Num(), DelayDoc.Edges.Num()));
 					FString ValidateError;
-					AddCheck(Parsed.Validate(ValidateError),
+					const bool bParsedValid = Parsed.Validate(ValidateError);
+					AddCheck(bParsedValid,
 						TEXT("Parsed delay document failed Validate: ") + ValidateError);
 					FString Json2;
 					FString Error2;

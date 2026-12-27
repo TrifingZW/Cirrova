@@ -62,7 +62,7 @@ void UCirrovaTestWorldSubsystem::Deinitialize()
 		GEngine->FixedFrameRate = SavedFixedFrameRate;
 		bAppliedFixedFrameRate = false;
 	}
-	// 先销毁场景对象（此时活动场景仍存活，可安全响应销毁期间广播的委托），再释放场景与夹具。
+	// 先销毁夹具生成的 Actor（此时活动场景仍存活，可安全响应销毁期间广播的委托），再释放场景与夹具。
 	if (Harness) { Harness->DestroySpawned(); }
 	ActiveScenario.Reset();
 	Harness.Reset();
@@ -205,6 +205,12 @@ void UCirrovaTestWorldSubsystem::StartNextScenario()
 	if (!ActiveScenario)
 	{
 		UE_LOG(LogCirrova, Error, TEXT("Cirrova 测试：场景 %s 创建失败。"), *Name);
+		FCirrovaTestScenarioResult Failed;
+		Failed.Name = Name;
+		Failed.bPassed = false;
+		Failed.Summary = TEXT("场景创建失败");
+		Failed.Failures.Add(TEXT("未知或未注册的场景"));
+		Results.Add(MoveTemp(Failed));
 		CooldownRemaining = 0.1f;
 		return;
 	}

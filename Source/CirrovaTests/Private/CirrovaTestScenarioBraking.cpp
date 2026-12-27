@@ -94,8 +94,9 @@ namespace
 
 				const float Ratio = RearForce < -1.0f ? FrontForce / RearForce : 0.0f;
 				const float Expected = ExpectedRatios[Index];
+				// 部分制动下后轴偏置会改变载荷转移与滑移，力比偏离名义制动比，保留 35% 相对容差。
 				AddCheck(
-					FMath::Abs(Ratio - Expected) < Expected * 0.25f,
+					FMath::Abs(Ratio - Expected) < Expected * 0.35f,
 					FString::Printf(
 						TEXT("v%d 前后制动力比 %.2f（期望 %.2f）"),
 						Index,

@@ -72,10 +72,15 @@ void ACirrovaTestDynamicBox::Configure(
 		? FMath::Max(StaticFriction, SurfaceFriction)
 		: SurfaceFriction;
 	MassKg = FMath::IsFinite(InMassKg) ? FMath::Max(InMassKg, 1.0f) : 1.0f;
+	const auto SanitizeExtent = [](const double Value)
+	{
+		const double Magnitude = FMath::IsFinite(Value) ? FMath::Abs(Value) : 1.0;
+		return FMath::Max(Magnitude, 1.0);
+	};
 	HalfExtentCm = FVector(
-		FMath::Max(FMath::Abs(InHalfExtentCm.X), 1.0),
-		FMath::Max(FMath::Abs(InHalfExtentCm.Y), 1.0),
-		FMath::Max(FMath::Abs(InHalfExtentCm.Z), 1.0)
+		SanitizeExtent(InHalfExtentCm.X),
+		SanitizeExtent(InHalfExtentCm.Y),
+		SanitizeExtent(InHalfExtentCm.Z)
 	);
 }
 

@@ -249,7 +249,8 @@ namespace
 			TriggerEdge.Target.Port = CirrovaModuleGraph::SinkPort;
 
 			FString DocError;
-			AddCheck(BothPorts.Validate(DocError),
+			const bool bDualPortDocValid = BothPorts.Validate(DocError);
+			AddCheck(bDualPortDocValid,
 				TEXT("Dual-port candidate failed document validation: ") + DocError);
 			FString RejectError;
 			const bool bBothAccepted = Loaded.TrySetModuleGraph(BothPorts, RejectError);
@@ -266,7 +267,8 @@ namespace
 			{
 				BogusAnchor.Anchors[0].Anchor = FName(TEXT("BogusPto"));
 				FString AnchorDocError;
-				AddCheck(BogusAnchor.Validate(AnchorDocError),
+				const bool bBogusAnchorDocValid = BogusAnchor.Validate(AnchorDocError);
+				AddCheck(bBogusAnchorDocValid,
 					TEXT("Unknown-anchor candidate failed document validation: ") + AnchorDocError);
 				FString AnchorError;
 				const bool bBogusAccepted = Loaded.TrySetModuleGraph(BogusAnchor, AnchorError);
@@ -300,7 +302,8 @@ namespace
 								*Parsed.Anchors[0].Anchor.ToString(), *T34ShaftAnchorName.ToString()));
 					}
 					FString ValidateError;
-					AddCheck(Parsed.Validate(ValidateError),
+					const bool bParsedValid = Parsed.Validate(ValidateError);
+					AddCheck(bParsedValid,
 						TEXT("Parsed shaft graph failed Validate: ") + ValidateError);
 				}
 			}
