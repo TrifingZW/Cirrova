@@ -879,6 +879,25 @@ namespace
 			const float Reduced = CirrovaEngine::StepSteeringAngleRad(0.3f, -0.3f, 1.0f, 2.0f, 0.0f, 0.0f, 0.1f, 2.0f);
 			AddCheck(FMath::IsNearlyEqual(Reduced, 0.1f, 0.001f), TEXT("降速限幅错误"));
 
+			const float LateralLimited = CirrovaEngine::LimitSteeringByLateralAcceleration(0.6f, 0.6f, 10.0f, 3.0f, 5.0f);
+			AddCheck(FMath::IsNearlyEqual(LateralLimited, FMath::Atan(0.15f), 0.001f), TEXT("侧向加速度转向限幅错误"));
+			AddCheck(FMath::IsNearlyEqual(
+				CirrovaEngine::LimitSteeringByLateralAcceleration(-0.6f, 0.6f, 10.0f, 3.0f, 5.0f),
+				-FMath::Atan(0.15f),
+				0.001f), TEXT("负向侧向加速度转向限幅错误"));
+			AddCheck(FMath::IsNearlyEqual(
+				CirrovaEngine::LimitSteeringByLateralAcceleration(0.3f, 0.6f, 10.0f, 3.0f, 5.0f),
+				FMath::Atan(0.075f),
+				0.001f), TEXT("部分转向应按比例限幅"));
+			AddCheck(FMath::IsNearlyEqual(
+				CirrovaEngine::LimitSteeringByLateralAcceleration(0.5f, 0.6f, 1.0f, 3.0f, 5.0f),
+				0.5f,
+				0.001f), TEXT("低速应保留原参考转向角"));
+			AddCheck(FMath::IsNearlyEqual(
+				CirrovaEngine::LimitSteeringByLateralAcceleration(0.6f, 0.6f, 10.0f, 3.0f, 0.0f),
+				0.6f,
+				0.001f), TEXT("限幅关闭时应原样返回参考转向角"));
+
 			const FTransform Ground = Harness.MakeFlatGround(Harness.GetTestOrigin(), 200.0f);
 			Harness.SpawnGround(Ground);
 
