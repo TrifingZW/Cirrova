@@ -1,7 +1,7 @@
 # Cirrova × JoltPhysics 能力基线与现代化设计
 
 日期：2026-12-27
-状态：**已实现并完成验收收口**（2026-12-28：Editor/Game Development 与 Game Shipping 构建成功；全量自动化 110 项 + `CORE` 5262 项全部 PASS；T110 16/64/225 车指标归档；私有 Chaos 头边界检查通过；46 项矩阵全部有结论，45 项实现/保留闭合、G1 明确不纳入；实施范围、验证结果与未验证项见 `04-Cross-Check-and-Verification-Log.md` §8）。D1-D7 默认决策已由需求方于 2026-12-27 确认。
+状态：**已实现并完成验收收口**（2026-12-28：Editor/Game Development 与 Game Shipping 构建成功；全量自动化 110 项 + `CORE` 5312 项全部 PASS；T110 16/64/225 车指标归档；私有 Chaos 头边界检查通过；46 项矩阵全部有结论，45 项实现/保留闭合、G1 明确不纳入；实施范围、验证结果与未验证项见 `04-Cross-Check-and-Verification-Log.md` §8）。D1-D7 默认决策已由需求方于 2026-12-27 确认。
 
 本目录以本地 `D:\WorkSpace\Vehicle\JoltPhysics` 的 `Vehicle` 模块（HEAD `71ce8f55`）为能力基线，对 Cirrova 已有功能进行对照，给出更现代的实现方式与缺失能力的补齐设计。设计保持 Cirrova 的端口图唯一真相、求解器内约束优先、原生 Chaos 悬挂约束为主/显式力回退、模块与控制图边界；不照搬 Jolt 的控制器/车轮类层次与 ObjectStream 架构。
 

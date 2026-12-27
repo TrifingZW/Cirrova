@@ -36,13 +36,13 @@ Cirrova 最初是 liminal 的 Unreal Engine 5 实现，原先由 liminal 提供�
 - **现代仿真基线（参考 JoltPhysics，`SimulationVersion=2` 按需启用）**：版本化不可变解析设置与二进制/JSON 导出、校验聚合与运行态重建；弹簧三模式、基于粒子惯量的有效质量与几何补偿；俯仰/侧倾稳定性约束容器、求解器内防倾杆与动态地面两体轮胎约束；轮胎 μ 曲线、摩擦合成策略与自定义最大冲量策略；1D 岛隐式求解、变速箱阶段/升挡门控与速度比限滑；车轮/原动机角阻尼；休眠门控；接触 LOD 与预测；真凸包圆柱探针；悬挂力点模式；重力覆盖与有效世界 Up；带角力矩与线性冲量补偿的倾角辅助；履带载具（`FTrack`/`FTrackPair`、共享轮端 DOF 组与履带传动运行时）；阶段钩子（`ICirrovaVehicleStepHook` 阶段回调与轴扭矩命令）；完整持久状态记录（轮胎约束 warm-start/组状态、稳定性状态、1D 求解器行；设置 schema 7）。Chaos 私有头边界收敛于 `FCirrovaPhysicsAdapter` 与两个自定义约束容器。
 - **输入、录制与确定性**：默认/回放/随机输入生产者、类型化命名通道与缓冲动作、控制闸门、平滑、量化、输入录制/回放、带一次性脉冲的挡位请求状态机、时间膨胀输入与多子步脉冲消费语义。
 - **拓扑生命周期与物理根**：物理状态生命周期管理、Cluster Union 物理根（地面不是受支持的单粒子代理时回退到射线弹簧悬挂）、运行时拓扑重建、车轮启停、部件快照应用、部件重挂、原位车轮限速更新、可选 Cluster Union 部件追踪器、状态快照保存/恢复、复位与传送 API，以及视觉件碰撞抑制生命周期。
-- **网络物理预测**：可选的 UE 5.9 Chaos Network Physics 预测接入：运行时创建/复用 `UNetworkPhysicsComponent`，有界 USTRUCT 输入/状态与 StructOps `NetSerialize`，有界 delta 序列化与校验/fuzz 加固，自描述状态记录，重演期间输入覆盖，重演输出抑制以及可选地面平面重演缓存（`Cirrova.Net.ResimRaycastCache`）。
+- **网络物理预测**：可选的 UE 5.9 Chaos Network Physics 预测接入：运行时创建/复用 `UNetworkPhysicsComponent`，有界 USTRUCT 输入/状态与 StructOps `NetSerialize`，有界 delta 序列化与校验/fuzz 加固，自描述状态记录，重演期间输入覆盖，重演输出抑制以及可选地面平面重演缓存（`Cirrova.Net.ResimRaycastCache`）。快照中的命名 `Channels`/`States` 会映射进远端与重演帧的物理线程有效输入，包括经有限性与范围清洗的 `LeftTrackRatio`/`RightTrackRatio` 推导；快照无通道的帧会清空当帧通道状态，而不沿用 GT 当帧输入。
 - **表现与反馈**：非骨骼组件动画、骨骼动画辅助、声音组件、Widget 组件、点火组件与闸门、Socket 查询、遥测/视图接口、性能测量（0-30/0-60/四分之一英里/制动）、事件与调试 HUD/CVar 工具。
 - **接触探针**：射线、球体扫掠与圆柱模式。`SimulationVersion=2` 的圆柱模式按 `CylinderConvexSides` 与 `CylinderConvexRadiusFraction` 扫掠真凸包圆柱；凸包构造失败时降级为双球扫掠并输出 `bCylinderProbeApproximate` 与 `CylinderProbeFallbackCount`。版本 1 保持旧 3 射线包络。支持逐轮探针覆盖、最大坡角与接触过滤。车轮接触通过对阻挡对象进行探针查询求解；车轮不是物理世界中的刚体。
 - **模块**（`CirrovaModules`）：类型注册表支持端口声明、执行模式、宿主能力需求与参数 schema；严格且有界的 JSON 图文档；带预算的单物理步命令缓冲；内置 `Firework`、`Thruster`、`Balloon`、`Umbrella` 与 `Propeller` 效应器。螺旋桨具有信号驱动与轴驱动两种模式。
 - **外部模块**：宿主可注册模块类型，并按稳定 ID、端口与模式添加实例。执行器运行在物理线程，通过命令缓冲提交力或轴扭矩，不访问 UObject、UWorld 或蓝图。
 - **控制图**：独立的游戏线程有限数据流图，包含输入、常量、数学、逻辑、控制与输出节点。反馈环必须经过 `Delay` 或 `Memory`。文档支持校验、编译、JSON 序列化，并在原位替换时迁移状态。
-- **验证**：核心 C++ 自检（`CORE`，5262 项）加 110 个 Unreal 自动化场景（既有 78 个场景 + 31 个 Jolt 基线场景 `T83-T113` + `CORE`），可通过命令行选择（`-CirrovaTest=ALL` 展开全部集合）；测试运行器内部固定 60 Hz 逻辑帧率（仍建议加 `-ExecCmds="t.MaxFPS 60"`）。`T110` 为多载具 LOD/压力基准，可用 `-CirrovaStressVehicles=N`（默认 16）或 `-CirrovaStressAll=1` 配置；64 车与 225 车指标记录在 `Docs/Plans-Jolt/04-Cross-Check-and-Verification-Log.md` §8.1。覆盖包括 T81 重演射线缓存、T82 Cluster Union 部件追踪器、T100 真凸包探针、T103 状态记录重演一致性与 T112 阶段钩子顺序/命令/清理。网络预测数据/快照测试为单进程运行；双端延迟/丢包行为需按手工 PIE 清单验证（见 [Plans/05](Docs/Plans/05-Implementation-Roadmap-and-File-Map.md) §4.3 与 §6）。
+- **验证**：核心 C++ 自检（`CORE`，5312 项）加 110 个 Unreal 自动化场景（既有 78 个场景 + 31 个 Jolt 基线场景 `T83-T113` + `CORE`），可通过命令行选择（`-CirrovaTest=ALL` 展开全部集合）；测试运行器内部固定 60 Hz 逻辑帧率（仍建议加 `-ExecCmds="t.MaxFPS 60"`）。`T110` 为多载具 LOD/压力基准，可用 `-CirrovaStressVehicles=N`（默认 16）或 `-CirrovaStressAll=1` 配置；64 车与 225 车指标记录在 `Docs/Plans-Jolt/04-Cross-Check-and-Verification-Log.md` §8.1。覆盖包括 T81 重演射线缓存、T82 Cluster Union 部件追踪器、T100 真凸包探针、T103 状态记录重演一致性与 T112 阶段钩子顺序/命令/清理。网络预测数据/快照测试为单进程运行；双端延迟/丢包行为需按手工 PIE 清单验证（见 [Plans/05](Docs/Plans/05-Implementation-Roadmap-and-File-Map.md) §4.3 与 §6）。
 
 ## 行为
 
@@ -62,10 +62,13 @@ Cirrova 最初是 liminal 的 Unreal Engine 5 实现，原先由 liminal 提供�
 - **模拟范围**：只存在 `Rotational1D`、`Spatial6DoF` 与 `SignalScalar` 三个域。流体/燃料、电气系统、轮胎磨损、热模型与软体载具均未实现。
 - **车轮接触**：车轮是接触探针，不是碰撞体。探针精度取决于所选模式与阻挡对象集合；原生悬挂约束要求受支持的单粒子地面代理。不受支持的地面（含 Cluster Union 子粒子地面）会回退为弹簧力悬挂，轮胎力回退路径有固定子步预算。
 - **稳定性辅助**：`SimulationVersion=2` 且 `MaxPitchRollAngle > 0` 时，俯仰/侧倾限制由求解器约束容器承担，防倾杆进入悬挂目标/长度计算；`SimulationVersion=1` 保留旧后处理修正与显式防倾杆力。静止保持与防翻滚仍是显式运行时行为，会修改速度或旋转以抑制漂移。
-- **网络与持久化**：仅支持 Chaos Network Physics 预测路径；不提供传统 RPC 复制或非预测联机，且未实现 NetToken/Iris 压缩。网络物理需开启引擎 Physics Prediction 项目设置，自动化验证覆盖单进程测试与确定性快照/回放检查；双端延迟/丢包行为需在 PIE 中手工验证。重演地面缓存只适用于静态地面平面，缓存重演帧中将动态地面速度近似为零；动态/运动地面会使缓存失效。设置记录在二进制与 JSON 中均使用 schema 版本 7，旧版本或未知版本整体拒绝。除既有字段外，状态记录还包含轮胎摩擦持久槽（warm-start、上步累计冲量与共享组状态）、稳定性约束槽与 1D 求解器行；步内求解冲量一并记录，但跨时刻快照比较只要求跨步持久字段保持不变。载具、模块与控制图的运行态不会跨进程重启保存或恢复；状态快照与模块/控制图状态迁移仅限进程内。
+- **网络与持久化**：仅支持 Chaos Network Physics 预测路径；不提供传统 RPC 复制或非预测联机，且未实现 NetToken/Iris 压缩。网络物理需开启引擎 Physics Prediction 项目设置，自动化验证覆盖单进程测试与确定性快照/回放检查；双端延迟/丢包行为需在 PIE 中手工验证。重演地面缓存只适用于静态地面平面，缓存重演帧中将动态地面速度近似为零；动态/运动地面会使缓存失效。设置记录在二进制与 JSON 中均使用 schema 版本 7，旧版本或未知版本整体拒绝。除既有字段外，状态记录还包含轮胎摩擦持久槽（warm-start、上步累计冲量与共享组状态）、稳定性约束槽与 1D 求解器行；步内求解冲量一并记录，但跨时刻快照比较只要求跨步持久字段保持不变。网络命名的 `Channels`/`States` 通过本地通道名称表解析，并对内置输入通道提供名称回退；没有本地名称的未知通道哈希会被忽略。载具、模块与控制图的运行态不会跨进程重启保存或恢复；状态快照与模块/控制图状态迁移仅限进程内。
 - **履带载具**：履带模式是 D4 明确设计选择，而非缺失能力。它使用 `FTrack`、`FTrackPair` 与 `FWheel` 容器单元及共享轮端 DOF 组与组制动，刻意不创建容器发动机/离合器/齿轮箱节点；发动机、离合器与变速箱状态位于 `FCirrovaTrackedDrivetrainRuntime`，履带扭矩在驱动口注入；不创建 PTO 锚点与驾驶舱输入节点，倒挡/左右比请求经命名输入通道传入。
 - **阶段钩子与扩展**：在下一次拓扑重建前注册的 `ICirrovaVehicleStepHook` 回调会冻结进解析设置。由于 UE 默认关闭 C++ 异常，钩子不得抛出异常；钩子与模块命令均经过清洗并受预算限制（每个钩子默认 64 条），`OnPostSolve`/`OnVehicleReset` 的命令指针为空（只读）。
 - **手工验证**：无头代理环境无法验证可视化/交互目标。`Docs/Plans-Jolt/03-Roadmap-Test-Plan.md` §4.6 的 M-1..M-5 仍标记为未验证：视觉化调试绘制（M-1）、编辑器 PIE 中版本 2 操控与调参体验（M-2）、双端网络预测延迟/丢包（M-3）、目标硬件/Shipping profiler 性能（M-4）以及既有表现/音频/动画绑定手工清单（M-5）。T110 压力/LOD 指标已归档，但不能替代 M-4。
+- **休眠门控测试边界**：T99 自动化验证休眠门控解析配置、`bAllowPhysicsSleep` 保持与唤醒响应；测试夹具每帧唤醒物理体以保持静态力测量确定性，因此自动化不断言 Chaos 物理体真实进入 Sleeping 状态。
+- **共享轮胎约束槽**：共享轮胎摩擦约束容器按需增长并复用槽位（无固定运行容量上限）；持久状态捕获上限为 1024 槽。若某轮无约束槽（`TireConstraintIndex == INDEX_NONE`），约束耦合模式当前缺少逐轮显式力回退。
+- **拓扑重建注册**：拓扑重建在注销旧运行态前执行只读注册预检，可预见失败会保留旧运行态、模块装配与元数据不变。若预检通过后注册仍因外部调度器状态变化等意外失败，则安全拆除物理状态并等待重新初始化，而不回滚旧运行态。
 - **表现与接口**：自动化场景只覆盖视觉动画变换、声音参数/触发布线、点火状态逻辑与遥测的逻辑/数据层；视图/Widget 回调接线、音频输出（含 MetaSound）、骨骼动画渲染/AnimNode 行为、Widget 视口/UMG 交互以及点火复制/RPC 行为需在 PIE 中手工验证（见 Plans/05 §6）。
 - **配置限制**：模块图与控制图都有固定的大小、扇出、参数与转移数量上限，超限文档会在校验阶段被拒绝。控制图反馈必须经过 `Delay` 或 `Memory`，且控制图只在游戏线程运行。
 - **模块**：仅提供列出的内置模块类型。外部模块执行器属于物理线程代码，必须遵守命令缓冲与线程安全规则；插件不会自动让任意蓝图逻辑在物理线程上安全执行。`UCirrovaClusterUnionPartTracker` 是可选便利辅助，只把带轮名称/标签前缀的 Cluster Union 子件映射为轮部件快照；不做模块角色映射，也不是核心仿真路径所必需。
