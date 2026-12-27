@@ -4,6 +4,7 @@
 #define CIRROVAENGINE_API
 #endif
 
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -68,6 +69,50 @@ namespace CirrovaEngine
 		float SpeedKmh,
 		const std::vector<FCirrovaSpeedSteeringPoint>& Curve
 	);
+
+	/**
+	 * 按可用侧向加速度钳制参考转向角（rad）：
+	 * 将 |ReferenceAngleRad| / MaxReferenceAngleRad（参考满舵角）视为需求侧向加速度占
+	 * MaxLateralAccelerationMps2 的比例，由运动学关系 a_y = v²·tan(δ)/L 反解允许的最大转角
+	 * atan(L·a_y/v²)，取原参考角与该上限的较小幅值。
+	 * 低速时上限超过原参考角（保留机械满舵）；可用侧向加速度<=0、参考满舵角/车速/轴距非正或非有限时原样返回参考角。
+	 */
+	inline float LimitSteeringByLateralAcceleration(
+		const float ReferenceAngleRad,
+		const float MaxReferenceAngleRad,
+		const float SpeedMps,
+		const float WheelBaseM,
+		const float MaxLateralAccelerationMps2
+	)
+	{
+		if (!std::isfinite(ReferenceAngleRad)) { return 0.0f; }
+		if (ReferenceAngleRad == 0.0f) { return 0.0f; }
+		if (!std::isfinite(MaxReferenceAngleRad) || MaxReferenceAngleRad <= 1.0e-4f
+			|| !std::isfinite(SpeedMps)
+			|| !std::isfinite(WheelBaseM) || WheelBaseM <= 1.0e-4f
+			|| !std::isfinite(MaxLateralAccelerationMps2) || MaxLateralAccelerationMps2 <= 0.0f)
+		{
+			return ReferenceAngleRad;
+		}
+
+		const float Speed = std::fabs(SpeedMps);
+		const float SpeedSquared = Speed * Speed;
+		if (!std::isfinite(SpeedSquared) || SpeedSquared <= 1.0e-6f)
+		{
+			// 静止/极低速：运动学上限无穷大，保留机械满舵。
+			return ReferenceAngleRad;
+		}
+
+		const float Magnitude = std::fabs(ReferenceAngleRad);
+		const float Fraction = std::fmin(Magnitude / MaxReferenceAngleRad, 1.0f);
+		const float DesiredLateralAcceleration = MaxLateralAccelerationMps2 * Fraction;
+		const float TanLimit = WheelBaseM * DesiredLateralAcceleration / SpeedSquared;
+		if (!std::isfinite(TanLimit) || TanLimit <= 0.0f) { return ReferenceAngleRad; }
+
+		const float AllowedMagnitude = std::fmin(Magnitude, std::atan(TanLimit));
+		if (!std::isfinite(AllowedMagnitude)) { return ReferenceAngleRad; }
+		return ReferenceAngleRad > 0.0f ? AllowedMagnitude : -AllowedMagnitude;
+	}
 
 	/**
 	 * 逐轮转向状态步进（rad）：

@@ -92,6 +92,26 @@ namespace
 		OutStaticFriction = FMath::Max(OutStaticFriction, OutFriction);
 	}
 
+	/** 逐轮轮胎配置合并后的侧向附着系数（FTireModel::LateralFrictionCoefficient 的同一来源）。 */
+	float ComputeLateralFrictionCoefficient(
+		const FCirrovaVehicleRuntime& Runtime,
+		const FCirrovaWheelRuntime& Wheel
+	)
+	{
+		const float SurfaceScale = FMath::Sqrt(SanitizeFriction(Wheel.GroundFriction, 1.0f));
+		const float FrictionMultiplier = FMath::IsFinite(Wheel.FrictionMultiplier)
+			? FMath::Max(Wheel.FrictionMultiplier, 0.0f)
+			: 1.0f;
+		const float LateralPerTire = FMath::IsFinite(Wheel.LateralFrictionScale)
+			? FMath::Clamp(Wheel.LateralFrictionScale, 0.0f, 2.0f)
+			: 1.0f;
+		return Runtime.TireFriction
+			* FMath::Clamp(Runtime.TireLateralFrictionScale, 0.0f, 2.0f)
+			* SurfaceScale
+			* FrictionMultiplier
+			* LateralPerTire;
+	}
+
 	/** 逐轮轮胎配置合并后的轮胎模型。 */
 	CirrovaEngine::FTireModel MakeTireModel(
 		const FCirrovaVehicleRuntime& Runtime,
@@ -110,20 +130,13 @@ namespace
 		const float FrictionMultiplier = FMath::IsFinite(Wheel.FrictionMultiplier)
 			? FMath::Max(Wheel.FrictionMultiplier, 0.0f)
 			: 1.0f;
-		const float LateralPerTire = FMath::IsFinite(Wheel.LateralFrictionScale)
-			? FMath::Clamp(Wheel.LateralFrictionScale, 0.0f, 2.0f)
-			: 1.0f;
 		const float StaticPerTire = FMath::IsFinite(Wheel.StaticFrictionScale)
 			? FMath::Clamp(Wheel.StaticFrictionScale, 0.0f, 2.0f)
 			: 1.0f;
 
 		CirrovaEngine::FTireModel Model;
 		Model.FrictionCoefficient = Runtime.TireFriction * SurfaceScale * FrictionMultiplier;
-		Model.LateralFrictionCoefficient = Runtime.TireFriction
-			* FMath::Clamp(Runtime.TireLateralFrictionScale, 0.0f, 2.0f)
-			* SurfaceScale
-			* FrictionMultiplier
-			* LateralPerTire;
+		Model.LateralFrictionCoefficient = ComputeLateralFrictionCoefficient(Runtime, Wheel);
 		Model.LateralStiffness = Wheel.LateralStiffnessOverride > 0.0f
 			? Wheel.LateralStiffnessOverride
 			: Runtime.TireLateralStiffness;
@@ -1736,9 +1749,10 @@ namespace
 		}
 		const float DefaultWheelBase = FMath::Max(FrontX - RearX, 0.0f);
 		const FVector ChassisForward = ChassisToWorld.GetUnitAxis(EAxis::X);
-		const float ForwardSpeedKmh = FMath::Abs(
+		const float ForwardSpeedMps = FMath::Abs(
 			FVector::DotProduct(LinearVelocity * CentimeterToMeter, ChassisForward)
-		) * 3.6f;
+		);
+		const float ForwardSpeedKmh = ForwardSpeedMps * 3.6f;
 
 		for (FCirrovaWheelRuntime& Wheel : Runtime.Wheels)
 		{
@@ -1752,6 +1766,9 @@ namespace
 			const float WheelSpeedKmh = Wheel.bInContact
 				? FMath::Abs(Wheel.ContactLongitudinalSpeed) * 3.6f
 				: ForwardSpeedKmh;
+			const float WheelBaseCm = Wheel.SteeringWheelBaseCm > 0.0f
+				? Wheel.SteeringWheelBaseCm
+				: DefaultWheelBase;
 			float Reference = 0.0f;
 			if (Runtime.bUsePerWheelSteeringState)
 			{
@@ -1760,6 +1777,22 @@ namespace
 					Runtime.MaxSteeringAngle,
 					WheelSpeedKmh,
 					Runtime.SpeedSteeringCurve
+				);
+
+				// 车速敏感转向限幅：用轮胎模型同一侧向附着系数估计可用侧向加速度，
+				// 按运动学 a_y = v²·tan(δ)/L 把参考转角约束在可达范围内，
+				// 避免高速下前轮指令角远超附着能力（饱和后偏航率受 μg/v 限制而与轮角脱节）。
+				const float Gravity = FMath::Max(Runtime.InputGravityMps2.Size(), 0.01f);
+				// 保留附着预算：目标侧向加速度低于轮胎极限，避免载荷转移/纵向力占用导致前轮直接饱和。
+				constexpr float LateralGripBudget = 0.85f;
+				const float MaxLateralAcceleration = ComputeLateralFrictionCoefficient(Runtime, Wheel)
+					* Gravity * LateralGripBudget;
+				Reference = CirrovaEngine::LimitSteeringByLateralAcceleration(
+					Reference,
+					Runtime.MaxSteeringAngle,
+					ForwardSpeedMps,
+					WheelBaseCm * CentimeterToMeter,
+					MaxLateralAcceleration
 				);
 			}
 			else
@@ -1780,9 +1813,7 @@ namespace
 			Geometry.WheelMountYCm = Wheel.MountLocation.Y;
 			Geometry.WheelMountXCm = Wheel.MountLocation.X;
 			Geometry.RearAxleXCm = RearX;
-			Geometry.WheelBaseCm = Wheel.SteeringWheelBaseCm > 0.0f
-				? Wheel.SteeringWheelBaseCm
-				: DefaultWheelBase;
+			Geometry.WheelBaseCm = WheelBaseCm;
 			Geometry.TrackWidthCm = Wheel.SteeringTrackWidthCm;
 
 			const float Target = CirrovaEngine::ComputeWheelSteeringTargetRad(Geometry);
