@@ -123,7 +123,7 @@ namespace CirrovaNetworkScenarioPrivate
 		return false;
 	}
 
-	/** T67：复用纯自检（序列化/fuzz/语义）。 */
+	/** 复用纯自检（序列化/fuzz/语义）。 */
 	class FT67NetworkScenario final : public FCirrovaTestScenario
 	{
 	public:
@@ -159,7 +159,7 @@ namespace CirrovaNetworkScenarioPrivate
 		bool bRan = false;
 	};
 
-	/** T80：网络数据函数语义与状态记录字段覆盖/辅助函数。 */
+	/** 网络数据函数语义与状态记录字段覆盖/辅助函数。 */
 	class FT80NetworkScenario final : public FCirrovaTestScenario
 	{
 	public:

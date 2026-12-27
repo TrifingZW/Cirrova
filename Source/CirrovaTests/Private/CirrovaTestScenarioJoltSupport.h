@@ -102,7 +102,7 @@ namespace CirrovaJoltTest
 		const int32 MaxValues = static_cast<int32>(FCirrovaNetworkLimits::MaxValuesPerUnit);
 		for (const FCirrovaNetworkStateRecord& Record : Reference.Records)
 		{
-			// 轮胎/稳定性/1D 行持久记录含步内求解冲量，跨时刻比较由 T103 专项断言。
+			// 轮胎/稳定性/1D 行持久记录含步内求解冲量，跨时刻比较由重演一致性场景专项断言。
 			if (Record.TypeHash == TireTypeHash
 				|| Record.TypeHash == StabilityTypeHash
 				|| Record.TypeHash == SolverTypeHash)

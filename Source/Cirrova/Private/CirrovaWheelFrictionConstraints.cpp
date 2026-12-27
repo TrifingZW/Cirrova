@@ -1307,7 +1307,7 @@ void FCirrovaWheelFrictionConstraints::GatherSingle(int32 ConstraintIndex, float
 
 	// 侧向 warm start：上一步累计侧向冲量衰减后预施加，降低动态 PGS 残差。
 	// 仅在上一步未达椭圆界（静摩擦区间）且底盘有速度时启用：静止/缓蠕工况下
-	// 旧冲量会与位置级静摩擦相互叠加而放大漂移（T4 回归验证）。
+	// 旧冲量会与位置级静摩擦相互叠加而放大漂移（回归验证）。
 	Slot.AccumulatedLateral = 0.0f;
 	const bool bWarmStartAllowed = Body && Body->IsDynamic()
 		&& Slot.LastMaxLateralImpulse > 0.0f

@@ -9,7 +9,7 @@ namespace
 #pragma region T18 悬挂回退（Landscape 路径）
 
 	/**
-	 * T18：强制悬挂走射线弹簧回退（模拟 Landscape/非单粒子代理地面），
+	 * 强制悬挂走射线弹簧回退（模拟 Landscape/非单粒子代理地面），
 	 * 验证静置载荷、落地收敛与侧向斜坡保持，同时轮胎仍以求解器约束耦合。
 	 */
 	class FT18SuspensionFallbackScenario final : public FCirrovaTestScenario

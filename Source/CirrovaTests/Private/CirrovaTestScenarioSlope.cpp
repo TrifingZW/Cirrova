@@ -8,7 +8,7 @@ namespace
 {
 #pragma region T4 侧向斜坡
 
-	/** T4：15/25/35 度侧向斜坡无输入，验证静态侧向保持。 */
+	/** 15/25/35 度侧向斜坡无输入，验证静态侧向保持。 */
 	class FT4LateralSlopeScenario final : public FCirrovaTestScenario
 	{
 	public:
@@ -116,7 +116,7 @@ namespace
 
 #pragma region T23 侧向斜坡无制动
 
-	/** T23：15/25/35 度侧向斜坡无驾驶输入与制动，验证长时间静止保持。 */
+	/** 15/25/35 度侧向斜坡无驾驶输入与制动，验证长时间静止保持。 */
 	class FT23LateralSlopeHoldScenario final : public FCirrovaTestScenario
 	{
 	public:
@@ -217,7 +217,7 @@ namespace
 
 #pragma region T5 制动驻坡
 
-	/** T5：15/25/35 度下坡全制动，验证静态驻车与车轮不反转。 */
+	/** 15/25/35 度下坡全制动，验证静态驻车与车轮不反转。 */
 	class FT5SlopeBrakeScenario final : public FCirrovaTestScenario
 	{
 	public:
@@ -326,7 +326,7 @@ namespace
 
 #pragma region T6 台阶
 
-	/** T6：10/15 cm 台阶，10/40 km/h，圆柱包络/球体扫掠与射线对照。 */
+	/** 10/15 cm 台阶，10/40 km/h，圆柱包络/球体扫掠与射线对照。 */
 	class FT6StepScenario final : public FCirrovaTestScenario
 	{
 	public:

@@ -8,7 +8,7 @@ namespace
 {
 #pragma region T11 悬挂模型
 
-	/** T11：对比基线悬挂与分向阻尼/刚度曲线/渐进限位/预载。 */
+	/** 对比默认悬挂与分向阻尼/刚度曲线/渐进限位/预载。 */
 	class FT11SuspensionModelScenario final : public FCirrovaTestScenario
 	{
 	public:

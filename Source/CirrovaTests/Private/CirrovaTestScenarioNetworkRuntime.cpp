@@ -71,7 +71,7 @@ namespace
 		const uint32 SolverTypeHash = CirrovaNetworkTypeHash(TEXT("Cirrova.SolverRows"));
 		for (const FCirrovaNetworkStateRecord& Record : Reference.Records)
 		{
-			// 步内求解冲量类新记录由 T103 验证，旧回归只比较跨时刻稳定记录。
+			// 步内求解冲量类新记录由重演一致性场景验证，旧回归只比较跨时刻稳定记录。
 			if (Record.TypeHash == TireTypeHash
 				|| Record.TypeHash == StabilityTypeHash
 				|| Record.TypeHash == SolverTypeHash)

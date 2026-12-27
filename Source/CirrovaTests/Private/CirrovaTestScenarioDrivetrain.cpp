@@ -8,7 +8,7 @@ namespace
 {
 #pragma region T7 驱动布局
 
-	/** T7：RWD / FWD / AWD 静止全油门，验证驱动力只出现在驱动轴。 */
+	/** RWD / FWD / AWD 静止全油门，验证驱动力只出现在驱动轴。 */
 	class FT7DriveLayoutScenario final : public FCirrovaTestScenario
 	{
 	public:
@@ -118,7 +118,7 @@ namespace
 
 #pragma region T8 轮胎松弛
 
-	/** T8：转向阶跃下对比 0 / 0.3 / 1.0 m 侧向松弛。 */
+	/** 转向阶跃下对比 0 / 0.3 / 1.0 m 侧向松弛。 */
 	class FT8RelaxationScenario final : public FCirrovaTestScenario
 	{
 	public:
@@ -314,7 +314,7 @@ namespace
 
 #pragma region T9 空气动力学
 
-	/** T9：保持不同车速对比气动开/关的法向载荷与减速度。 */
+	/** 保持不同车速对比气动开/关的法向载荷与减速度。 */
 	class FT9AerodynamicsScenario final : public FCirrovaTestScenario
 	{
 	public:
@@ -439,7 +439,7 @@ namespace
 
 #pragma region T10 多车与性能
 
-	/** T10：4 车与 8 车同场，验证约束槽数量与物理步耗时。 */
+	/** 4 车与 8 车同场，验证约束槽数量与物理步耗时。 */
 	class FT10MultiVehicleScenario final : public FCirrovaTestScenario
 	{
 	public:
@@ -577,7 +577,7 @@ namespace
 
 #pragma region T12 纵向松弛
 
-	/** T12：静止全油门对比 0 / 0.3 / 1.0 m 纵向松弛的力建立时间。 */
+	/** 静止全油门对比 0 / 0.3 / 1.0 m 纵向松弛的力建立时间。 */
 	class FT12LongitudinalRelaxationScenario final : public FCirrovaTestScenario
 	{
 	public:
@@ -694,7 +694,7 @@ namespace
 
 #pragma region T13 地面材质
 
-	/** T13：1.0 / 0.6 / 0.35 地面动摩擦，验证材质查询与制动距离排序。 */
+	/** 1.0 / 0.6 / 0.35 地面动摩擦，验证材质查询与制动距离排序。 */
 	class FT13SurfaceFrictionScenario final : public FCirrovaTestScenario
 	{
 	public:
@@ -807,7 +807,7 @@ namespace
 
 #pragma region T14 摩擦椭圆
 
-	/** T14：不同侧向附着倍率下制动转向，验证联合椭圆界与静摩擦上限。 */
+	/** 不同侧向附着倍率下制动转向，验证联合椭圆界与静摩擦上限。 */
 	class FT14FrictionEllipseScenario final : public FCirrovaTestScenario
 	{
 	public:

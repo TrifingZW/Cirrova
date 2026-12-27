@@ -14,7 +14,7 @@ namespace
 		constexpr double CoastAccelTolerance = 0.25;
 	}
 
-	/** T30：空中触发气球模块，验证世界 +Z 升力与释放后的滑行。 */
+	/** 空中触发气球模块，验证世界 +Z 升力与释放后的滑行。 */
 	class FT30BalloonScenario final : public FCirrovaTestScenario
 	{
 	public:
@@ -202,7 +202,7 @@ namespace
 			/ static_cast<double>(MassKg);
 	}
 
-	/** T31：两个空中载具以不同初速触发雨伞模块，验证二次阻力减速与比例。 */
+	/** 两个空中载具以不同初速触发雨伞模块，验证二次阻力减速与比例。 */
 	class FT31UmbrellaScenario final : public FCirrovaTestScenario
 	{
 	public:

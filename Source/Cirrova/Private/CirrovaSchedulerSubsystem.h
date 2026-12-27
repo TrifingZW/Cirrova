@@ -56,7 +56,7 @@ class CIRROVA_API UCirrovaSchedulerSubsystem : public UWorldSubsystem
 
 	int32 NextVehicleId = 0;
 
-	// 性能基线：上次输出物理统计的墙钟时间。
+	// 性能统计：上次输出物理统计的墙钟时间。
 	double PhysicsStatsLastLogSeconds = 0.0;
 
 	// 物理步耗时（ms）：最近、峰值与累计平均。

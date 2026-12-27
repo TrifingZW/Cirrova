@@ -1347,7 +1347,7 @@ static void TestDrivetrainCalculations()
 	CHECK_NEAR(StepLimited.ChangeUpRPM, 5500.0f, 1e-3);
 	CHECK_NEAR(StepLimited.ChangeDownRPM, 2475.0f, 1e-2);
 
-	// 非有限设置按 1.0 回退（与基线一致）并保持结果有限
+	// 非有限设置按 1.0 回退（与默认行为一致）并保持结果有限
 	FCirrovaTransmissionShiftSettings BadSettings;
 	BadSettings.ShiftUpRPMRatio = std::nanf("");
 	BadSettings.ShiftDownRPMRatio = std::numeric_limits<float>::infinity();

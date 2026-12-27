@@ -546,7 +546,7 @@ namespace
 		return MoveTemp(Builder.Doc);
 	}
 
-	/** T36: 控制图第二切片（传感器、完整运算集、StateMachine、校验/JSON 与热替换迁移）。 */
+	/** 控制图第二切片（传感器、完整运算集、StateMachine、校验/JSON 与热替换迁移）。 */
 	class FT36ControlGraph2Scenario final : public FCirrovaTestScenario
 	{
 	public:

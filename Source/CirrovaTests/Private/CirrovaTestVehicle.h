@@ -115,7 +115,7 @@ public:
 	float GetChassisMass() const;
 	float GetBodyMass() const;
 
-	// 重建 Cluster Union 根物理状态（新粒子身份）并重绑载具组件约束，用于 T64 回归。
+	// 重建 Cluster Union 根物理状态（新粒子身份）并重绑载具组件约束，用于集群根回归。
 	void RecreateClusterUnionPhysics();
 
 	// 写入驾驶输入。

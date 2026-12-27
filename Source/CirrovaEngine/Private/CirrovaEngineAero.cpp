@@ -126,7 +126,7 @@ namespace CirrovaEngine
 			const float BaseShiftCm = AbsAoA > Stall
 				? (AbsAoA - Stall) * 10.0f
 				: (Stall - AbsAoA) * 20.0f / Stall;
-			// 基线偏移量以 cm 计（弦长 1 m）；按 ChordM 缩放并转米，仅 Wing 类型生效。
+			// 基准偏移量以 cm 计（弦长 1 m）；按 ChordM 缩放并转米，仅 Wing 类型生效。
 			const float Chord = Params.ChordM > 0.0f ? Params.ChordM : 0.0f;
 			const float ShiftM = BaseShiftCm * Chord * 0.01f;
 			if (!std::isfinite(ShiftM)) { return Result; }

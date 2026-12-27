@@ -43,7 +43,7 @@ namespace
 	}
 
 	/**
-	 * 创建并注册一个动态集群子盒体，按 T64 夹具模式设置模拟、质量与物理对象后加入集群。
+	 * 创建并注册一个动态集群子盒体，按集群根夹具模式设置模拟、质量与物理对象后加入集群。
 	 */
 	UBoxComponent* SpawnClusterHelperBox(
 		ACirrovaTestVehicle* Vehicle,
@@ -90,7 +90,7 @@ namespace
 #pragma region T82 Cluster Union 部件追踪器
 
 	/**
-	 * T82：UCirrovaClusterUnionPartTracker 自动化覆盖。
+	 * UCirrovaClusterUnionPartTracker 自动化覆盖。
 	 *
 	 * 验证初始脏标记与事件绑定、集群根本地空间快照、名称/标签前缀与稳定标识映射、
 	 * 应用快照更新载具轮拓扑、失败保留脏标记并可重试、集群子件增删事件置脏，

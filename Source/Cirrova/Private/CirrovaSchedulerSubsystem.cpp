@@ -19,7 +19,7 @@
 
 namespace
 {
-	// 性能基线：按需输出物理步耗时统计。
+	// 性能统计：按需输出物理步耗时统计。
 	static TAutoConsoleVariable<int32> CVarCirrovaLogPhysicsStats(
 		TEXT("Cirrova.LogPhysicsStats"),
 		0,
@@ -494,7 +494,7 @@ void UCirrovaSchedulerSubsystem::OnPhysScenePostTick()
 		}
 	}
 
-	// 性能基线：仅在 CVar 开启时按间隔输出。
+	// 性能统计：仅在 CVar 开启时按间隔输出。
 	if (bHasStats)
 	{
 		LastStepWallMs = LatestStepWallMs;

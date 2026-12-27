@@ -299,7 +299,7 @@ CIRROVA_API int32 CirrovaNetworkGetSerializeRejectedCount();
 /** 清零全局 NetSerialize 失败计数。 */
 CIRROVA_API void CirrovaNetworkResetSerializeRejectedCount();
 
-/** 网络数据纯自检结果（供 CORE 与 T67/T80 复用，不访问世界/UObject）。 */
+/** 网络数据纯自检结果（供 CORE 与网络自检复用，不访问世界/UObject）。 */
 struct FCirrovaNetworkSelfTestResult
 {
 	int32 Checks = 0;

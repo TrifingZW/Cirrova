@@ -209,7 +209,7 @@ namespace
 		return Doc;
 	}
 
-	/** T35: 宿主侧控制图文档、编译、求值、热替换、反馈延迟与 JSON 原子校验。 */
+	/** 宿主侧控制图文档、编译、求值、热替换、反馈延迟与 JSON 原子校验。 */
 	class FT35ControlGraphScenario final : public FCirrovaTestScenario
 	{
 	public:

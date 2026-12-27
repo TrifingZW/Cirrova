@@ -2,7 +2,7 @@
 
 namespace
 {
-	/** T25：空中触发烟花模块，验证模块命令缓冲把推力施加到刚体。 */
+	/** 空中触发烟花模块，验证模块命令缓冲把推力施加到刚体。 */
 	class FT25FireworkScenario final : public FCirrovaTestScenario
 	{
 	public:

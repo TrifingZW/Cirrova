@@ -19,7 +19,7 @@ namespace
 	using namespace CirrovaJoltTest;
 
 #pragma region T103 StateRecordRoundTrip
-	/** T103 重演采样快照。 */
+	/** 重演采样快照。 */
 	struct FJoltT103SampleState
 	{
 		FVector Location = FVector::ZeroVector;
@@ -192,7 +192,7 @@ namespace
 		return OutCount > 0;
 	}
 
-	/** T103：状态记录完整性、确定性重演与非法快照拒绝验证。 */
+	/** 状态记录完整性、确定性重演与非法快照拒绝验证。 */
 	class FJoltT103Scenario final : public FScenarioBase
 	{
 	public:
@@ -534,7 +534,7 @@ namespace
 #pragma endregion
 
 #pragma region T104 TrackedStraightSteerPivot
-	/** T104：履带直线/差速转向/原地 pivot 遥测验证。 */
+	/** 履带直线/差速转向/原地 pivot 遥测验证。 */
 	class FJoltT104Scenario final : public FScenarioBase
 	{
 	public:
@@ -641,7 +641,7 @@ namespace
 #pragma endregion
 
 #pragma region T105 TrackedBrakeTorqueAndSync
-	/** T105：履带制动、左右比同步与倒挡验证。 */
+	/** 履带制动、左右比同步与倒挡验证。 */
 	class FJoltT105Scenario final : public FScenarioBase
 	{
 	public:
@@ -764,7 +764,7 @@ namespace
 #pragma endregion
 
 #pragma region T106 TrackedStateRoundTripRebuild
-	/** T106：履带状态快照/恢复与拓扑重建验证。 */
+	/** 履带状态快照/恢复与拓扑重建验证。 */
 	class FJoltT106Scenario final : public FScenarioBase
 	{
 	public:
@@ -888,7 +888,7 @@ namespace
 #pragma endregion
 
 #pragma region T107 MotorcycleLeanAssist
-	/** T107：倾角辅助启用/禁用遥测与直立保持验证。 */
+	/** 倾角辅助启用/禁用遥测与直立保持验证。 */
 	class FJoltT107Scenario final : public FScenarioBase
 	{
 	public:
@@ -953,7 +953,7 @@ namespace
 #pragma endregion
 
 #pragma region T108 MotorcycleLeanSteeringLimit
-	/** T108：倾角限转向随速度限幅转角验证。 */
+	/** 倾角限转向随速度限幅转角验证。 */
 	class FJoltT108Scenario final : public FScenarioBase
 	{
 	public:
@@ -1036,7 +1036,7 @@ namespace
 #pragma endregion
 
 #pragma region T109 MotorcycleStateRoundTrip
-	/** T109：倾角辅助状态保存/恢复记录与位姿验证。 */
+	/** 倾角辅助状态保存/恢复记录与位姿验证。 */
 	class FJoltT109Scenario final : public FScenarioBase
 	{
 	public:
@@ -1133,14 +1133,14 @@ namespace
 #pragma endregion
 
 #pragma region T110 VehicleStressLodBenchmark
-	/** T110 压力场景配置。 */
+	/** 压力场景配置。 */
 	struct FJoltT110Options
 	{
 		bool bStressAll = false;
 		int32 RequestedVehicles = 16;
 	};
 
-	/** 解析 T110 压力场景命令行覆盖项：-CirrovaStressAll[=N] 与 -CirrovaStressVehicles=N。 */
+	/** 解析 压力场景命令行覆盖项：-CirrovaStressAll[=N] 与 -CirrovaStressVehicles=N。 */
 	FJoltT110Options JoltT110ParseOptions()
 	{
 		FJoltT110Options Options;
@@ -1175,7 +1175,7 @@ namespace
 		return 15.0f;
 	}
 
-	/** T110：多载具混合 LOD 压力基准。 */
+	/** 多载具混合 LOD 压力基准。 */
 	class FJoltT110Scenario final : public FScenarioBase
 	{
 	public:
@@ -1376,7 +1376,7 @@ namespace
 #pragma endregion
 
 #pragma region T111 SettingsRoundTripAndMigration
-	/** T111：设置记录二进制/JSON 往返、版本差异与非法输入拒绝验证。 */
+	/** 设置记录二进制/JSON 往返、版本差异与非法输入拒绝验证。 */
 	class FJoltT111Scenario final : public FScenarioBase
 	{
 	public:
@@ -1490,7 +1490,7 @@ namespace
 #pragma endregion
 
 #pragma region T112 PhaseHooksOrder
-	/** T112 阶段钩子记录器：记录调用顺序/上下文并注入轴扭矩与清洗探针。 */
+	/** 阶段钩子记录器：记录调用顺序/上下文并注入轴扭矩与清洗探针。 */
 	class FJoltT112RecordingHook final : public ICirrovaVehicleStepHook
 	{
 	public:
@@ -1689,7 +1689,7 @@ namespace
 		float InjectTorqueNm = -500.0f;
 	};
 
-	/** T112 窗口运动统计。 */
+	/** 窗口运动统计。 */
 	struct FJoltT112MotionStats
 	{
 		int32 Count = 0;
@@ -1728,7 +1728,7 @@ namespace
 		return Stats;
 	}
 
-	/** T112：阶段钩子顺序/上下文/命令效果/复位与卸载清理验证。 */
+	/** 阶段钩子顺序/上下文/命令效果/复位与卸载清理验证。 */
 	class FJoltT112Scenario final : public FScenarioBase
 	{
 	public:
@@ -2097,7 +2097,7 @@ namespace
 #pragma endregion
 
 #pragma region T113 AngularDampingResponse
-	/** T113：车轮/发动机角阻尼衰减与零值对照验证。 */
+	/** 车轮/发动机角阻尼衰减与零值对照验证。 */
 	class FJoltT113Scenario final : public FScenarioBase
 	{
 	public:

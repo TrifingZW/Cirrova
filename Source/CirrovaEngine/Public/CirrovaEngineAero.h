@@ -59,7 +59,7 @@ namespace CirrovaEngine
 	 * - Cl = |Total| > 2*Stall ? 0 : 2*sin((Total/Stall)*π/2)，Total = AoA+Camber+Control；
 	 * - Cd = (0.05 + ((AoA_folded + Control)/(Stall + |Control|))²) * DragMultiplier；
 	 * - F_local = ForceAxis * (q*Area*Cl*Gate) + Airflow * (q*Area*Cd*Gate)，q = 0.5*rho*V²；
-	 * - Wing 中心偏移（m）= 基线 cm 偏移 * ChordM * 0.01。
+	 * - Wing 中心偏移（m）= 基准 cm 偏移 * ChordM * 0.01。
 	 * 非有限输入/参数、零面积/零密度/零速或非法失速角返回零力与 bApplied=false（仍输出控制角）。
 	 */
 	CIRROVAENGINE_API FAerofoilResult EvaluateAerofoil(

@@ -42,7 +42,7 @@ namespace
 		return Config;
 	}
 
-	/** T33：模块描述符元数据、能力驱动模式解析与参数 schema 校验。 */
+	/** 模块描述符元数据、能力驱动模式解析与参数 schema 校验。 */
 	class FT33ModuleSchemaScenario final : public FCirrovaTestScenario
 	{
 	public:

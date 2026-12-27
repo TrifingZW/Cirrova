@@ -99,7 +99,7 @@ namespace
 		return Doc;
 	}
 
-	/** T34: Propeller shaft/signal dual mode, PTO anchors, mode exclusion, rejection and JSON anchors. */
+	/** Propeller shaft/signal dual mode, PTO anchors, mode exclusion, rejection and JSON anchors. */
 	class FT34PropellerScenario final : public FCirrovaTestScenario
 	{
 	public:

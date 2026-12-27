@@ -11,7 +11,7 @@ namespace
 {
 #pragma region T81 重演射线缓存
 
-	/** T81：重演地面缓存命中、动态地面失效与 CVar 关闭回退。 */
+	/** 重演地面缓存命中、动态地面失效与 CVar 关闭回退。 */
 	class FT81ResimRaycastCacheScenario final : public FCirrovaTestScenario
 	{
 	public:

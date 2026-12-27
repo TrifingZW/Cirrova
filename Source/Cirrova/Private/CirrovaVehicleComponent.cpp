@@ -2585,7 +2585,7 @@ void UCirrovaVehicleComponent::ProcessPlanEvents()
 
 	if (bFirstConfirmation)
 	{
-		// 初始计划作为基线：不广播模块新增，仅广播修订确认。
+		// 初始计划作为参照：不广播模块新增，仅广播修订确认。
 		LastConfirmedModules = MoveTemp(NewModules);
 	}
 	else

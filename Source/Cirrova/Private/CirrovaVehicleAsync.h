@@ -43,7 +43,7 @@ struct FCirrovaAsyncOutput : Chaos::FSimCallbackOutput
 {
 	TArray<FCirrovaVehicleOutput> Vehicles;
 
-	// 性能基线：本步各阶段耗时（ms）与载具数量。
+	// 性能统计：本步各阶段耗时（ms）与载具数量。
 	float PreSimulateMs = 0.0f;
 	float StepWallMs = 0.0f;
 	float PostSolveMs = 0.0f;

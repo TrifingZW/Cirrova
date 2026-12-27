@@ -77,7 +77,7 @@ namespace
 #pragma region T64 Cluster Union 物理根
 
 	/**
-	 * T64：Cluster Union 复合底盘作为物理根。
+	 * Cluster Union 复合底盘作为物理根。
 	 *
 	 * v0 在静态单粒子地面上验证静置载荷、原生悬挂/轮胎约束、驱动、物理根粒子重建后的
 	 * 约束重绑与二次驱动；v1 停放在动态盒体地面，验证动态单粒子地面；v2 停放在

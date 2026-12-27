@@ -45,7 +45,7 @@ namespace
 
 #pragma region T19 阿克曼与扭矩矢量
 
-	/** T19：阿克曼内外轮差、扭矩矢量偏航增益与稳态绕圈稳定性。 */
+	/** 阿克曼内外轮差、扭矩矢量偏航增益与稳态绕圈稳定性。 */
 	class FT19SteeringScenario final : public FCirrovaTestScenario
 	{
 	public:
@@ -152,7 +152,7 @@ namespace
 
 #pragma region T20 手刹坡道起步
 
-	/** T20：上坡手刹驻车（仅后轴锁止），释放后油门起步。 */
+	/** 上坡手刹驻车（仅后轴锁止），释放后油门起步。 */
 	class FT20HandbrakeHillScenario final : public FCirrovaTestScenario
 	{
 	public:
@@ -251,7 +251,7 @@ namespace
 
 #pragma region T21 双移线
 
-	/** T21：高速双移线，验证转向速率限制下的稳定性与无翻车。 */
+	/** 高速双移线，验证转向速率限制下的稳定性与无翻车。 */
 	class FT21LaneChangeScenario final : public FCirrovaTestScenario
 	{
 	public:
@@ -328,7 +328,7 @@ namespace
 
 #pragma region T22 发动机制动曲线
 
-	/** T22：滑行对比发动机制动曲线开/关的减速差异。 */
+	/** 滑行对比发动机制动曲线开/关的减速差异。 */
 	class FT22EngineBrakingScenario final : public FCirrovaTestScenario
 	{
 	public:
@@ -403,7 +403,7 @@ namespace
 
 #pragma region T24 防翻滚
 
-	/** T24：横向角速度冲击下，防翻滚约束限制最大倾角。 */
+	/** 横向角速度冲击下，防翻滚约束限制最大倾角。 */
 	class FT24PitchRollScenario final : public FCirrovaTestScenario
 	{
 	public:

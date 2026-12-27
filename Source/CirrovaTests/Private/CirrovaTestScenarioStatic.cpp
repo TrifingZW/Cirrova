@@ -8,7 +8,7 @@ namespace
 {
 #pragma region T0 静置
 
-	/** T0：平地静置，验证原生悬挂与轮胎约束的静态平衡。 */
+	/** 平地静置，验证原生悬挂与轮胎约束的静态平衡。 */
 	class FT0StaticScenario final : public FCirrovaTestScenario
 	{
 	public:
@@ -124,7 +124,7 @@ namespace
 
 #pragma region T1 落地冲击
 
-	/** T1：从 0.5 m 与 2 m 高度落地，验证收敛与峰值有界。 */
+	/** 从 0.5 m 与 2 m 高度落地，验证收敛与峰值有界。 */
 	class FT1ImpactScenario final : public FCirrovaTestScenario
 	{
 	public:
@@ -225,7 +225,7 @@ namespace
 
 #pragma region T2 制动锁止
 
-	/** T2：60 km/h 直线全制动，验证摩擦椭圆界与停止行为。 */
+	/** 60 km/h 直线全制动，验证摩擦椭圆界与停止行为。 */
 	class FT2BrakingScenario final : public FCirrovaTestScenario
 	{
 	public:
@@ -316,7 +316,7 @@ namespace
 
 #pragma region T3 直线驱动
 
-	/** T3：静止全油门 1 挡，验证驱动力对称与滑移有界。 */
+	/** 静止全油门 1 挡，验证驱动力对称与滑移有界。 */
 	class FT3AccelerationScenario final : public FCirrovaTestScenario
 	{
 	public:

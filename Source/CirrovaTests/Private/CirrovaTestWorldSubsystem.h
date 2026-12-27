@@ -10,7 +10,7 @@ class FCirrovaTestScenario;
 /**
  * 自动化测试世界子系统。
  *
- * 通过命令行 -CirrovaTest=<all|T0,T1,...> 启用，在游戏世界中创建受控地面与载具，
+ * 通过命令行 -CirrovaTest=<ALL|以逗号分隔的场景名> 启用，在游戏世界中创建受控地面与载具，
  * 按场景顺序执行并输出 CSV/JSON 报告；完成后按 -CirrovaTestExit 请求退出。
  */
 UCLASS()

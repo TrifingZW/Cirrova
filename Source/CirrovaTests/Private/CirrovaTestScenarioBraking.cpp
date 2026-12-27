@@ -24,7 +24,7 @@ namespace
 
 #pragma region T15 制动力分配
 
-	/** T15：前/后制动比例 60/40、50/50、40/60，部分制动下验证逐轴扭矩分配。 */
+	/** 前/后制动比例 60/40、50/50、40/60，部分制动下验证逐轴扭矩分配。 */
 	class FT15BrakeDistributionScenario final : public FCirrovaTestScenario
 	{
 	public:
@@ -124,7 +124,7 @@ namespace
 
 #pragma region T16 ABS
 
-	/** T16：低附着路面 20 m/s 全制动，对比 ABS 开/关的锁止与停止距离。 */
+	/** 低附着路面 20 m/s 全制动，对比 ABS 开/关的锁止与停止距离。 */
 	class FT16AbsScenario final : public FCirrovaTestScenario
 	{
 	public:
@@ -247,7 +247,7 @@ namespace
 
 #pragma region T17 限滑参数化
 
-	/** T17：对分附着路面静止起步，验证差速器限滑扭矩容量对驱动力分配的影响。 */
+	/** 对分附着路面静止起步，验证差速器限滑扭矩容量对驱动力分配的影响。 */
 	class FT17LimitedSlipScenario final : public FCirrovaTestScenario
 	{
 	public:

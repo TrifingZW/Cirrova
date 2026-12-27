@@ -44,7 +44,7 @@ namespace
 	};
 
 #pragma region T83 ContactLodIntervals
-	/** T83：探测间隔 1/2/4 的接触 LOD 轨迹与计数验证。 */
+	/** 探测间隔 1/2/4 的接触 LOD 轨迹与计数验证。 */
 	class FJoltT83Scenario final : public FScenarioBase
 	{
 	public:
@@ -139,7 +139,7 @@ namespace
 #pragma endregion
 
 #pragma region T84 ContactLodDynamicGroundAndRemoval
-	/** T84：动态地面接触、移除下落与预测失效验证。 */
+	/** 动态地面接触、移除下落与预测失效验证。 */
 	class FJoltT84Scenario final : public FScenarioBase
 	{
 	public:
@@ -251,7 +251,7 @@ namespace
 #pragma endregion
 
 #pragma region T85 ContactPredictionModes
-	/** T85：射线/球/圆柱/坡面探针与自定义轮基预测模式验证。 */
+	/** 射线/球/圆柱/坡面探针与自定义轮基预测模式验证。 */
 	class FJoltT85Scenario final : public FScenarioBase
 	{
 	public:
@@ -364,7 +364,7 @@ namespace
 #pragma endregion
 
 #pragma region T86 GravityOverrideAndWorldUp
-	/** T86：配置/运行时/倒置重力覆盖与世界 Up 验证。 */
+	/** 配置/运行时/倒置重力覆盖与世界 Up 验证。 */
 	class FJoltT86Scenario final : public FScenarioBase
 	{
 	public:
@@ -471,7 +471,7 @@ namespace
 #pragma endregion
 
 #pragma region T87 PitchRollSolverConstraint
-	/** T87：俯仰/侧倾求解约束激活与版本回退验证。 */
+	/** 俯仰/侧倾求解约束激活与版本回退验证。 */
 	class FJoltT87Scenario final : public FScenarioBase
 	{
 	public:
@@ -545,7 +545,7 @@ namespace
 #pragma endregion
 
 #pragma region T88 SuspensionFrequencyAndEffectiveMass
-	/** T88：悬挂频率/阻尼换算与粒子有效质量验证。 */
+	/** 悬挂频率/阻尼换算与粒子有效质量验证。 */
 	class FJoltT88Scenario final : public FScenarioBase
 	{
 	public:
@@ -759,7 +759,7 @@ namespace
 #pragma endregion
 
 	#pragma region T89 SuspensionGeometryCompensation
-	/** T89：悬挂几何补偿解析输出与坡面压缩差异验证。 */
+	/** 悬挂几何补偿解析输出与坡面压缩差异验证。 */
 	class FJoltT89Scenario final : public FScenarioBase
 	{
 	public:
@@ -969,7 +969,7 @@ namespace
 #pragma endregion
 
 	#pragma region T90 SuspensionForcePointMode
-	/** T90：悬挂支撑力作用点模式与非法配置拒绝验证。 */
+	/** 悬挂支撑力作用点模式与非法配置拒绝验证。 */
 	class FJoltT90Scenario final : public FScenarioBase
 	{
 	public:
@@ -1185,7 +1185,7 @@ namespace
 #pragma endregion
 
 #pragma region T91 AntiRollBarInSolver
-	/** T91：防倾杆力在求解器中生效与版本对照验证。 */
+	/** 防倾杆力在求解器中生效与版本对照验证。 */
 	class FJoltT91Scenario final : public FScenarioBase
 	{
 	public:
@@ -1271,7 +1271,7 @@ namespace
 #pragma endregion
 
 #pragma region T92 TireFrictionCurves
-	/** T92：轮胎纵向/侧向摩擦曲线与零值曲线验证。 */
+	/** 轮胎纵向/侧向摩擦曲线与零值曲线验证。 */
 	class FJoltT92Scenario final : public FScenarioBase
 	{
 	public:
@@ -1387,7 +1387,7 @@ namespace
 #pragma endregion
 
 #pragma region T93 FrictionCombinePolicy
-	/** T93：六种摩擦合成策略数值比例验证。 */
+	/** 六种摩擦合成策略数值比例验证。 */
 	class FJoltT93Scenario final : public FScenarioBase
 	{
 	public:
@@ -1452,7 +1452,7 @@ namespace
 #pragma endregion
 
 #pragma region T94 TireMaxImpulsePolicy
-	/** T94：自定义轮胎力限策略调用、缩放与非有限回退验证。 */
+	/** 自定义轮胎力限策略调用、缩放与非有限回退验证。 */
 	class FJoltT94Scenario final : public FScenarioBase
 	{
 	public:
@@ -1559,7 +1559,7 @@ namespace
 #pragma endregion
 
 #pragma region T95 TwoBodyTireConstraintDynamicGround
-	/** T95：两体轮胎约束推动动态地面与版本 1 对照验证。 */
+	/** 两体轮胎约束推动动态地面与版本 1 对照验证。 */
 	class FJoltT95Scenario final : public FScenarioBase
 	{
 	public:
@@ -1644,7 +1644,7 @@ namespace
 #pragma endregion
 
 #pragma region T96 ImplicitIslandSolver
-	/** T96：隐式岛求解与 PGS 加速响应对照验证。 */
+	/** 隐式岛求解与 PGS 加速响应对照验证。 */
 	class FJoltT96Scenario final : public FScenarioBase
 	{
 	public:
@@ -1689,7 +1689,7 @@ namespace
 #pragma endregion
 
 #pragma region T97 TransmissionPhaseTiming
-	/** T97：换挡阶段时序与零时长等价验证。 */
+	/** 换挡阶段时序与零时长等价验证。 */
 	class FJoltT97Scenario final : public FScenarioBase
 	{
 	public:
@@ -1786,7 +1786,7 @@ namespace
 #pragma endregion
 
 #pragma region T98 DifferentialTorqueSplitAndLsdMode
-	/** T98：差速器限滑模式与预分配配置运行验证。 */
+	/** 差速器限滑模式与预分配配置运行验证。 */
 	class FJoltT98Scenario final : public FScenarioBase
 	{
 	public:
@@ -1853,7 +1853,7 @@ namespace
 #pragma endregion
 
 #pragma region T99 SleepGatingPolicy
-	/** T99：休眠门控配置保持与唤醒响应验证。 */
+	/** 休眠门控配置保持与唤醒响应验证。 */
 	class FJoltT99Scenario final : public FScenarioBase
 	{
 	public:
@@ -1930,7 +1930,7 @@ namespace
 #pragma endregion
 
 	#pragma region T100 ProbeCylinderConvexAndSlope
-	/** T100：圆柱真凸包探针、版本隔离与坡角门控验证。 */
+	/** 圆柱真凸包探针、版本隔离与坡角门控验证。 */
 	class FJoltT100Scenario final : public FScenarioBase
 	{
 	public:
@@ -2080,7 +2080,7 @@ namespace
 #pragma endregion
 
 #pragma region T101 ProbeFiltersPerWheel
-	/** T101：逐轮探针模式覆盖与接触过滤/忽略 Actor 验证。 */
+	/** 逐轮探针模式覆盖与接触过滤/忽略 Actor 验证。 */
 	class FJoltT101Scenario final : public FScenarioBase
 	{
 	public:
@@ -2151,7 +2151,7 @@ namespace
 #pragma endregion
 
 #pragma region T102 WheelOrientationBasis
-	/** T102：显式车轮基向量与正交化输出验证。 */
+	/** 显式车轮基向量与正交化输出验证。 */
 	class FJoltT102Scenario final : public FScenarioBase
 	{
 	public:
