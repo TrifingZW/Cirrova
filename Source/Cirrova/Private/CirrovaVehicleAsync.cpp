@@ -4944,37 +4944,10 @@ namespace
 		Out.GearSerial = (bResimulating || Out.Gear == Runtime.LastGearInput)
 			? Runtime.LastGearSerial
 			: Runtime.LastGearSerial + 1;
+		CirrovaBuildPreparedNetworkChannels(Source, Out);
 		Out.bUseNetworkInput = true;
 		Out.bValid = true;
 		return Out;
-	}
-
-	void ApplyPreparedNetworkControl(
-		const FCirrovaPreparedNetworkControl& Prepared,
-		FCirrovaVehicleAsyncInput& InOutInput
-	)
-	{
-		InOutInput.Throttle = Prepared.Throttle;
-		InOutInput.Steering = Prepared.Steering;
-		InOutInput.Brake = Prepared.Brake;
-		InOutInput.Handbrake = Prepared.Handbrake;
-		InOutInput.Clutch = Prepared.Clutch;
-		InOutInput.Boost = Prepared.Boost;
-		InOutInput.Pitch = Prepared.Pitch;
-		InOutInput.Roll = Prepared.Roll;
-		InOutInput.Yaw = Prepared.Yaw;
-		InOutInput.Gear = Prepared.Gear;
-		InOutInput.GearSerial = Prepared.GearSerial;
-		InOutInput.bReverseRequest = Prepared.bReverseRequest;
-		InOutInput.bChangeUp = Prepared.bChangeUp;
-		InOutInput.bChangeDown = Prepared.bChangeDown;
-		InOutInput.bNeutralReset = Prepared.bNeutralReset;
-		InOutInput.bEngineEnabled = Prepared.bEngineEnabled;
-		InOutInput.InputTimestamp = Prepared.InputTimestamp;
-		InOutInput.TimeDilation = Prepared.TimeDilation;
-		InOutInput.bLocalControl = Prepared.bLocalControl;
-		InOutInput.bKeepAwake = InOutInput.bKeepAwake || Prepared.bKeepAwake;
-		InOutInput.bResimulating = Prepared.bResimulating;
 	}
 
 	/** 重置物理线程积分/辅助状态（ResetVehicleState 请求，不重建物理状态）。 */
@@ -6847,6 +6820,125 @@ namespace
 	}
 }
 
+void CirrovaBuildPreparedNetworkChannels(
+	const FCirrovaNetworkControlSnapshot& Snapshot,
+	FCirrovaPreparedNetworkControl& InOutControl
+)
+{
+	auto ResolveKnownName = [](const uint32 ChannelId) -> FName
+	{
+		const FName KnownNames[] = {
+			CirrovaInput::Throttle(),
+			CirrovaInput::Steering(),
+			CirrovaInput::Brake(),
+			CirrovaInput::Handbrake(),
+			CirrovaInput::Clutch(),
+			CirrovaInput::Boost(),
+			CirrovaInput::Pitch(),
+			CirrovaInput::Roll(),
+			CirrovaInput::Yaw(),
+			CirrovaInput::Gear(),
+			CirrovaInput::Reverse(),
+			CirrovaInput::ChangeUp(),
+			CirrovaInput::ChangeDown(),
+			CirrovaInput::TransmissionNeutral(),
+			CirrovaInput::EngineEnabled(),
+			CirrovaInput::LeftTrackRatio(),
+			CirrovaInput::RightTrackRatio(),
+		};
+		for (const FName& Name : KnownNames)
+		{
+			if (CirrovaNetworkChannelId(Name) == ChannelId) { return Name; }
+		}
+		return NAME_None;
+	};
+	auto BuildChannelArray = [&](const TArray<FCirrovaNetworkChannelValue>& Source, TArray<FCirrovaNamedChannel>& OutChannels, const bool bState)
+	{
+		OutChannels.Reset();
+		OutChannels.Reserve(Source.Num());
+		for (const FCirrovaNetworkChannelValue& NetValue : Source)
+		{
+			FName Name = NAME_None;
+			FCirrovaChannelValue Value;
+			if (!CirrovaNetworkChannelValueToInput(NetValue, Name, Value))
+			{
+				Name = ResolveKnownName(NetValue.ChannelId);
+				if (Name.IsNone()) { continue; }
+				ECirrovaChannelType IgnoredType = ECirrovaChannelType::Float;
+				if (!CirrovaNetworkChannelValueToInput(NetValue, IgnoredType, Value)) { continue; }
+			}
+			if (Name.IsNone()) { continue; }
+			FCirrovaNamedChannel Channel;
+			Channel.Name = Name;
+			Channel.Value = Value;
+			Channel.bState = bState;
+			OutChannels.Add(MoveTemp(Channel));
+		}
+		OutChannels.Sort([](const FCirrovaNamedChannel& A, const FCirrovaNamedChannel& B)
+		{
+			return A.Name.ToString() < B.Name.ToString();
+		});
+	};
+
+	InOutControl.Channels.Reset();
+	InOutControl.States.Reset();
+	InOutControl.bHasTrackRatios = false;
+	InOutControl.LeftTrackRatio = 1.0f;
+	InOutControl.RightTrackRatio = 1.0f;
+
+	const uint32 LeftRatioId = CirrovaNetworkChannelId(CirrovaInput::LeftTrackRatio());
+	const uint32 RightRatioId = CirrovaNetworkChannelId(CirrovaInput::RightTrackRatio());
+	for (const FCirrovaNetworkChannelValue& NetValue : Snapshot.Channels)
+	{
+		if (NetValue.ChannelId != LeftRatioId && NetValue.ChannelId != RightRatioId) { continue; }
+		const bool bIsLeft = NetValue.ChannelId == LeftRatioId;
+		const float RawValue = NetValue.Type == CirrovaNetworkChannelType::Float ? NetValue.FloatValue : 0.0f;
+		const float Ratio = FMath::IsFinite(RawValue) ? FMath::Clamp(RawValue, -1.0f, 1.0f) : 1.0f;
+		if (bIsLeft) { InOutControl.LeftTrackRatio = Ratio; }
+		else { InOutControl.RightTrackRatio = Ratio; }
+		InOutControl.bHasTrackRatios = true;
+	}
+	BuildChannelArray(Snapshot.Channels, InOutControl.Channels, false);
+	BuildChannelArray(Snapshot.States, InOutControl.States, true);
+}
+
+void CirrovaApplyPreparedNetworkControl(
+	const FCirrovaPreparedNetworkControl& Prepared,
+	FCirrovaVehicleAsyncInput& InOutInput
+)
+{
+	InOutInput.Throttle = Prepared.Throttle;
+	InOutInput.Steering = Prepared.Steering;
+	InOutInput.Brake = Prepared.Brake;
+	InOutInput.Handbrake = Prepared.Handbrake;
+	InOutInput.Clutch = Prepared.Clutch;
+	InOutInput.Boost = Prepared.Boost;
+	InOutInput.Pitch = Prepared.Pitch;
+	InOutInput.Roll = Prepared.Roll;
+	InOutInput.Yaw = Prepared.Yaw;
+	InOutInput.Gear = Prepared.Gear;
+	InOutInput.GearSerial = Prepared.GearSerial;
+	InOutInput.bReverseRequest = Prepared.bReverseRequest;
+	InOutInput.bChangeUp = Prepared.bChangeUp;
+	InOutInput.bChangeDown = Prepared.bChangeDown;
+	InOutInput.bNeutralReset = Prepared.bNeutralReset;
+	InOutInput.bEngineEnabled = Prepared.bEngineEnabled;
+	InOutInput.InputTimestamp = Prepared.InputTimestamp;
+	InOutInput.TimeDilation = Prepared.TimeDilation;
+	InOutInput.bLocalControl = Prepared.bLocalControl;
+	InOutInput.bKeepAwake = InOutInput.bKeepAwake || Prepared.bKeepAwake;
+	InOutInput.bResimulating = Prepared.bResimulating;
+	InOutInput.bHasTrackRatios = Prepared.bHasTrackRatios;
+	InOutInput.LeftTrackRatio = Prepared.bHasTrackRatios && FMath::IsFinite(Prepared.LeftTrackRatio)
+		? FMath::Clamp(Prepared.LeftTrackRatio, -1.0f, 1.0f)
+		: 1.0f;
+	InOutInput.RightTrackRatio = Prepared.bHasTrackRatios && FMath::IsFinite(Prepared.RightTrackRatio)
+		? FMath::Clamp(Prepared.RightTrackRatio, -1.0f, 1.0f)
+		: 1.0f;
+	InOutInput.Channels = Prepared.Channels;
+	InOutInput.States = Prepared.States;
+}
+
 void FCirrovaAsyncCallback::OnInjectInputs_External(int32 PhysicsStep, int32 NumSteps)
 {
 	(void)PhysicsStep;
@@ -6983,7 +7075,7 @@ void FCirrovaAsyncCallback::OnPreSimulate_Internal()
 		if (Runtime->PreparedNetworkControl.bValid && Runtime->PreparedNetworkControl.bUseNetworkInput)
 		{
 			EffectiveInput = VehicleInput;
-			ApplyPreparedNetworkControl(Runtime->PreparedNetworkControl, EffectiveInput);
+			CirrovaApplyPreparedNetworkControl(Runtime->PreparedNetworkControl, EffectiveInput);
 			ActiveInputPtr = &EffectiveInput;
 		}
 		const FCirrovaVehicleAsyncInput& ActiveInput = *ActiveInputPtr;

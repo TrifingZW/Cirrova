@@ -4,8 +4,20 @@
 #include "CirrovaVehicleRuntime.h"
 #include "CirrovaPhysicsAdapter.h"
 
+struct FCirrovaNetworkControlSnapshot;
+
 class FCirrovaWheelFrictionConstraints;
 class FCirrovaVehicleStabilityConstraints;
+
+/** 将网络控制快照的命名通道/状态解析为有效控制输入，并推导履带左右比。 */
+CIRROVA_API void CirrovaBuildPreparedNetworkChannels(
+	const FCirrovaNetworkControlSnapshot& Snapshot,
+	FCirrovaPreparedNetworkControl& InOutControl);
+
+/** 将预控制写入物理线程有效输入；覆盖通道、状态与履带比，避免重演/远端沿用当帧通道。 */
+CIRROVA_API void CirrovaApplyPreparedNetworkControl(
+	const FCirrovaPreparedNetworkControl& Prepared,
+	FCirrovaVehicleAsyncInput& InOutInput);
 
 /** 物理线程输入：本物理步要推进的所有载具。 */
 struct FCirrovaAsyncInput : Chaos::FSimCallbackInput

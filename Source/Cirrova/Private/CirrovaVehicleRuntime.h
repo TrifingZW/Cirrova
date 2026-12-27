@@ -69,6 +69,14 @@ struct FCirrovaRotationStatePort
 	CirrovaContainer::FPortId Port;
 };
 
+/** 有序命名通道快照（按名称排序，避免 TMap 顺序差异）。 */
+struct FCirrovaNamedChannel
+{
+	FName Name = NAME_None;
+	FCirrovaChannelValue Value;
+	bool bState = false;
+};
+
 /** 网络/重演本步有效控制（由 ProcessInputs 准备，PreSimulate 使用）。 */
 struct FCirrovaPreparedNetworkControl
 {
@@ -95,6 +103,13 @@ struct FCirrovaPreparedNetworkControl
 	bool bLocalControl = true;
 	bool bKeepAwake = false;
 	bool bResimulating = false;
+	/** 由快照命名通道/状态解析出的稳定名称与值（按名称排序）。 */
+	TArray<FCirrovaNamedChannel> Channels;
+	TArray<FCirrovaNamedChannel> States;
+	/** 履带左右比通道推导结果；未出现对应通道时为 false 并保持中性 1/1。 */
+	bool bHasTrackRatios = false;
+	float LeftTrackRatio = 1.0f;
+	float RightTrackRatio = 1.0f;
 };
 
 struct FCirrovaWheelRuntime
@@ -966,14 +981,6 @@ struct FCirrovaVehicleRuntime
 	int32 PersistentStateRejectedCount = 0;
 
 #pragma endregion
-};
-
-/** 有序命名通道快照（按名称排序，避免 TMap 顺序差异）。 */
-struct FCirrovaNamedChannel
-{
-	FName Name = NAME_None;
-	FCirrovaChannelValue Value;
-	bool bState = false;
 };
 
 /** 游戏线程写入、物理线程消费的单载具输入。 */
