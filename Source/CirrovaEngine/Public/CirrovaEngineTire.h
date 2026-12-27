@@ -4,10 +4,29 @@
 #define CIRROVAENGINE_API
 #endif
 
+#include <string>
+#include <vector>
+
 namespace CirrovaEngine
 {
 	/** 低速侧向阻尼的参考速度（m/s）。 */
 	constexpr float LowSpeedReference = 1.0f;
+
+	/** 侧向滑移曲线点：AngleDeg 为侧偏角（deg），ForceN 为该角度下的带符号侧向力（N）。 */
+	struct FCirrovaSlipPoint
+	{
+		float AngleDeg = 0.0f;
+		float ForceN = 0.0f;
+	};
+
+	/**
+	 * 校验侧向滑移曲线：角度严格升序且不重复、角度与力值均有限。
+	 * 空曲线合法（回退线性侧偏刚度模型）；失败时写入可读原因并返回 false。
+	 */
+	CIRROVAENGINE_API bool ValidateSlipGraph(
+		const std::vector<FCirrovaSlipPoint>& Graph,
+		std::string* OutError = nullptr
+	);
 
 	/** 轮胎坐标系下的合力与车轮反作用。 */
 	struct FTireForces
@@ -72,6 +91,14 @@ namespace CirrovaEngine
 		float ReferenceLoad = 4000.0f;
 		float RollingResistance = 0.0f;
 		float StaticFrictionScale = 1.0f;
+		/** 侧向力-侧偏角曲线（deg→N）；空时使用 -LateralStiffness * slipAngle 线性模型。 */
+		std::vector<FCirrovaSlipPoint> LateralSlipGraph;
+		/** 曲线输出倍率（≥0，非有限按 1）；仅作用于曲线模式。 */
+		float LateralSlipGraphMultiplier = 1.0f;
+		/** 侧偏角限幅（deg），0 表示不限制；>0 时在线性/曲线采样前限制侧偏角幅值。 */
+		float SlipAngleLimitDeg = 0.0f;
+		/** 摩擦椭圆饱和时的附着缩减系数，钳制 [0,1]；1 表示不衰减（旧行为）。 */
+		float SlipModifier = 1.0f;
 
 		/** 纵/侧向附着系数相同，载荷敏感、静摩擦放大与滚动阻力关闭。 */
 		static FTireModel New(const float FrictionCoefficient, const float LateralStiffness)
@@ -98,6 +125,21 @@ namespace CirrovaEngine
 			float SlipAngle,
 			float LateralSpeed,
 			float NormalForce
+		) const;
+
+		/**
+		 * 约束式耦合的饱和预测版本：先按 ConstraintForces 计算，再以 Motion 的角速度/惯量/半径预测
+		 * 纵向需求 FxDemand = Inertia * (AngularVelocity * Radius - GroundSpeed) / (Radius² * DeltaTime)，
+		 * 将 FxDemand 钳制到纵向动摩擦界后与裁剪前的侧向目标组成归一化椭圆距离 u。
+		 * 当 u > 1 且 SlipModifier < 1 时，将输出各摩擦界（含静摩擦界）乘以 SlipModifier。
+		 * Motion 的半径/惯量/时间或角速度无效时 FxDemand 按 0 处理；其余字段与 ConstraintForces 一致。
+		 */
+		FTireConstraint ConstraintForcesWithMotion(
+			const FWheelMotion& Motion,
+			float SlipAngle,
+			float LateralSpeed,
+			float NormalForce,
+			float DeltaTime
 		) const;
 	};
 }
