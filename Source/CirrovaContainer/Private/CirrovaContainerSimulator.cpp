@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <limits>
+#include <unordered_map>
 
 namespace CirrovaContainer
 {
@@ -24,6 +25,7 @@ namespace CirrovaContainer
 		CompiledValue = std::move(NewCompiled);
 		PayloadValue.Rebuild(GraphValue);
 		CapabilityBits = Capabilities;
+		PersistentRowSnapshot.clear();
 		GraphValue.ClearDirty();
 		return true;
 	}
@@ -39,6 +41,7 @@ namespace CirrovaContainer
 	{
 		std::unique_ptr<FSimulator> Simulator = std::make_unique<FSimulator>();
 		if (!Simulator->Initialize(GraphValue, CapabilityBits, OutError)) { return nullptr; }
+		Simulator->bImplicitIslandSolve = bImplicitIslandSolve;
 		return Simulator;
 	}
 
@@ -87,13 +90,21 @@ namespace CirrovaContainer
 		if (!CompileWithCapabilities(GraphValue, CapabilityBits, NewCompiled, OutError)) { return false; }
 		CompiledValue = std::move(NewCompiled);
 		PayloadValue.Rebuild(GraphValue);
+		PersistentRowSnapshot.clear();
 		GraphValue.ClearDirty();
 		return true;
 	}
 
 	bool FSimulator::SyncSignals(FCompileError* OutError)
 	{
-		if (GraphValue.IsDirty() && !Recompile(OutError)) { return false; }
+		if (GraphValue.IsDirty())
+		{
+			if (!Recompile(OutError)) { return false; }
+		}
+		else if (OutError != nullptr)
+		{
+			*OutError = FCompileError{};
+		}
 		CompiledValue.SyncSignals(PayloadValue);
 		return true;
 	}
@@ -101,7 +112,70 @@ namespace CirrovaContainer
 	bool FSimulator::Step(const float DeltaTime, FCompileError* OutError)
 	{
 		if (!SyncSignals(OutError)) { return false; }
-		Detail::Step1D(GraphValue, CompiledValue, PayloadValue, DeltaTime);
+		std::vector<FCirrovaSolverPersistentRow> Rows;
+		if (Detail::Step1D(
+			GraphValue,
+			CompiledValue,
+			PayloadValue,
+			DeltaTime,
+			bImplicitIslandSolve,
+			&Rows))
+		{
+			PersistentRowSnapshot = std::move(Rows);
+		}
+		return true;
+	}
+
+	void FSimulator::CapturePersistentState(FCirrovaSolverPersistentState& OutState) const
+	{
+		OutState = FCirrovaSolverPersistentState();
+
+		std::vector<uint32_t> Keys;
+		Detail::CollectSolverRowKeys(GraphValue, CompiledValue, PayloadValue, Keys);
+		std::unordered_map<uint32_t, const FCirrovaSolverPersistentRow*> SnapshotByKey;
+		SnapshotByKey.reserve(PersistentRowSnapshot.size());
+		for (const FCirrovaSolverPersistentRow& Snapshot : PersistentRowSnapshot)
+		{
+			SnapshotByKey.emplace(Snapshot.Key, &Snapshot);
+		}
+		OutState.Rows.reserve(Keys.size());
+		for (const uint32_t Key : Keys)
+		{
+			FCirrovaSolverPersistentRow Row;
+			Row.Key = Key;
+			// 内部快照与当前行集合一致时按固定顺序复用；拓扑/动态行集变化则未匹配行为零。
+			const auto SnapshotIt = SnapshotByKey.find(Key);
+			if (SnapshotIt != SnapshotByKey.end())
+			{
+				Row.AccumulatedImpulse = SnapshotIt->second->AccumulatedImpulse;
+				Row.Flags = SnapshotIt->second->Flags;
+			}
+			OutState.Rows.push_back(Row);
+		}
+	}
+
+	bool FSimulator::RestorePersistentState(const FCirrovaSolverPersistentState& InState)
+	{
+		if (InState.Version != FCirrovaSolverPersistentState::CurrentVersion) { return false; }
+		if (InState.Rows.size() > FCirrovaSolverPersistentState::MaxPersistentRows) { return false; }
+
+		std::vector<uint32_t> Keys;
+		Detail::CollectSolverRowKeys(GraphValue, CompiledValue, PayloadValue, Keys);
+		if (InState.Rows.size() != Keys.size()) { return false; }
+
+		const int32_t ValidMask = static_cast<int32_t>(ECirrovaSolverRowFlags::ValidMask);
+		const int32_t ActiveMask = static_cast<int32_t>(ECirrovaSolverRowFlags::Active);
+		const int32_t StickMask = static_cast<int32_t>(ECirrovaSolverRowFlags::Stick);
+		for (size_t Index = 0; Index < InState.Rows.size(); ++Index)
+		{
+			const FCirrovaSolverPersistentRow& Row = InState.Rows[Index];
+			if (Row.Key != Keys[Index]) { return false; }
+			if (!std::isfinite(Row.AccumulatedImpulse)) { return false; }
+			if ((Row.Flags & ~ValidMask) != 0) { return false; }
+			if ((Row.Flags & StickMask) != 0 && (Row.Flags & ActiveMask) == 0) { return false; }
+		}
+
+		PersistentRowSnapshot = InState.Rows;
 		return true;
 	}
 

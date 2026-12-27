@@ -92,7 +92,7 @@ namespace CirrovaContainer
 			for (const FNodeId NodeId : Graph.NodeIds())
 			{
 				const FNode* Node = Graph.GetNode(NodeId);
-				if (!Node) { continue; }
+				if (!Node || !Node->Unit) { continue; }
 				bool bAnySignal = false;
 				for (const FPortId Port : Node->Ports)
 				{
@@ -323,7 +323,7 @@ namespace CirrovaContainer
 				const FFrame ParentPose = Queue.front().second;
 				Queue.pop_front();
 				const FNode* Node = Graph.GetNode(Parent);
-				if (!Node) { continue; }
+				if (!Node || !Node->Unit) { continue; }
 
 				for (size_t ParentIndex = 0; ParentIndex < Node->Ports.size(); ++ParentIndex)
 				{
@@ -345,7 +345,7 @@ namespace CirrovaContainer
 						}
 
 						const FNode* ChildNode = Graph.GetNode(Child);
-						if (!ChildNode) { continue; }
+						if (!ChildNode || !ChildNode->Unit) { continue; }
 						size_t ChildIndex = ChildNode->Ports.size();
 						for (size_t Index = 0; Index < ChildNode->Ports.size(); ++Index)
 						{

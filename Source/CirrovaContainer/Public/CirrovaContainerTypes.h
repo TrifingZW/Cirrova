@@ -45,7 +45,8 @@ namespace CirrovaContainer
 
 	inline uint32_t ExecutionClassBit(const EExecutionClass Class)
 	{
-		return 1u << static_cast<uint32_t>(Class);
+		const uint32_t Bit = static_cast<uint32_t>(Class);
+		return Bit < 8u ? (1u << Bit) : 0u;
 	}
 
 	/** 端口描述符：单元实例化时声明的端口配置。 */

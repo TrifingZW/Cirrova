@@ -75,7 +75,7 @@ namespace CirrovaContainer
 	}
 
 	FSteeringKnuckle::FSteeringKnuckle(const float InMaxBrakeTorque)
-		: MaxBrakeTorqueValue(std::fmax(InMaxBrakeTorque, 0.0f))
+		: MaxBrakeTorqueValue(Detail::SanitizeNonNegativeFinite(InMaxBrakeTorque))
 	{
 	}
 

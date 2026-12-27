@@ -69,6 +69,7 @@ namespace CirrovaContainer
 		{
 			OpenDifferential,
 			Friction,
+			VelocityRatio,
 		};
 
 		EKind Kind = EKind::Friction;
@@ -84,6 +85,18 @@ namespace CirrovaContainer
 		std::optional<size_t> PortB;
 		/** 最大传递扭矩（N·m）；非正值表示无约束。 */
 		float MaxTorque = 0.0f;
+		/** 速度比例约束端口 a：`RatioCoeffA * ω_ratioPortA + RatioCoeffB * ω_ratioPortB = 0`。 */
+		size_t RatioPortA = 0;
+		/** 速度比例约束端口 b。 */
+		size_t RatioPortB = 0;
+		/** 速度比例约束端口 a 系数。 */
+		float RatioCoeffA = 0.0f;
+		/** 速度比例约束端口 b 系数。 */
+		float RatioCoeffB = 0.0f;
+		/** 开式差速是否按当前体角速度动态重算限滑权重；默认关闭以保持静态权重。 */
+		bool bSpeedRatioWeights = false;
+		/** 速度比限滑比（>1）；仅在 bSpeedRatioWeights 为真且合法时参与混合。 */
+		float LimitedSlipRatio = 1.4f;
 
 		static FRotationalConstraint OpenDifferential(const size_t InInputPort, std::vector<size_t> InOutputPorts)
 		{
@@ -104,12 +117,46 @@ namespace CirrovaContainer
 			return Constraint;
 		}
 
+		/** 开式差速 + 速度比动态权重（Jolt 风格限滑）；旧 OpenDifferential 签名保持不变。 */
+		static FRotationalConstraint OpenDifferentialWithSpeedBias(
+			const size_t InInputPort,
+			std::vector<size_t> InOutputPorts,
+			std::vector<float> InWeights,
+			const float InLimitedSlipRatio = 1.4f
+		)
+		{
+			FRotationalConstraint Constraint = OpenDifferential(
+				InInputPort, std::move(InOutputPorts), std::move(InWeights));
+			Constraint.bSpeedRatioWeights = true;
+			Constraint.LimitedSlipRatio = InLimitedSlipRatio;
+			return Constraint;
+		}
+
 		static FRotationalConstraint Friction(const size_t InPortA, const std::optional<size_t> InPortB, const float InMaxTorque)
 		{
 			FRotationalConstraint Constraint;
 			Constraint.Kind = EKind::Friction;
 			Constraint.PortA = InPortA;
 			Constraint.PortB = InPortB;
+			Constraint.MaxTorque = InMaxTorque;
+			return Constraint;
+		}
+
+		/** 速度比例约束：`CoeffA * ω_portA + CoeffB * ω_portB = 0`；MaxTorque<=0 为无界等式。 */
+		static FRotationalConstraint VelocityRatio(
+			const size_t InPortA,
+			const size_t InPortB,
+			const float InCoeffA,
+			const float InCoeffB,
+			const float InMaxTorque = 0.0f
+		)
+		{
+			FRotationalConstraint Constraint;
+			Constraint.Kind = EKind::VelocityRatio;
+			Constraint.RatioPortA = InPortA;
+			Constraint.RatioPortB = InPortB;
+			Constraint.RatioCoeffA = InCoeffA;
+			Constraint.RatioCoeffB = InCoeffB;
 			Constraint.MaxTorque = InMaxTorque;
 			return Constraint;
 		}

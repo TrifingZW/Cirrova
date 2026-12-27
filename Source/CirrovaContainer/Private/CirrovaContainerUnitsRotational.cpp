@@ -147,7 +147,7 @@ namespace CirrovaContainer
 
 	FAxle::FAxle(const size_t InOutputCount, const float InInertia)
 		: OutputCount(InOutputCount)
-		, InertiaValue(std::fmax(InInertia, 0.0f))
+		, InertiaValue(Detail::SanitizeNonNegativeFinite(InInertia))
 	{
 	}
 
@@ -166,9 +166,15 @@ namespace CirrovaContainer
 
 	FDifferential::FDifferential(const size_t InOutputCount, const float InMaxTorque, const float InInertia)
 		: OutputCount(InOutputCount)
-		, MaxTorqueValue(std::fmax(InMaxTorque, 0.0f))
-		, InertiaValue(std::fmax(InInertia, 0.0f))
+		, MaxTorqueValue(Detail::SanitizeNonNegativeFinite(InMaxTorque))
+		, InertiaValue(Detail::SanitizeNonNegativeFinite(InInertia))
 	{
+	}
+
+	void FDifferential::SetSpeedRatioMode(const bool bEnable, const float InLimitedSlipRatio)
+	{
+		bSpeedRatioMode = bEnable;
+		LimitedSlipRatioValue = std::isfinite(InLimitedSlipRatio) ? InLimitedSlipRatio : 1.4f;
 	}
 
 	std::vector<FPortDescriptor> FDifferential::PortDescriptors() const
@@ -198,7 +204,13 @@ namespace CirrovaContainer
 		for (size_t Index = 0; Index < OutputCount; ++Index) { Outputs.push_back(OutputPort(Index)); }
 
 		std::vector<FRotationalConstraint> Constraints;
-		Constraints.push_back(FRotationalConstraint::OpenDifferential(INPUT_PORT, Outputs, OutputWeightsValue));
+		FRotationalConstraint Open = FRotationalConstraint::OpenDifferential(INPUT_PORT, Outputs, OutputWeightsValue);
+		if (bSpeedRatioMode)
+		{
+			Open.bSpeedRatioWeights = true;
+			Open.LimitedSlipRatio = LimitedSlipRatioValue;
+		}
+		Constraints.push_back(std::move(Open));
 		if (MaxTorqueValue > 0.0f)
 		{
 			for (size_t Index = 1; Index < OutputCount; ++Index)
@@ -216,9 +228,9 @@ namespace CirrovaContainer
 		const float InRadius,
 		const float InMaxAngularVelocity
 	)
-		: InertiaValue(std::fmax(InInertia, 0.0f))
-		, FrictionTorqueValue(std::fmax(InFrictionTorque, 0.0f))
-		, RadiusValue(std::fmax(InRadius, 0.0f))
+		: InertiaValue(Detail::SanitizeNonNegativeFinite(InInertia))
+		, FrictionTorqueValue(Detail::SanitizeNonNegativeFinite(InFrictionTorque))
+		, RadiusValue(Detail::SanitizeNonNegativeFinite(InRadius))
 		, MaxAngularVelocityValue(
 			std::isfinite(InMaxAngularVelocity) && InMaxAngularVelocity > 0.0f ? InMaxAngularVelocity : 0.0f)
 	{

@@ -20,8 +20,9 @@ namespace CirrovaContainer
 	)
 		: ForwardRatiosValue(std::move(InForwardRatios))
 		, ReverseRatiosValue(std::move(InReverseRatios))
-		, FinalDriveValue(InFinalDriveRatio)
-		, InertiaValue(std::isfinite(InInertia) ? std::fmax(InInertia, 0.0f) : 0.0f)
+		, FinalDriveValue(
+			std::isfinite(InFinalDriveRatio) && InFinalDriveRatio > 0.0f ? InFinalDriveRatio : 0.0f)
+		, InertiaValue(Detail::SanitizeNonNegativeFinite(InInertia))
 	{
 	}
 
@@ -92,8 +93,8 @@ namespace CirrovaContainer
 	}
 
 	FClutch::FClutch(const float InMaxTorque, const float InInertia)
-		: MaxTorqueValue(std::fmax(InMaxTorque, 0.0f))
-		, InertiaValue(std::fmax(InInertia, 0.0f))
+		: MaxTorqueValue(Detail::SanitizeNonNegativeFinite(InMaxTorque))
+		, InertiaValue(Detail::SanitizeNonNegativeFinite(InInertia))
 	{
 	}
 
@@ -129,7 +130,7 @@ namespace CirrovaContainer
 	}
 
 	FBrake::FBrake(const float InMaxTorque)
-		: MaxTorqueValue(std::fmax(InMaxTorque, 0.0f))
+		: MaxTorqueValue(Detail::SanitizeNonNegativeFinite(InMaxTorque))
 	{
 	}
 

@@ -160,6 +160,7 @@ namespace CirrovaContainer
 		PortSlots[Target.Index].Value.ConnectedEdges.push_back(EdgeId);
 		bDirty = true;
 		if (OutEdge) { *OutEdge = EdgeId; }
+		if (OutError) { OutError->clear(); }
 		return true;
 	}
 

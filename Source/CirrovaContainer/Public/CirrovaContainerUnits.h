@@ -124,6 +124,12 @@ namespace CirrovaContainer
 		void SetOutputWeights(std::vector<float> InWeights) { OutputWeightsValue = std::move(InWeights); }
 		const std::vector<float>& OutputWeights() const { return OutputWeightsValue; }
 
+		/** 配置开式差速按速度比动态重算限滑权重；默认关闭，保持静态权重行为。 */
+		void SetSpeedRatioMode(bool bEnable, float InLimitedSlipRatio = 1.4f);
+		bool IsSpeedRatioMode() const { return bSpeedRatioMode; }
+		bool SpeedRatioMode() const { return bSpeedRatioMode; }
+		float LimitedSlipRatio() const { return LimitedSlipRatioValue; }
+
 		std::vector<FPortDescriptor> PortDescriptors() const override;
 		float RotationalInertia() const override { return InertiaValue; }
 		FRotationalCoupling RotationalCoupling(const FUnitContext& Context) const override;
@@ -134,6 +140,53 @@ namespace CirrovaContainer
 		float MaxTorqueValue = 0.0f;
 		float InertiaValue = 0.0f;
 		std::vector<float> OutputWeightsValue;
+		bool bSpeedRatioMode = false;
+		float LimitedSlipRatioValue = 1.4f;
+	};
+
+	/** 履带：驱动端口按轮径比耦合到各轮端口，并以制动信号提供库仑摩擦制动。 */
+	class CIRROVACONTAINER_API FTrack final : public IUnit
+	{
+	public:
+		static constexpr size_t DRIVE_PORT = 0;
+		static size_t WheelPort(const size_t Index) { return Index + 1; }
+		static size_t WHEEL_PORT(const size_t Index) { return Index + 1; }
+
+		explicit FTrack(
+			std::vector<float> WheelRatios,
+			float InInertia,
+			float InMaxBrakeTorque = 0.0f
+		);
+
+		size_t WheelCount() const { return WheelRatiosValue.size(); }
+		size_t BrakePort() const { return 1 + WheelRatiosValue.size(); }
+		const std::vector<float>& WheelRatios() const { return WheelRatiosValue; }
+
+		std::vector<FPortDescriptor> PortDescriptors() const override;
+		float RotationalInertia() const override { return InertiaValue; }
+		FRotationalCoupling RotationalCoupling(const FUnitContext& Context) const override;
+		std::vector<FRotationalConstraint> RotationalConstraints(const FUnitContext& Context) const override;
+
+	private:
+		float Engagement(const FUnitContext& Context) const;
+
+		std::vector<float> WheelRatiosValue;
+		float InertiaValue = 0.0f;
+		float MaxBrakeTorqueValue = 0.0f;
+	};
+
+	/** 履带对：左右驱动端口通过左右比例信号约束速度比（支持原地转向/负比）。 */
+	class CIRROVACONTAINER_API FTrackPair final : public IUnit
+	{
+	public:
+		static constexpr size_t LEFT_DRIVE = 0;
+		static constexpr size_t RIGHT_DRIVE = 1;
+		static constexpr size_t LEFT_RATIO = 2;
+		static constexpr size_t RIGHT_RATIO = 3;
+
+		std::vector<FPortDescriptor> PortDescriptors() const override;
+		FRotationalCoupling RotationalCoupling(const FUnitContext& Context) const override;
+		std::vector<FRotationalConstraint> RotationalConstraints(const FUnitContext& Context) const override;
 	};
 
 	/** 车轮：接收驱动力矩，并以库仑摩擦约束提供轴承/滚动阻力矩。 */
