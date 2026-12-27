@@ -7,8 +7,19 @@
 #include <string>
 #include <vector>
 
+#include "CirrovaEngineCurve.h"
+
 namespace CirrovaEngine
 {
+	/**
+	 * 采样轮胎 μ 曲线：X 为绝对值（滑移率或侧偏角 deg），Y 视为 μ 并钳制 [0,2]。
+	 * 曲线为空指针/空曲线/X 非有限时返回 FallbackMu（不做上限钳制以保持旧系数行为）。
+	 */
+	CIRROVAENGINE_API float EvaluateTireFrictionCurve(
+		const FCirrovaCurve1D* Curve,
+		float AbsX,
+		float FallbackMu
+	);
 	/** 低速侧向阻尼的参考速度（m/s）。 */
 	constexpr float LowSpeedReference = 1.0f;
 
@@ -99,6 +110,16 @@ namespace CirrovaEngine
 		float SlipAngleLimitDeg = 0.0f;
 		/** 摩擦椭圆饱和时的附着缩减系数，钳制 [0,1]；1 表示不衰减（旧行为）。 */
 		float SlipModifier = 1.0f;
+		/**
+		 * 可选纵向 μ 曲线（X=|滑移率|，Y=μ 并钳制 [0,2]）；由宿主 Settings 持有，纯模型不拷贝/不分配。
+		 * 空指针或空曲线时完全保持旧摩擦系数行为。
+		 */
+		const FCirrovaCurve1D* LongitudinalFrictionCurve = nullptr;
+		/**
+		 * 可选侧向 μ 曲线（X=|侧偏角| deg，Y=μ 并钳制 [0,2]）；空时保持旧模型。
+		 * 侧向力优先级：LateralSlipGraph > LateralFrictionCurve > 线性 LateralStiffness。
+		 */
+		const FCirrovaCurve1D* LateralFrictionCurve = nullptr;
 
 		/** 纵/侧向附着系数相同，载荷敏感、静摩擦放大与滚动阻力关闭。 */
 		static FTireModel New(const float FrictionCoefficient, const float LateralStiffness)

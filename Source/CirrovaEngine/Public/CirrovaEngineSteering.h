@@ -95,32 +95,34 @@ namespace CirrovaEngine
 			return ReferenceAngleRad;
 		}
 
-		const float Speed = std::fabs(SpeedMps);
-		const float SpeedSquared = Speed * Speed;
-		if (!std::isfinite(SpeedSquared) || SpeedSquared <= 1.0e-6f)
+		const double Speed = std::fabs(static_cast<double>(SpeedMps));
+		const double SpeedSquared = Speed * Speed;
+		if (!std::isfinite(SpeedSquared) || SpeedSquared <= 1.0e-6)
 		{
 			// 静止/极低速：运动学上限无穷大，保留机械满舵。
 			return ReferenceAngleRad;
 		}
 
-		const float Magnitude = std::fabs(ReferenceAngleRad);
-		const float Fraction = std::fmin(Magnitude / MaxReferenceAngleRad, 1.0f);
-		const float DesiredLateralAcceleration = MaxLateralAccelerationMps2 * Fraction;
-		const float TanLimit = WheelBaseM * DesiredLateralAcceleration / SpeedSquared;
-		if (!std::isfinite(TanLimit) || TanLimit <= 0.0f) { return ReferenceAngleRad; }
+		const double Magnitude = std::fabs(static_cast<double>(ReferenceAngleRad));
+		const double Fraction = std::fmin(Magnitude / static_cast<double>(MaxReferenceAngleRad), 1.0);
+		const double DesiredLateralAcceleration = static_cast<double>(MaxLateralAccelerationMps2) * Fraction;
+		const double TanLimit = static_cast<double>(WheelBaseM) * DesiredLateralAcceleration / SpeedSquared;
+		if (!std::isfinite(TanLimit) || TanLimit <= 0.0) { return ReferenceAngleRad; }
 
-		const float AllowedMagnitude = std::fmin(Magnitude, std::atan(TanLimit));
+		const double AllowedMagnitude = std::fmin(Magnitude, std::atan(TanLimit));
 		if (!std::isfinite(AllowedMagnitude)) { return ReferenceAngleRad; }
-		return ReferenceAngleRad > 0.0f ? AllowedMagnitude : -AllowedMagnitude;
+		const float Result = static_cast<float>(AllowedMagnitude);
+		if (!std::isfinite(Result)) { return ReferenceAngleRad; }
+		return ReferenceAngleRad > 0.0f ? Result : -Result;
 	}
 
 	/**
 	 * 逐轮转向状态步进（rad）：
-	 * 1) 回正：SelfAligningGainDegPerNs > 0 且上一步侧向力有限时，按
-	 *    deg2rad(Gain * |F_y| * dt) 削减当前角幅值且不跨零；
-	 * 2) 速率：|Target| > |Current| 使用 RiseRateRadPerSec，否则 FallRateRadPerSec；
-	 *    速率为 0/非有限时瞬时置目标；
-	 * 3) 结果钳制 ±MaxWheelAngleRad；dt 非有限或 <= 0 时返回清洗后的 Current。
+	 * - 回正：SelfAligningGainDegPerNs > 0 且上一步侧向力有限时，按
+	 *   deg2rad(Gain * |F_y| * dt) 削减当前角幅值且不跨零；
+	 * - 速率：|Target| > |Current| 使用 RiseRateRadPerSec，否则 FallRateRadPerSec；
+	 *   速率为 0/非有限时瞬时置目标；
+	 * - 结果钳制 ±MaxWheelAngleRad；dt 非有限或 <= 0 时返回清洗后的 Current。
 	 */
 	CIRROVAENGINE_API float StepSteeringAngleRad(
 		float Current,

@@ -13,7 +13,7 @@ namespace CirrovaEngine
 		constexpr float TireDegToRad = TirePi / 180.0f;
 		constexpr float TireRadToDeg = 180.0f / TirePi;
 
-		struct FFrictionLimits
+		struct FTireFrictionLimits
 		{
 			float Longitudinal = 0.0f;
 			float Lateral = 0.0f;
@@ -21,40 +21,40 @@ namespace CirrovaEngine
 			float StaticLateral = 0.0f;
 		};
 
-		struct FEllipseClipResult
+		struct FTireEllipseClipResult
 		{
 			float Longitudinal = 0.0f;
 			float Lateral = 0.0f;
 			bool bClipped = false;
 		};
 
-		float FiniteOrZero(const float Value)
+		float TireFiniteOrZero(const float Value)
 		{
 			return std::isfinite(Value) ? Value : 0.0f;
 		}
 
-		float PositiveOrZero(const float Value)
+		float TirePositiveOrZero(const float Value)
 		{
 			return std::isfinite(Value) && Value > 0.0f ? Value : 0.0f;
 		}
 
 		/** SlipModifier 钳制 [0,1]；非有限值按 1（不衰减）处理以保持旧行为。 */
-		float ClampedSlipModifier(const float Modifier)
+		float TireClampedSlipModifier(const float Modifier)
 		{
 			if (!std::isfinite(Modifier)) { return 1.0f; }
 			return std::clamp(Modifier, 0.0f, 1.0f);
 		}
 
-		FEllipseClipResult ClipToFrictionEllipse(
+		FTireEllipseClipResult TireClipToFrictionEllipse(
 			const float Longitudinal,
 			const float Lateral,
 			const float LongitudinalLimit,
 			const float LateralLimit
 		)
 		{
-			FEllipseClipResult Result;
-			const float LimitX = PositiveOrZero(LongitudinalLimit);
-			const float LimitY = PositiveOrZero(LateralLimit);
+			FTireEllipseClipResult Result;
+			const float LimitX = TirePositiveOrZero(LongitudinalLimit);
+			const float LimitY = TirePositiveOrZero(LateralLimit);
 			if (LimitX <= 0.0f && LimitY <= 0.0f) { return Result; }
 			if (!std::isfinite(Longitudinal) || !std::isfinite(Lateral)) { return Result; }
 			if (LimitX <= 0.0f)
@@ -86,7 +86,7 @@ namespace CirrovaEngine
 			return Result;
 		}
 
-		float LoadScale(const FTireModel& Model, const float Load)
+		float TireLoadScale(const FTireModel& Model, const float Load)
 		{
 			const float Sensitivity = Model.LoadSensitivity;
 			const float Reference = Model.ReferenceLoad;
@@ -98,30 +98,98 @@ namespace CirrovaEngine
 			return std::pow(Ratio, -std::fmin(Sensitivity, 1.0f));
 		}
 
-		FFrictionLimits FrictionLimits(const FTireModel& Model, const float NormalForce)
+		/** 侧偏角清洗与 SlipAngleLimitDeg 限幅（rad）。 */
+		float TireClampedSlipAngleRad(const FTireModel& Model, const float SlipAngle)
 		{
-			const float Load = std::fmax(FiniteOrZero(NormalForce), 0.0f);
-			if (Load <= 0.0f) { return FFrictionLimits{}; }
+			float Clamped = TireFiniteOrZero(SlipAngle);
+			const float LimitDeg = Model.SlipAngleLimitDeg;
+			if (std::isfinite(LimitDeg) && LimitDeg > 0.0f)
+			{
+				const float LimitRad = LimitDeg * TireDegToRad;
+				if (std::isfinite(LimitRad))
+				{
+					Clamped = std::clamp(Clamped, -LimitRad, LimitRad);
+				}
+			}
+			return Clamped;
+		}
 
-			const float Scale = LoadScale(Model, Load);
-			const float Longitudinal = PositiveOrZero(Model.FrictionCoefficient) * Load * Scale;
-			const float Lateral = PositiveOrZero(Model.LateralFrictionCoefficient) * Load * Scale;
+		/**
+		 * 由轮端运动计算纵向滑移率 s = (ω·R - v_x) / max(|v_x|, 1.0)。
+		 * 任一输入非有限、半径非正或分母无效时返回 0。
+		 */
+		float TireComputeLongitudinalSlipRatio(const FWheelMotion& Motion)
+		{
+			if (!std::isfinite(Motion.AngularVelocity) || !std::isfinite(Motion.Radius)
+				|| Motion.Radius <= 0.0f || !std::isfinite(Motion.GroundSpeed))
+			{
+				return 0.0f;
+			}
+			const double Reference = std::fmax(
+				std::fabs(static_cast<double>(Motion.GroundSpeed)),
+				static_cast<double>(LowSpeedReference)
+			);
+			if (!std::isfinite(Reference) || Reference <= 0.0)
+			{
+				return 0.0f;
+			}
+			const double SlipRatio = (
+				static_cast<double>(Motion.AngularVelocity) * static_cast<double>(Motion.Radius)
+				- static_cast<double>(Motion.GroundSpeed)
+			) / Reference;
+			return std::isfinite(SlipRatio) ? static_cast<float>(SlipRatio) : 0.0f;
+		}
+
+		FTireFrictionLimits TireFrictionLimits(
+			const FTireModel& Model,
+			const float NormalForce,
+			const float AbsLongitudinalSlipRatio,
+			const float AbsLateralSlipAngleDeg
+		)
+		{
+			const float Load = std::fmax(TireFiniteOrZero(NormalForce), 0.0f);
+			if (Load <= 0.0f) { return FTireFrictionLimits{}; }
+
+			const float Scale = TireLoadScale(Model, Load);
+			float LongitudinalMu = TirePositiveOrZero(Model.FrictionCoefficient);
+			float LateralMu = TirePositiveOrZero(Model.LateralFrictionCoefficient);
+			// 纵向 μ 曲线：X = |滑移率|；空曲线时保持旧 FrictionCoefficient。
+			if (Model.LongitudinalFrictionCurve != nullptr)
+			{
+				LongitudinalMu = EvaluateTireFrictionCurve(
+					Model.LongitudinalFrictionCurve,
+					std::fabs(TireFiniteOrZero(AbsLongitudinalSlipRatio)),
+					LongitudinalMu
+				);
+			}
+			// 侧向 μ 曲线：X = |侧偏角| deg；空曲线时保持旧 LateralFrictionCoefficient。
+			// 即使 LateralSlipGraph 存在，横向摩擦界仍按 μ 曲线解析（力图优先级仅影响目标力）。
+			if (Model.LateralFrictionCurve != nullptr)
+			{
+				LateralMu = EvaluateTireFrictionCurve(
+					Model.LateralFrictionCurve,
+					std::fabs(TireFiniteOrZero(AbsLateralSlipAngleDeg)),
+					LateralMu
+				);
+			}
+			const float Longitudinal = TireFiniteOrZero(LongitudinalMu * Load * Scale);
+			const float Lateral = TireFiniteOrZero(LateralMu * Load * Scale);
 			const float StaticScale = (std::isfinite(Model.StaticFrictionScale) && Model.StaticFrictionScale > 0.0f)
 				? std::fmin(Model.StaticFrictionScale, 2.0f)
 				: 1.0f;
 
-			FFrictionLimits Limits;
+			FTireFrictionLimits Limits;
 			Limits.Longitudinal = Longitudinal;
 			Limits.Lateral = Lateral;
-			Limits.StaticLongitudinal = Longitudinal * StaticScale;
-			Limits.StaticLateral = Lateral * StaticScale;
+			Limits.StaticLongitudinal = TireFiniteOrZero(Longitudinal * StaticScale);
+			Limits.StaticLateral = TireFiniteOrZero(Lateral * StaticScale);
 			return Limits;
 		}
 
-		float RollingForce(const FTireModel& Model, const float GroundSpeed, const float NormalForce, const float MaxForce)
+		float TireRollingForce(const FTireModel& Model, const float GroundSpeed, const float NormalForce, const float MaxForce)
 		{
 			const float Coefficient = Model.RollingResistance;
-			const float Load = std::fmax(FiniteOrZero(NormalForce), 0.0f);
+			const float Load = std::fmax(TireFiniteOrZero(NormalForce), 0.0f);
 			if (!std::isfinite(Coefficient) || Coefficient <= 0.0f || Load <= 0.0f) { return 0.0f; }
 			if (std::fabs(GroundSpeed) <= std::numeric_limits<float>::epsilon() || MaxForce <= 0.0f) { return 0.0f; }
 
@@ -136,7 +204,7 @@ namespace CirrovaEngine
 		 * 配置阶段由 ValidateSlipGraph 保证严格升序与有限值；此处仍逐点清洗，
 		 * 遇到非有限或非递增残留时退化到当前点力值，保证输出有限。
 		 */
-		float SampleLateralSlipGraph(
+		float TireSampleLateralSlipGraph(
 			const std::vector<FCirrovaSlipPoint>& Graph,
 			const float AngleDeg
 		)
@@ -145,11 +213,11 @@ namespace CirrovaEngine
 
 			auto SanitizedAngle = [&Graph](const size_t Index)
 			{
-				return FiniteOrZero(Graph[Index].AngleDeg);
+				return TireFiniteOrZero(Graph[Index].AngleDeg);
 			};
 			auto SanitizedForce = [&Graph](const size_t Index)
 			{
-				return FiniteOrZero(Graph[Index].ForceN);
+				return TireFiniteOrZero(Graph[Index].ForceN);
 			};
 
 			const float FirstAngle = SanitizedAngle(0);
@@ -170,7 +238,7 @@ namespace CirrovaEngine
 				if (!std::isfinite(Span) || Span <= 0.0f) { return NextForce; }
 				const float Alpha = (AngleDeg - PreviousAngle) / Span;
 				if (!std::isfinite(Alpha)) { return NextForce; }
-				return FiniteOrZero(PreviousForce + (NextForce - PreviousForce) * Alpha);
+				return TireFiniteOrZero(PreviousForce + (NextForce - PreviousForce) * Alpha);
 			}
 			return SanitizedForce(LastIndex);
 		}
@@ -180,52 +248,112 @@ namespace CirrovaEngine
 		 * 先按 SlipAngleLimitDeg 限幅侧偏角；曲线非空时采样曲线并乘倍率（曲线数据自带符号），
 		 * 否则使用 -LateralStiffness * slipAngle；最后叠加现有低速侧向阻尼项。
 		 */
-		float ComputeLateralTarget(
+		float TireComputeLateralTarget(
 			const FTireModel& Model,
-			const float SlipAngle,
+			const FTireFrictionLimits& Limits,
+			const float ClampedSlipAngle,
 			const float LateralSpeed,
 			const float GroundSpeed
 		)
 		{
-			float ClampedSlipAngle = FiniteOrZero(SlipAngle);
-			const float LimitDeg = Model.SlipAngleLimitDeg;
-			if (std::isfinite(LimitDeg) && LimitDeg > 0.0f)
-			{
-				const float LimitRad = LimitDeg * TireDegToRad;
-				if (std::isfinite(LimitRad))
-				{
-					ClampedSlipAngle = std::clamp(ClampedSlipAngle, -LimitRad, LimitRad);
-				}
-			}
-
 			float LateralSlip = 0.0f;
 			if (!Model.LateralSlipGraph.empty())
 			{
-				const float CurveForce = SampleLateralSlipGraph(
+				// 优先级 1：显式侧向力-侧偏角图（带符号力，乘倍率）。
+				const float CurveForce = TireSampleLateralSlipGraph(
 					Model.LateralSlipGraph,
 					ClampedSlipAngle * TireRadToDeg
 				);
 				const float Multiplier = std::isfinite(Model.LateralSlipGraphMultiplier)
 					? std::fmax(Model.LateralSlipGraphMultiplier, 0.0f)
 					: 1.0f;
-				LateralSlip = FiniteOrZero(CurveForce * Multiplier);
+				LateralSlip = TireFiniteOrZero(CurveForce * Multiplier);
+			}
+			else if (Model.LateralFrictionCurve != nullptr && !Model.LateralFrictionCurve->IsEmpty())
+			{
+				// 优先级 2：侧向 μ 曲线 × 有效载荷，方向与侧偏角相反。
+				// Limits.Lateral 已按 |α|deg 采样曲线并含载荷敏感/静摩擦前缩放。
+				if (ClampedSlipAngle > 0.0f)
+				{
+					LateralSlip = -Limits.Lateral;
+				}
+				else if (ClampedSlipAngle < 0.0f)
+				{
+					LateralSlip = Limits.Lateral;
+				}
 			}
 			else
 			{
-				LateralSlip = FiniteOrZero(-Model.LateralStiffness * ClampedSlipAngle);
+				// 优先级 3：旧线性侧偏刚度模型。
+				LateralSlip = TireFiniteOrZero(-Model.LateralStiffness * ClampedSlipAngle);
 			}
 
-			const float ClampedLateralSpeed = FiniteOrZero(LateralSpeed);
-			const float EffectiveGroundSpeed = FiniteOrZero(GroundSpeed);
+			const float ClampedLateralSpeed = TireFiniteOrZero(LateralSpeed);
+			const float EffectiveGroundSpeed = TireFiniteOrZero(GroundSpeed);
 			const float SpeedRatio = std::fmin(
 				std::fabs(EffectiveGroundSpeed) / LowSpeedReference,
 				1.0f
 			);
 			const float LowSpeedWeight = (1.0f - SpeedRatio) * (1.0f - SpeedRatio);
-			const float LateralDamping = FiniteOrZero(Model.LateralStiffness) / LowSpeedReference;
-			return FiniteOrZero(
+			const float LateralDamping = TireFiniteOrZero(Model.LateralStiffness) / LowSpeedReference;
+			return TireFiniteOrZero(
 				LateralSlip - LateralDamping * ClampedLateralSpeed * LowSpeedWeight);
 		}
+
+		/** 三条路径共用的约束构造：以显式纵向滑移率采样曲线。 */
+		FTireConstraint TireBuildConstraint(
+			const FTireModel& Model,
+			const float GroundSpeed,
+			const float SlipAngle,
+			const float LateralSpeed,
+			const float NormalForce,
+			const float SlipRatio
+		)
+		{
+			const float ClampedSlip = TireClampedSlipAngleRad(Model, SlipAngle);
+			const float AbsSlipRatio = std::isfinite(SlipRatio) ? std::fabs(SlipRatio) : 0.0f;
+			const FTireFrictionLimits Limits = TireFrictionLimits(
+				Model,
+				NormalForce,
+				AbsSlipRatio,
+				std::fabs(ClampedSlip) * TireRadToDeg
+			);
+			if (!std::isfinite(GroundSpeed) || !std::isfinite(SlipAngle)
+				|| (Limits.Longitudinal <= 0.0f && Limits.Lateral <= 0.0f))
+			{
+				return FTireConstraint{};
+			}
+
+			const float Lateral = TireComputeLateralTarget(Model, Limits, ClampedSlip, LateralSpeed, GroundSpeed);
+			const float ClippedLateral = Limits.Lateral > 0.0f
+				? std::clamp(Lateral, -Limits.Lateral, Limits.Lateral)
+				: 0.0f;
+
+			FTireConstraint Constraint;
+			Constraint.LongitudinalLimit = Limits.Longitudinal;
+			Constraint.LateralLimit = Limits.Lateral;
+			Constraint.StaticLongitudinalLimit = Limits.StaticLongitudinal;
+			Constraint.StaticLateralLimit = Limits.StaticLateral;
+			Constraint.LateralForce = ClippedLateral;
+			Constraint.RollingForce = TireRollingForce(Model, GroundSpeed, NormalForce, Limits.Longitudinal);
+			return Constraint;
+		}
+	}
+
+	float EvaluateTireFrictionCurve(
+		const FCirrovaCurve1D* Curve,
+		const float AbsX,
+		const float FallbackMu
+	)
+	{
+		const float SafeFallback = std::isfinite(FallbackMu) ? std::fmax(FallbackMu, 0.0f) : 0.0f;
+		if (Curve == nullptr || Curve->IsEmpty() || !std::isfinite(AbsX))
+		{
+			return SafeFallback;
+		}
+		const float Mu = Curve->Evaluate(std::fabs(AbsX), SafeFallback);
+		if (!std::isfinite(Mu)) { return SafeFallback; }
+		return std::clamp(Mu, 0.0f, 2.0f);
 	}
 
 	bool ValidateSlipGraph(const std::vector<FCirrovaSlipPoint>& Graph, std::string* OutError)
@@ -262,7 +390,14 @@ namespace CirrovaEngine
 		const float DeltaTime
 	) const
 	{
-		const FFrictionLimits Limits = FrictionLimits(*this, NormalForce);
+		const float ClampedSlip = TireClampedSlipAngleRad(*this, SlipAngle);
+		const float SlipRatio = TireComputeLongitudinalSlipRatio(Motion);
+		const FTireFrictionLimits Limits = TireFrictionLimits(
+			*this,
+			NormalForce,
+			std::fabs(SlipRatio),
+			std::fabs(ClampedSlip) * TireRadToDeg
+		);
 		const bool bValid = std::isfinite(DeltaTime) && DeltaTime > 0.0f
 			&& std::isfinite(Motion.Radius) && Motion.Radius > 0.0f
 			&& std::isfinite(Motion.Inertia) && Motion.Inertia > 0.0f
@@ -280,28 +415,29 @@ namespace CirrovaEngine
 		const float Longitudinal = Limits.Longitudinal > 0.0f
 			? std::clamp(Impulse / DeltaTime, -Limits.Longitudinal, Limits.Longitudinal)
 			: 0.0f;
+		if (!std::isfinite(Longitudinal)) { return FTireForces{}; }
 
-		const float Lateral = ComputeLateralTarget(*this, SlipAngle, LateralSpeed, Motion.GroundSpeed);
+		const float Lateral = TireComputeLateralTarget(*this, Limits, ClampedSlip, LateralSpeed, Motion.GroundSpeed);
 
-		FEllipseClipResult Clipped = ClipToFrictionEllipse(
+		FTireEllipseClipResult Clipped = TireClipToFrictionEllipse(
 			Longitudinal,
 			Lateral,
 			Limits.Longitudinal,
 			Limits.Lateral
 		);
 		// 仅在摩擦椭圆实际裁剪（Magnitude > 1）时按 SlipModifier 缩减两轴输出；默认 1 与旧行为等价。
-		const float Modifier = ClampedSlipModifier(SlipModifier);
+		const float Modifier = TireClampedSlipModifier(SlipModifier);
 		if (Clipped.bClipped && Modifier < 1.0f)
 		{
 			Clipped.Longitudinal *= Modifier;
 			Clipped.Lateral *= Modifier;
 		}
-		const float Rolling = RollingForce(*this, Motion.GroundSpeed, NormalForce, Limits.Longitudinal);
+		const float Rolling = TireRollingForce(*this, Motion.GroundSpeed, NormalForce, Limits.Longitudinal);
 
 		FTireForces Result;
-		Result.Longitudinal = Clipped.Longitudinal + Rolling;
-		Result.Lateral = Clipped.Lateral;
-		Result.WheelTorque = -Clipped.Longitudinal * Motion.Radius;
+		Result.Longitudinal = TireFiniteOrZero(Clipped.Longitudinal + Rolling);
+		Result.Lateral = TireFiniteOrZero(Clipped.Lateral);
+		Result.WheelTorque = TireFiniteOrZero(-Clipped.Longitudinal * Motion.Radius);
 		return Result;
 	}
 
@@ -312,26 +448,9 @@ namespace CirrovaEngine
 		const float NormalForce
 	) const
 	{
-		const FFrictionLimits Limits = FrictionLimits(*this, NormalForce);
-		if (!std::isfinite(GroundSpeed) || !std::isfinite(SlipAngle)
-			|| (Limits.Longitudinal <= 0.0f && Limits.Lateral <= 0.0f))
-		{
-			return FTireConstraint{};
-		}
-
-		const float Lateral = ComputeLateralTarget(*this, SlipAngle, LateralSpeed, GroundSpeed);
-		const float ClippedLateral = Limits.Lateral > 0.0f
-			? std::clamp(Lateral, -Limits.Lateral, Limits.Lateral)
-			: 0.0f;
-
-		FTireConstraint Constraint;
-		Constraint.LongitudinalLimit = Limits.Longitudinal;
-		Constraint.LateralLimit = Limits.Lateral;
-		Constraint.StaticLongitudinalLimit = Limits.StaticLongitudinal;
-		Constraint.StaticLateralLimit = Limits.StaticLateral;
-		Constraint.LateralForce = ClippedLateral;
-		Constraint.RollingForce = RollingForce(*this, GroundSpeed, NormalForce, Limits.Longitudinal);
-		return Constraint;
+		// ConstraintForces 无轮端角速度/半径，纵向滑移率未知，纵向曲线按 X=0 采样（零滑移系数）；
+		// 需要滑移率相关纵向摩擦界时请使用 ConstraintForcesWithMotion 或 ImpulseForces。
+		return TireBuildConstraint(*this, GroundSpeed, SlipAngle, LateralSpeed, NormalForce, 0.0f);
 	}
 
 	FTireConstraint FTireModel::ConstraintForcesWithMotion(
@@ -342,30 +461,39 @@ namespace CirrovaEngine
 		const float DeltaTime
 	) const
 	{
-		const FTireConstraint Constraint = ConstraintForces(
+		const float ClampedSlip = TireClampedSlipAngleRad(*this, SlipAngle);
+		const bool bUsableMotion = std::isfinite(Motion.AngularVelocity)
+			&& std::isfinite(Motion.Radius) && Motion.Radius > 0.0f
+			&& std::isfinite(Motion.Inertia) && Motion.Inertia > 0.0f
+			&& std::isfinite(Motion.GroundSpeed)
+			&& std::isfinite(DeltaTime) && DeltaTime > 0.0f;
+		const float SlipRatio = bUsableMotion ? TireComputeLongitudinalSlipRatio(Motion) : 0.0f;
+		const FTireConstraint Constraint = TireBuildConstraint(
+			*this,
 			Motion.GroundSpeed,
 			SlipAngle,
 			LateralSpeed,
-			NormalForce
+			NormalForce,
+			SlipRatio
 		);
-		const FFrictionLimits Limits = FrictionLimits(*this, NormalForce);
+		const float Modifier = TireClampedSlipModifier(SlipModifier);
+		if (Modifier >= 1.0f) { return Constraint; }
 		if (!std::isfinite(Motion.GroundSpeed) || !std::isfinite(SlipAngle)
-			|| (Limits.Longitudinal <= 0.0f && Limits.Lateral <= 0.0f))
+			|| (Constraint.LongitudinalLimit <= 0.0f && Constraint.LateralLimit <= 0.0f))
 		{
 			return Constraint;
 		}
-
-		const float Modifier = ClampedSlipModifier(SlipModifier);
-		if (Modifier >= 1.0f) { return Constraint; }
+		const FTireFrictionLimits Limits{
+			Constraint.LongitudinalLimit,
+			Constraint.LateralLimit,
+			Constraint.StaticLongitudinalLimit,
+			Constraint.StaticLateralLimit,
+		};
 
 		// 纵向需求与 ImpulseForces 一致：Motion.AngularVelocity 为松弛后的轮面角速度；
 		// FxDemand = Inertia * (ω * R - GroundSpeed) / (R² * Δt)，再钳制到纵向动摩擦界。
 		float LongitudinalDemand = 0.0f;
-		if (Limits.Longitudinal > 0.0f
-			&& std::isfinite(Motion.AngularVelocity)
-			&& std::isfinite(Motion.Radius) && Motion.Radius > 0.0f
-			&& std::isfinite(Motion.Inertia) && Motion.Inertia > 0.0f
-			&& std::isfinite(DeltaTime) && DeltaTime > 0.0f)
+		if (Limits.Longitudinal > 0.0f && bUsableMotion)
 		{
 			const float SurfaceSpeed = Motion.AngularVelocity * Motion.Radius;
 			const float SlipSpeed = SurfaceSpeed - Motion.GroundSpeed;
@@ -386,7 +514,7 @@ namespace CirrovaEngine
 		}
 
 		// 与回退路径的椭圆裁剪一致：纵向使用钳制后的需求，侧向使用限幅前的侧向目标。
-		const float LateralTarget = ComputeLateralTarget(*this, SlipAngle, LateralSpeed, Motion.GroundSpeed);
+		const float LateralTarget = TireComputeLateralTarget(*this, Limits, ClampedSlip, LateralSpeed, Motion.GroundSpeed);
 		const float NormalizedLongitudinal = Limits.Longitudinal > 0.0f
 			? LongitudinalDemand / Limits.Longitudinal
 			: 0.0f;

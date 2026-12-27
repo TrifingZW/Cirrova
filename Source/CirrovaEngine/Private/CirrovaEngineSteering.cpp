@@ -11,6 +11,18 @@ namespace CirrovaEngine
 		constexpr float SteeringDegToRad = SteeringPi / 180.0f;
 		constexpr float SmallEpsilon = 1.0e-6f;
 		constexpr float DefaultAngleRatio = 0.7f;
+
+		/** 曲线是否已全为有限点且按车速非递减（此时无需过滤/排序拷贝）。 */
+		bool SteeringSpeedCurveIsNormalized(const std::vector<FCirrovaSpeedSteeringPoint>& Curve)
+		{
+			for (size_t Index = 0; Index < Curve.size(); ++Index)
+			{
+				const FCirrovaSpeedSteeringPoint& Point = Curve[Index];
+				if (!std::isfinite(Point.SpeedKmh) || !std::isfinite(Point.Scale)) { return false; }
+				if (Index > 0 && Point.SpeedKmh < Curve[Index - 1].SpeedKmh) { return false; }
+			}
+			return true;
+		}
 	}
 
 	float EvaluateSpeedSteeringCurve(
@@ -20,24 +32,29 @@ namespace CirrovaEngine
 	{
 		if (Curve.empty() || !std::isfinite(SpeedKmh)) { return 1.0f; }
 
-		std::vector<FCirrovaSpeedSteeringPoint> Valid;
-		Valid.reserve(Curve.size());
-		for (const FCirrovaSpeedSteeringPoint& Point : Curve)
+		std::vector<FCirrovaSpeedSteeringPoint> Sanitized;
+		const std::vector<FCirrovaSpeedSteeringPoint>* Source = &Curve;
+		if (!SteeringSpeedCurveIsNormalized(Curve))
 		{
-			if (!std::isfinite(Point.SpeedKmh) || !std::isfinite(Point.Scale)) { continue; }
-			Valid.push_back(Point);
-		}
-		if (Valid.empty()) { return 1.0f; }
-
-		// 配置校验要求严格升序；此处对未校验的乱序输入按车速稳定排序后采样。
-		std::stable_sort(
-			Valid.begin(),
-			Valid.end(),
-			[](const FCirrovaSpeedSteeringPoint& A, const FCirrovaSpeedSteeringPoint& B)
+			// 对未校验的非有限/乱序输入过滤无效点并按车速稳定排序后采样。
+			Sanitized.reserve(Curve.size());
+			for (const FCirrovaSpeedSteeringPoint& Point : Curve)
 			{
-				return A.SpeedKmh < B.SpeedKmh;
+				if (!std::isfinite(Point.SpeedKmh) || !std::isfinite(Point.Scale)) { continue; }
+				Sanitized.push_back(Point);
 			}
-		);
+			std::stable_sort(
+				Sanitized.begin(),
+				Sanitized.end(),
+				[](const FCirrovaSpeedSteeringPoint& A, const FCirrovaSpeedSteeringPoint& B)
+				{
+					return A.SpeedKmh < B.SpeedKmh;
+				}
+			);
+			Source = &Sanitized;
+		}
+		const std::vector<FCirrovaSpeedSteeringPoint>& Valid = *Source;
+		if (Valid.empty()) { return 1.0f; }
 
 		float Scale = 1.0f;
 		if (SpeedKmh <= Valid.front().SpeedKmh)
