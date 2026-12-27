@@ -3,9 +3,13 @@
 #include "CoreMinimal.h"
 #include "CirrovaContainerSimulator.h"
 #include "CirrovaEngineTire.h"
+#include "CirrovaEngineSteering.h"
 #include "CirrovaCommandBuffer.h"
+#include "CirrovaDrivetrainRuntime.h"
 #include "CirrovaModule.h"
 #include "CirrovaTypes.h"
+#include "CirrovaVehicleConfig.h"
+#include "CirrovaVehicleInput.h"
 #include "Chaos/ChaosEngineInterface.h"
 #include "Chaos/PhysicsObject.h"
 
@@ -31,6 +35,43 @@ struct FCirrovaEngineBrakingRuntimePoint
 };
 
 /** 单轮物理运行态，仅在物理线程读写。 */
+struct FCirrovaNetworkBridge;
+
+/** 状态端口稳定键绑定（网络/快照状态记录）。 */
+struct FCirrovaRotationStatePort
+{
+	FString StableKey;
+	CirrovaContainer::FPortId Port;
+};
+
+/** 网络/重演本步有效控制（由 ProcessInputs 准备，PreSimulate 使用）。 */
+struct FCirrovaPreparedNetworkControl
+{
+	bool bValid = false;
+	bool bUseNetworkInput = false;
+	float Throttle = 0.0f;
+	float Steering = 0.0f;
+	float Brake = 0.0f;
+	float Handbrake = 0.0f;
+	float Clutch = 0.0f;
+	float Boost = 0.0f;
+	float Pitch = 0.0f;
+	float Roll = 0.0f;
+	float Yaw = 0.0f;
+	int32 Gear = 0;
+	uint32 GearSerial = 0;
+	bool bReverseRequest = false;
+	bool bChangeUp = false;
+	bool bChangeDown = false;
+	bool bNeutralReset = false;
+	bool bEngineEnabled = true;
+	int32 InputTimestamp = 0;
+	float TimeDilation = 1.0f;
+	bool bLocalControl = true;
+	bool bKeepAwake = false;
+	bool bResimulating = false;
+};
+
 struct FCirrovaWheelRuntime
 {
 	// 悬挂上挂点（底盘本地空间，cm）。
@@ -94,6 +135,52 @@ struct FCirrovaWheelRuntime
 
 	// 车轮角速度（rad/s）。
 	float Omega = 0.0f;
+
+	// 轮稳定标识（来自配置；未配置时取配置索引）。
+	int32 StableId = -1;
+	// 对应 WheelConfigs 中的索引（用于反查配置）。
+	int32 ConfigIndex = -1;
+
+	// 槽位配置镜像。
+	ECirrovaWheelAxisType AxisType = ECirrovaWheelAxisType::X;
+	bool bReverseDirection = false;
+	FVector ForceOffsetCm = FVector::ZeroVector;
+	FVector ForceApplicationPoint = FVector::ZeroVector;
+	float SuspensionForceEffect = 1.0f;
+
+	// 逐轮轮胎配置镜像。
+	float FrictionMultiplier = 1.0f;
+	float LateralFrictionScale = 1.0f;
+	float StaticFrictionScale = 1.0f;
+	float LateralStiffnessOverride = 0.0f;
+	float LateralSlipGraphMultiplier = 1.0f;
+	float SlipAngleLimitDeg = 0.0f;
+	float SlipModifier = 1.0f;
+	float MaxRotationVelocityRadPerSec = 0.0f;
+	float WheelInertia = 0.0f;
+	std::vector<CirrovaEngine::FCirrovaSlipPoint> LateralSlipGraph;
+
+	// 转向状态（逐轮状态模式）。
+	float SteeringTargetRad = 0.0f;
+	float SteeringMaxAngleRad = 0.0f;
+	float SteeringRiseRateRad = 0.0f;
+	float SteeringFallRateRad = 0.0f;
+	float SteeringAngleRatio = 0.7f;
+	float SelfAligningGainDegPerNs = 0.0f;
+	float SteeringWheelBaseCm = 0.0f;
+	float SteeringTrackWidthCm = 0.0f;
+	CirrovaEngine::ECirrovaSteeringType SteeringType = CirrovaEngine::ECirrovaSteeringType::SingleAngle;
+
+	// 制动/辅助逐轮配置。
+	float MaxBrakeTorqueCapacity = 0.0f;
+	float HandbrakeTorqueCapacity = 0.0f;
+	float AutoHandbrakeTorqueCapacity = 0.0f;
+	bool bHandbrakeEnabled = false;
+	bool bAutoHandbrakeEnabled = false;
+	bool bABSEnabled = false;
+	bool bTCSEnabled = false;
+	bool bAutoHandbrakeActive = false;
+	bool bHandbrakeApplied = false;
 
 	// 本步转向节目标转角（rad；容器车辆坐标系 X=右，绕上轴正值为右转）。
 	float SteeringAngleRad = 0.0f;
@@ -192,10 +279,19 @@ struct FCirrovaWheelRuntime
 	// P1.4 起锁止是涌现行为，不再是输入判据。
 	bool bWheelLocked = false;
 
+	// 累积滚动角（rad）、触底与打滑滞后状态（PT 持久）。
+	float WheelAngleRad = 0.0f;
+	bool bSuspensionBottomedOut = false;
+	bool bWheelSlip = false;
+
 	// 上一物理帧求解的冲量（N·s）与累计窗口（s）。
 	float LongitudinalImpulse = 0.0f;
 	float LateralImpulse = 0.0f;
 	float ImpulseWindow = 0.0f;
+
+	// 本步地面反力冲量（N·s，接触坐标系）；仅动态地面且开启时非零。
+	float GroundReactionImpulseLongitudinal = 0.0f;
+	float GroundReactionImpulseLateral = 0.0f;
 
 	// 原生悬挂约束：句柄在游戏线程创建与释放，物理线程只更新目标。
 	bool bUseSuspensionConstraint = false;
@@ -207,6 +303,16 @@ struct FCirrovaWheelRuntime
 
 	// 地面代理是否可被原生悬挂约束使用（引擎只接受单粒子代理）。
 	bool bGroundSupportsConstraint = false;
+
+	// 重演地面缓存（04 §5.4）：正常帧缓存静态地面平面与摩掖，重演帧平面求交复用。
+	bool bResimGroundCacheValid = false;
+	int32 ResimGroundCacheAge = 0;
+	FVector ResimGroundPoint = FVector::ZeroVector;
+	FVector ResimGroundNormal = FVector::UpVector;
+	float ResimGroundFriction = 1.0f;
+	float ResimGroundStaticFriction = 1.0f;
+	IPhysicsProxyBase* ResimGroundProxy = nullptr;
+	bool ResimGroundSupportsConstraint = false;
 };
 
 /** 按压缩量线性插值刚度倍率；曲线为空时返回 1。 */
@@ -280,6 +386,9 @@ struct FCirrovaBoundEffector
 	// 模块的轴端口与锚点连接状态；未连接时不读写轴。
 	CirrovaContainer::FPortId ShaftPort;
 	bool bShaftConnected = false;
+	// 配置稳定标识与类型（输出快照用）。
+	int64 StableId = 0;
+	FName TypeId = NAME_None;
 };
 
 /** 每个修订对应一个编译计划。发布后 GT 只读修订、绑定与端口，不访问仿真器或执行器状态。 */
@@ -293,11 +402,18 @@ struct FCirrovaModulePlan
 	uint64 Revision = 0;
 	TArray<FCirrovaBoundEffector> Effectors;
 	TArray<CirrovaContainer::FPortId> TriggerSourcePorts;
+};
 
-	// 编译时按通道初始化，发布后仅 PT 读写；保留最近一次匹配本修订的电平。
-	TArray<uint8> AppliedTriggerLevels;
-	// PT 按计划记录失败；同一修订的快照交错重放也只告警一次。
-	bool bReportedInheritFailure = false;
+/** 模块输出快照（供 GT 表现/调试）。 */
+struct FCirrovaModuleOutput
+{
+	int64 StableId = 0;
+	int32 ConfigIndex = INDEX_NONE;
+	FName TypeId = NAME_None;
+	bool bTriggered = false;
+	float TriggerLevel = 0.0f;
+	FCirrovaModuleAnimationState AnimationState;
+	FString DebugString;
 };
 
 /** 载具物理运行态：构建完成后归物理线程所有。 */
@@ -389,9 +505,18 @@ struct FCirrovaVehicleRuntime
 	bool bEnableTorqueVectoring = false;
 	float TorqueVectoringStrength = 0.0f;
 
-	// 最近一步的驾驶输入缓存（扭矩矢量用）。
+	// 最近一步的驾驶输入缓存（扭矩矢量/传动/模块用）。
 	float LastThrottleInput = 0.0f;
 	float LastSteeringInput = 0.0f;
+	float LastBrakeInput = 0.0f;
+	float LastHandbrakeInput = 0.0f;
+	float LastClutchInput = 0.0f;
+	bool bLastReverseRequest = false;
+	bool bLastEngineEnabled = true;
+	int32 LastGearInput = 0;
+	float LastVehicleSpeedMps = 0.0f;
+	float LastForwardSpeedMps = 0.0f;
+	FVector LastChassisLocationCm = FVector::ZeroVector;
 
 	// 空气动力学：阻力与下压力（SI）。
 	bool bEnableAerodynamics = true;
@@ -434,6 +559,100 @@ struct FCirrovaVehicleRuntime
 	CirrovaContainer::FPortId ThrottleSignalPort;
 	CirrovaContainer::FPortId GearSignalPort;
 	CirrovaContainer::FPortId EngineShaftPort;
+	CirrovaContainer::FPortId ClutchEngagePort;
+
+#pragma region 扩展运行态
+
+	// 已应用的模块/拓扑计划修订与最近一次电平（不可变计划不承载 PT 可变字段）。
+	uint64 AppliedRevision = 0;
+	TArray<float> AppliedTriggerLevels;
+	bool bReportedInheritFailure = false;
+
+	// 传动运行态与端口。
+	FCirrovaDrivetrainRuntime Drivetrain;
+	FCirrovaDrivetrainOutput DrivetrainOutput;
+	FCirrovaDrivetrainTorques DrivetrainTorques;
+
+	// 输入时序/一次性脉冲消费（多子步下同一帧输入仅首个消费子步生效）。
+	int32 LastInputTimestamp = INDEX_NONE;
+	uint32 LastGearSerial = 0;
+	bool bApplyGearInputThisStep = true;
+	bool bGearStateAppliedThisStep = false;
+	bool bPendingChangeUp = false;
+	bool bPendingChangeDown = false;
+	bool bPendingNeutralReset = false;
+	float TimeDilation = 1.0f;
+	bool bLocalControl = true;
+	bool bKeepAwake = false;
+	float InputAirDensity = 1.225f;
+	FVector InputGravityMps2 = FVector(0.0f, 0.0f, -9.8f);
+
+	// 转向全局配置与逐轮状态模式开关。
+	ECirrovaSteeringTypeOverride SteeringTypeOverride = ECirrovaSteeringTypeOverride::UseLegacyBool;
+	float SteeringAngleRatio = 0.7f;
+	float SteeringRiseRateRad = 0.0f;
+	float SteeringFallRateRad = 0.0f;
+	float SelfAligningGainDegPerNs = 0.0f;
+	bool bUsePerWheelSteeringState = false;
+	std::vector<CirrovaEngine::FCirrovaSpeedSteeringPoint> SpeedSteeringCurve;
+
+	// 制动/辅助/接触扩展配置。
+	TArray<float> HandbrakeTorquePerWheel;
+	TArray<float> AutoHandbrakeTorquePerWheel;
+	TArray<uint8> HandbrakeEnabledPerWheel;
+	TArray<uint8> AutoHandbrakeEnabledPerWheel;
+	TArray<uint8> ABSEnabledPerWheel;
+	TArray<uint8> TCSEnabledPerWheel;
+	bool bEnableAutoHandbrake = false;
+	float AutoHandbrakeVelocityThresholdMps = 0.1f;
+	bool bAutoHandbrakeActive = false;
+	float DefaultSurfaceFriction = 1.0f;
+	bool bApplyWheelForceToGroundBody = false;
+	float GroundForceScale = 1.0f;
+	float SuspensionBottomOutTolerance = 0.005f;
+	float SlipStartAngleRad = 0.10471976f;
+	float SlipStopAngleRad = 0.05235988f;
+	float SlipStartRatio = 0.0f;
+	float SlipStopRatio = 0.0f;
+
+	// 气动/物理体扩展配置。
+	float AeroXAxisMultiplier = 1.0f;
+	float AeroYAxisMultiplier = 1.0f;
+	float AeroAngularDamping = 0.0f;
+	float AeroMinSpeed = 1.0f;
+	bool bOverrideBodyDamping = false;
+	float BodyLinearDamping = 0.0f;
+	float BodyAngularDamping = 0.0f;
+	bool bNeverSleep = false;
+
+	// 输出辅助。
+	TArray<FCirrovaModuleOutput> ModuleOutputs;
+	float LastEngineNetTorque = 0.0f;
+	float LastClutchSlip = 0.0f;
+	bool bLastOverRev = false;
+	bool bLastCreepActive = false;
+	bool bLastTorqueRateLimited = false;
+
+	// 网络物理/状态记录/重演。
+	TSharedPtr<FCirrovaNetworkBridge> NetworkBridge;
+	TArray<FCirrovaRotationStatePort> RotationStatePorts;
+	uint32 NetworkLayoutHash = 0;
+	bool bResimulating = false;
+	int32 NetworkInputTimestampCounter = 1000000;
+	FCirrovaPreparedNetworkControl PreparedNetworkControl;
+	int32 ResimGroundCacheHits = 0;
+	int32 ResimGroundCacheMisses = 0;
+	int32 ResimGroundDynamicInvalidations = 0;
+
+#pragma endregion
+};
+
+/** 有序命名通道快照（按名称排序，避免 TMap 顺序差异）。 */
+struct FCirrovaNamedChannel
+{
+	FName Name = NAME_None;
+	FCirrovaChannelValue Value;
+	bool bState = false;
 };
 
 /** 游戏线程写入、物理线程消费的单载具输入。 */
@@ -444,14 +663,48 @@ struct FCirrovaVehicleAsyncInput
 	IPhysicsProxyBase* Proxy = nullptr;
 	// 游戏线程收集的宽相候选，物理线程只做窄相查询。
 	TArray<Chaos::FConstPhysicsObjectHandle> BlockingObjects;
+	// 不可作为原生悬挂约束支持地面的候选（如 Cluster Union 子件子物理对象）。
+	TArray<Chaos::FConstPhysicsObjectHandle> UnsupportedGroundObjects;
 	// 计划与电平作为同一个快照发布，电平按该计划的 TriggerSourcePorts 排列。
 	TSharedPtr<FCirrovaModulePlan, ESPMode::ThreadSafe> ModulePlan;
-	TArray<uint8> TriggerLevels;
+	TArray<float> TriggerLevels;
 	float Throttle = 0.0f;
 	float Steering = 0.0f;
 	float Brake = 0.0f;
 	float Handbrake = 0.0f;
+	float Clutch = 0.0f;
+	float Boost = 0.0f;
+	float Pitch = 0.0f;
+	float Roll = 0.0f;
+	float Yaw = 0.0f;
 	int32 Gear = 0;
+	/** 绝对挡位输入序列号：变化时 PT 采用 Gear，否则保留脉冲逐挡目标。 */
+	uint32 GearSerial = 0;
+	bool bReverseRequest = false;
+	bool bChangeUp = false;
+	bool bChangeDown = false;
+	bool bNeutralReset = false;
+	// EngineEnabled 控制闸门结果；false 时原动机无驱动/怠速/蠕行/超速制动。
+	bool bEngineEnabled = true;
+
+#pragma region 扩展输入
+
+	// 输入时序与模式。
+	int32 InputTimestamp = 0;
+	float TimeDilation = 1.0f;
+	bool bLocalControl = true;
+	bool bKeepAwake = false;
+	bool bResetRequested = false;
+	bool bTeleportRequested = false;
+	bool bResimulating = false;
+	float AirDensityKgM3 = 1.225f;
+	FVector GravityMps2 = FVector(0.0f, 0.0f, -9.8f);
+
+	// 命名通道与状态（已排序）。
+	TArray<FCirrovaNamedChannel> Channels;
+	TArray<FCirrovaNamedChannel> States;
+
+#pragma endregion
 };
 
 /** 单轮输出快照，游戏线程只读。 */
@@ -507,6 +760,23 @@ struct FCirrovaWheelOutput
 	FVector LateralAxis = FVector::RightVector;
 	FVector ContactVelocity = FVector::ZeroVector;
 	FVector GroundVelocity = FVector::ZeroVector;
+
+#pragma region 扩展输出
+
+	float WheelAngleRad = 0.0f;
+	float SteeringTargetAngleDegrees = 0.0f;
+	bool bSuspensionBottomedOut = false;
+	bool bWheelSlip = false;
+	float TCSModulation = 1.0f;
+	bool bAutoHandbrakeActive = false;
+	bool bHandbrakeApplied = false;
+	float GroundReactionImpulseLongitudinal = 0.0f;
+	float GroundReactionImpulseLateral = 0.0f;
+	float ForceApplicationPointX = 0.0f;
+	float ForceApplicationPointY = 0.0f;
+	float ForceApplicationPointZ = 0.0f;
+
+#pragma endregion
 };
 
 /** 单载具输出快照，游戏线程只读。 */
@@ -520,5 +790,43 @@ struct FCirrovaVehicleOutput
 	int32 AppliedSubsteps = 1;
 	float SolverDeltaTime = 0.0f;
 	float EngineOmega = 0.0f;
+	float EngineRPM = 0.0f;
 	TArray<FCirrovaWheelOutput> Wheels;
+
+#pragma region 扩展输出
+
+	// 输出时间戳（Chaos Sim 时间，s）与本步真实步长。
+	float InternalTime = 0.0f;
+	float StepDeltaSeconds = 0.0f;
+
+	// 动力总成与车辆状态。
+	int32 CurrentGear = 0;
+	int32 TargetGear = 0;
+	bool bShifting = false;
+	bool bNeutralRequested = false;
+	bool bAutoShiftArmed = false;
+	float ShiftTimer = 0.0f;
+	float HysteresisTimer = 0.0f;
+	int32 LastEngagedGear = 0;
+	bool bHasGearShiftBaseline = false;
+	float ChangeUpRPM = 0.0f;
+	float ChangeDownRPM = 0.0f;
+	float GearRatio = 0.0f;
+	float EngineTorqueNm = 0.0f;
+	float ClutchEngagement = 1.0f;
+	float ClutchSlipRad = 0.0f;
+	bool bOverRev = false;
+	bool bIdleCreepActive = false;
+	bool bPrimeMoverEnabled = true;
+	float TCSModulation = 1.0f;
+	float VehicleSpeedMps = 0.0f;
+	float ForwardSpeedMps = 0.0f;
+	FVector ChassisLocationCm = FVector::ZeroVector;
+	bool bAutoHandbrakeActive = false;
+	bool bReplaySuppressed = false;
+
+	// 模块输出（按模块配置/效应器顺序）。
+	TArray<FCirrovaModuleOutput> ModuleOutputs;
+
+#pragma endregion
 };

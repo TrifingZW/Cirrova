@@ -220,6 +220,16 @@ bool FCirrovaWheelFrictionConstraints::IsBoundToOwner(int32 ConstraintIndex, int
 		&& Slots[ConstraintIndex].OwnerId == OwnerId;
 }
 
+bool FCirrovaWheelFrictionConstraints::IsBoundToParticle(
+	int32 ConstraintIndex,
+	const Chaos::FGeometryParticleHandle* Particle
+) const
+{
+	return Slots.IsValidIndex(ConstraintIndex)
+		&& Slots[ConstraintIndex].bBound
+		&& Slots[ConstraintIndex].Particle == Particle;
+}
+
 int32 FCirrovaWheelFrictionConstraints::NumActiveConstraints() const
 {
 	int32 Count = 0;
@@ -576,9 +586,12 @@ void FCirrovaWheelFrictionConstraints::GatherSingle(int32 ConstraintIndex, float
 			-Slot.MaxLateralImpulse,
 			Slot.MaxLateralImpulse
 		);
+		const Chaos::FVec3 ApplicationPoint = Slot.Settings.bHasForceApplicationPoint
+			? Slot.Settings.ForceApplicationPoint
+			: Slot.Settings.ContactPoint;
 		ApplyImpulseAtPoint(
 			*Body,
-			ToSolverVector(Slot.Settings.ContactPoint),
+			ToSolverVector(ApplicationPoint),
 			ToSolverVector(Slot.Settings.LateralAxis),
 			static_cast<Chaos::FSolverReal>(WarmStart)
 		);
@@ -675,7 +688,9 @@ void FCirrovaWheelFrictionConstraints::ApplySingle(int32 ConstraintIndex)
 	Chaos::FSolverBody* Body = Slot.SolverBody;
 	if (!Slot.Settings.bEnabled || !Body || !Body->IsDynamic()) { return; }
 
-	const Chaos::FSolverVec3 ContactPoint = ToSolverVector(Slot.Settings.ContactPoint);
+	const Chaos::FSolverVec3 ContactPoint = ToSolverVector(
+		Slot.Settings.bHasForceApplicationPoint ? Slot.Settings.ForceApplicationPoint : Slot.Settings.ContactPoint
+	);
 	const Chaos::FSolverVec3 LongitudinalAxis = ToSolverVector(Slot.Settings.LongitudinalAxis);
 	const Chaos::FSolverVec3 LateralAxis = ToSolverVector(Slot.Settings.LateralAxis);
 	const Chaos::FSolverVec3 GroundVelocity = ToSolverVector(Slot.Settings.GroundVelocity);

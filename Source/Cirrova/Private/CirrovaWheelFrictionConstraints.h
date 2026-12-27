@@ -23,6 +23,10 @@ struct FCirrovaWheelFrictionSettings
 	// 接触点（世界坐标，cm）。
 	Chaos::FVec3 ContactPoint{0.0f, 0.0f, 0.0f};
 
+	// 轮胎合力作用点（世界坐标，cm）；bHasForceApplicationPoint 为 false 时使用 ContactPoint。
+	Chaos::FVec3 ForceApplicationPoint{0.0f, 0.0f, 0.0f};
+	bool bHasForceApplicationPoint = false;
+
 	// 接触坐标系（世界单位向量）。
 	Chaos::FVec3 LongitudinalAxis{1.0f, 0.0f, 0.0f};
 	Chaos::FVec3 LateralAxis{0.0f, 1.0f, 0.0f};
@@ -119,6 +123,9 @@ public:
 
 	/** 索引是否仍绑定到指定载具。 */
 	bool IsBoundToOwner(int32 ConstraintIndex, int32 OwnerId) const;
+
+	/** 索引是否仍绑定到指定粒子（粒子身份变化时需重绑）。 */
+	bool IsBoundToParticle(int32 ConstraintIndex, const Chaos::FGeometryParticleHandle* Particle) const;
 
 	/** 解除粒子关联并禁用；图边在下一次建图时移除。 */
 	void ReleaseConstraint(int32 ConstraintIndex);

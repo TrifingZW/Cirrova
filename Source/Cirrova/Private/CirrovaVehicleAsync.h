@@ -45,9 +45,15 @@ struct FCirrovaAsyncOutput : Chaos::FSimCallbackOutput
 class FCirrovaAsyncCallback final : public Chaos::TSimCallbackObject<
 		FCirrovaAsyncInput,
 		FCirrovaAsyncOutput,
-		Chaos::ESimCallbackOptions::Presimulate | Chaos::ESimCallbackOptions::PostSolve>
+		Chaos::ESimCallbackOptions::Presimulate
+			| Chaos::ESimCallbackOptions::PostSolve
+			| Chaos::ESimCallbackOptions::Rewind
+			| Chaos::ESimCallbackOptions::InjectInputsExternal
+			| Chaos::ESimCallbackOptions::ProcessInputsInternal>
 {
 public:
+	virtual void OnInjectInputs_External(int32 PhysicsStep, int32 NumSteps) override;
+	virtual void OnProcessInputs_Internal(int32 PhysicsStep) override;
 	virtual void OnPreSimulate_Internal() override;
 	virtual void OnPostSolve_Internal() override;
 
