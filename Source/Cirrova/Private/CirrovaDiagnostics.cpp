@@ -45,3 +45,27 @@ float UCirrovaDiagnostics::GetPeakPhysicsStepMs(const UObject* WorldContextObjec
 	const UCirrovaSchedulerSubsystem* Scheduler = ResolveScheduler(WorldContextObject);
 	return Scheduler ? Scheduler->GetPeakPhysicsStepMs() : 0.0f;
 }
+
+float UCirrovaDiagnostics::GetLastPreSimulateMs(const UObject* WorldContextObject)
+{
+	const UCirrovaSchedulerSubsystem* Scheduler = ResolveScheduler(WorldContextObject);
+	return Scheduler ? Scheduler->GetLastPreSimulateMs() : 0.0f;
+}
+
+float UCirrovaDiagnostics::GetLastPostSolveMs(const UObject* WorldContextObject)
+{
+	const UCirrovaSchedulerSubsystem* Scheduler = ResolveScheduler(WorldContextObject);
+	return Scheduler ? Scheduler->GetLastPostSolveMs() : 0.0f;
+}
+
+int64 UCirrovaDiagnostics::GetResimulatedFrameCount(const UObject* WorldContextObject)
+{
+	const UCirrovaSchedulerSubsystem* Scheduler = ResolveScheduler(WorldContextObject);
+	return Scheduler ? Scheduler->GetResimulatedFrameCount() : 0;
+}
+
+int64 UCirrovaDiagnostics::GetNetworkSerializationErrorCount(const UObject* WorldContextObject)
+{
+	const UCirrovaSchedulerSubsystem* Scheduler = ResolveScheduler(WorldContextObject);
+	return Scheduler ? Scheduler->GetNetworkSerializationErrorCount() : 0;
+}

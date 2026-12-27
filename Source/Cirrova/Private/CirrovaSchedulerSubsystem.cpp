@@ -1,6 +1,7 @@
 #include "CirrovaSchedulerSubsystem.h"
 
 #include "CirrovaLog.h"
+#include "CirrovaOutputRecord.h"
 #include "CirrovaVehicleAsync.h"
 #include "CirrovaVehicleComponent.h"
 #include "CirrovaWheelFrictionConstraints.h"
@@ -11,6 +12,12 @@
 #include "Engine/World.h"
 #include "Physics/PhysicsInterfaceCore.h"
 #include "Physics/Experimental/PhysScene_Chaos.h"
+#include "CanvasItem.h"
+#include "DisplayDebugHelpers.h"
+#include "Engine/Canvas.h"
+#include "Engine/Engine.h"
+#include "Engine/Font.h"
+#include "GameFramework/HUD.h"
 
 namespace
 {
@@ -110,12 +117,22 @@ void UCirrovaSchedulerSubsystem::PostInitialize()
 	}
 
 	BindEvent();
+	if (!bShowDebugBound)
+	{
+		AHUD::OnShowDebugInfo.AddUObject(this, &UCirrovaSchedulerSubsystem::OnShowDebugInfo);
+		bShowDebugBound = true;
+	}
 }
 
 void UCirrovaSchedulerSubsystem::Deinitialize()
 {
 	// 先摘除物理回调，再释放运行态，避免物理线程访问已销毁的仿真器。
 	UnbindEvent();
+	if (bShowDebugBound)
+	{
+		AHUD::OnShowDebugInfo.RemoveAll(this);
+		bShowDebugBound = false;
+	}
 
 	for (FRegisteredVehicle& Entry : Vehicles)
 	{
@@ -294,6 +311,15 @@ UCirrovaVehicleComponent* UCirrovaSchedulerSubsystem::FindComponent(int32 Id) co
 	return nullptr;
 }
 
+UCirrovaSchedulerSubsystem::FRegisteredVehicle* UCirrovaSchedulerSubsystem::FindEntry(int32 Id)
+{
+	for (FRegisteredVehicle& Entry : Vehicles)
+	{
+		if (Entry.Id == Id) { return &Entry; }
+	}
+	return nullptr;
+}
+
 void UCirrovaSchedulerSubsystem::OnPhysScenePreTick(
 	FPhysScene_Chaos* PhysScene,
 	const float DeltaTime
@@ -332,6 +358,9 @@ void UCirrovaSchedulerSubsystem::OnPhysScenePostTick(FChaosScene* ChaosScene)
 
 	if (AsyncCallback)
 	{
+		const float ResultsTime = PhysicsScene && PhysicsScene->GetSolver()
+			? static_cast<float>(PhysicsScene->GetSolver()->GetPhysicsResultsTime_External())
+			: 0.0f;
 		while (auto Output = AsyncCallback->PopOutputData_External())
 		{
 			LatestPreSimulateMs = Output->PreSimulateMs;
@@ -342,10 +371,60 @@ void UCirrovaSchedulerSubsystem::OnPhysScenePostTick(FChaosScene* ChaosScene)
 
 			for (const FCirrovaVehicleOutput& VehicleOutput : Output->Vehicles)
 			{
-				if (UCirrovaVehicleComponent* Component = FindComponent(VehicleOutput.VehicleId))
+				FRegisteredVehicle* Entry = FindEntry(VehicleOutput.VehicleId);
+				if (!Entry) { continue; }
+				UCirrovaVehicleComponent* Component = Entry->Component.Get();
+				if (!Component) { continue; }
+
+				// 网络数据统计（桥计数器单调递增）：读取差值计入诊断。
+				if (const FCirrovaNetworkBridge* Bridge = Component->GetNetworkBridgeForPhysicsThread())
 				{
-					Component->ConsumeAsyncOutput(VehicleOutput);
+					const int32 Rejected = Bridge->SerializationRejectedCount.load();
+					const int32 ApplyFailed = Bridge->ApplyFailedCount.load();
+					if (Rejected > Entry->LastBridgeSerializationRejected)
+					{
+						NetworkSerializationErrorCount += static_cast<int64>(Rejected - Entry->LastBridgeSerializationRejected);
+						Entry->LastBridgeSerializationRejected = Rejected;
+					}
+					if (ApplyFailed > Entry->LastBridgeApplyFailed)
+					{
+						Entry->LastBridgeApplyFailed = ApplyFailed;
+					}
 				}
+
+				// 重演帧不向表现层/事件层提交输出，仅累计重演计数。
+				if (VehicleOutput.bReplaySuppressed)
+				{
+					ResimulatedFrameCount += 1;
+					continue;
+				}
+
+				if (Entry->bHasLatestOutput)
+				{
+					Entry->PreviousOutput = MoveTemp(Entry->LatestOutput);
+					Entry->PreviousOutputTime = Entry->LatestOutputTime;
+					Entry->bHasPreviousOutput = true;
+				}
+				Entry->LatestOutput = VehicleOutput;
+				Entry->LatestOutputTime = VehicleOutput.InternalTime;
+				Entry->bHasLatestOutput = true;
+
+				float Alpha = 1.0f;
+				if (Entry->bHasPreviousOutput)
+				{
+					Alpha = CirrovaOutput::ComputeInterpolationAlpha(
+						Entry->PreviousOutputTime,
+						Entry->LatestOutputTime,
+						ResultsTime,
+						VehicleOutput.StepDeltaSeconds
+					);
+					if (!FMath::IsFinite(Alpha)) { Alpha = 0.0f; }
+				}
+				Component->ConsumeAsyncOutputs(
+					Entry->bHasPreviousOutput ? &Entry->PreviousOutput : nullptr,
+					Entry->LatestOutput,
+					Alpha
+				);
 			}
 		}
 	}
@@ -354,6 +433,8 @@ void UCirrovaSchedulerSubsystem::OnPhysScenePostTick(FChaosScene* ChaosScene)
 	if (bHasStats)
 	{
 		LastStepWallMs = LatestStepWallMs;
+		LastPreSimulateMs = LatestPreSimulateMs;
+		LastPostSolveMs = LatestPostSolveMs;
 		PeakStepWallMs = FMath::Max(PeakStepWallMs, LatestStepWallMs);
 		StepWallMsSum += LatestStepWallMs;
 		++StepWallMsSamples;
@@ -396,4 +477,90 @@ float UCirrovaSchedulerSubsystem::GetAveragePhysicsStepMs() const
 	return StepWallMsSamples > 0
 		? static_cast<float>(StepWallMsSum / static_cast<double>(StepWallMsSamples))
 		: 0.0f;
+}
+
+void UCirrovaSchedulerSubsystem::OnShowDebugInfo(
+	AHUD* HUD,
+	UCanvas* Canvas,
+	const FDebugDisplayInfo& DisplayInfo,
+	float& YL,
+	float& YPos
+)
+{
+	if (!HUD || !Canvas || HUD->GetWorld() != GetWorld()) { return; }
+	if (!DisplayInfo.IsDisplayOn(FName(TEXT("Cirrova")))) { return; }
+
+	UFont* Font = GEngine ? GEngine->GetSmallFont() : nullptr;
+	if (!Font) { return; }
+
+	float Y = YPos;
+	const float LineHeight = FMath::Max(static_cast<float>(YL), 12.0f);
+	const auto DrawLine = [&](const FString& Text, const FLinearColor& Color)
+	{
+		FCanvasTextItem Item(FVector2D(6.0f, Y), FText::FromString(Text), Font, Color);
+		Item.EnableShadow(FLinearColor::Black);
+		Canvas->DrawItem(Item);
+		Y += LineHeight;
+	};
+
+	DrawLine(
+		FString::Printf(
+			TEXT("Cirrova vehicles=%d wheelConstraints=%d step=%.2fms(pre %.2f / post %.2f) resim=%lld netErr=%lld"),
+			Vehicles.Num(),
+			GetActiveWheelConstraintCount(),
+			LastStepWallMs,
+			LastPreSimulateMs,
+			LastPostSolveMs,
+			static_cast<long long>(ResimulatedFrameCount),
+			static_cast<long long>(NetworkSerializationErrorCount)
+		),
+		FLinearColor::White
+	);
+
+	for (const FRegisteredVehicle& Entry : Vehicles)
+	{
+		UCirrovaVehicleComponent* Component = Entry.Component.Get();
+		if (!IsValid(Component)) { continue; }
+		const FCirrovaVehicleTelemetry Telemetry = Component->GetVehicleTelemetry();
+		DrawLine(
+			FString::Printf(
+				TEXT("V%d speed=%.1fkm/h gear=%d rpm=%.0f/%.0f torque=%.0f TCS=%.2f clutch=%.2f rev=%lld"),
+				Entry.Id,
+				Telemetry.SpeedKmh,
+				Telemetry.Gear,
+				Telemetry.EngineRPM,
+				Telemetry.EngineMaxRPM,
+				Telemetry.EngineTorque,
+				Telemetry.TCSModulation,
+				Telemetry.ClutchEngagement,
+				static_cast<long long>(Telemetry.CurrentModuleRevision)
+			),
+			FLinearColor::White
+		);
+
+		const TArray<FCirrovaWheelState>& Wheels = Component->GetWheelStates();
+		for (int32 WheelIndex = 0; WheelIndex < Wheels.Num(); ++WheelIndex)
+		{
+			const FCirrovaWheelState& Wheel = Wheels[WheelIndex];
+			DrawLine(
+				FString::Printf(
+					TEXT("  W%d %s omega=%.1f sr=%.2f sa=%.1f deg load=%.0f comp=%.3f slip=%d lock=%d bottom=%d brake=%.0fNm"),
+					WheelIndex,
+					Wheel.bInContact ? TEXT("G") : TEXT("A"),
+					Wheel.Omega,
+					Wheel.SlipRatio,
+					Wheel.SlipAngleDegrees,
+					Wheel.NormalLoad,
+					Wheel.Compression,
+					Wheel.bWheelSlip ? 1 : 0,
+					Wheel.bWheelLocked ? 1 : 0,
+					Wheel.bSuspensionBottomedOut ? 1 : 0,
+					Wheel.BrakeTorqueCapacity
+				),
+				FLinearColor(0.75f, 0.85f, 1.0f)
+			);
+		}
+	}
+
+	YPos = Y;
 }

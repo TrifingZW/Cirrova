@@ -3,17 +3,30 @@
 #include "CoreMinimal.h"
 #include "CirrovaContainerIds.h"
 #include "CirrovaControlGraph.h"
+#include "CirrovaEnginePerformance.h"
+#include "CirrovaModule.h"
 #include "CirrovaModuleConfig.h"
 #include "CirrovaModuleGraphDocument.h"
+#include "CirrovaNetworkPhysics.h"
 #include "CirrovaTypes.h"
+#include "CirrovaVehicleAnimationData.h"
+#include "CirrovaVehicleConfig.h"
+#include "CirrovaVehicleInput.h"
+#include "CirrovaVehicleSocket.h"
+#include "CirrovaVehicleTelemetry.h"
 #include "Components/ActorComponent.h"
 #include "Engine/EngineTypes.h"
 #include "CirrovaVehicleComponent.generated.h"
 
+class IPhysicsProxyBase;
 class UPrimitiveComponent;
+class UCirrovaVehicleInputProducer;
+class USceneComponent;
+class AActor;
 struct FCirrovaVehicleAsyncInput;
 struct FCirrovaVehicleOutput;
 struct FCirrovaVehicleRuntime;
+struct FCirrovaWheelOutput;
 class FCirrovaModuleAssembly;
 
 namespace CirrovaContainer
@@ -288,6 +301,7 @@ struct FCirrovaWheelState
 		meta = (DisplayName = "原生悬挂约束")
 	)
 	bool bNativeSuspensionActive = false;
+	bool bGroundProxyUnsupported = false;
 
 	// 弹簧长度是否取自约束求解值；false 时取自射线估计。
 	UPROPERTY(
@@ -458,11 +472,124 @@ struct FCirrovaWheelState
 	float ImpulseWindow = 0.0f;
 
 #pragma endregion
+
+#pragma region 扩展遥测
+
+	// 累积滚动角（rad）。
+	UPROPERTY(
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|遥测",
+		meta = (DisplayName = "累积轮角 (rad)")
+	)
+	float WheelAngleRad = 0.0f;
+
+	// 转向目标角（deg）。
+	UPROPERTY(
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|遥测",
+		meta = (DisplayName = "转向目标角 (deg)")
+	)
+	float SteeringTargetAngleDegrees = 0.0f;
+
+	// 悬挂是否触底（仅事件/遥测，不改变物理）。
+	UPROPERTY(
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|遥测",
+		meta = (DisplayName = "悬挂触底")
+	)
+	bool bSuspensionBottomedOut = false;
+
+	// 打滑滞回状态（PT 计算，GT 用于事件）。
+	UPROPERTY(
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|遥测",
+		meta = (DisplayName = "车轮打滑")
+	)
+	bool bWheelSlip = false;
+
+	// 全局 TCS 调制 [0,1] 的逐轮镜像。
+	UPROPERTY(
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|遥测",
+		meta = (DisplayName = "TCS 调制")
+	)
+	float TCSModulation = 1.0f;
+
+	// 自动驻车是否作用于该轮。
+	UPROPERTY(
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|遥测",
+		meta = (DisplayName = "自动手刹生效")
+	)
+	bool bAutoHandbrakeActive = false;
+
+	// 本步该轮是否施加手刹容量。
+	UPROPERTY(
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|遥测",
+		meta = (DisplayName = "手刹生效")
+	)
+	bool bHandbrakeApplied = false;
+
+#pragma endregion
+};
+
+/** 插值后的单轮表现状态：仅供动画/表现使用；离散状态以原始遥测为准。 */
+USTRUCT(BlueprintType)
+struct CIRROVA_API FCirrovaInterpolatedWheelState
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具组件|插值") float Omega = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具组件|插值") float SurfaceSpeed = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具组件|插值") float SteeringAngleDegrees = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具组件|插值") float WheelAngleRad = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具组件|插值") float SuspensionLength = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具组件|插值") float Compression = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具组件|插值") float Radius = 0.35f;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具组件|插值") float MaxLength = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具组件|插值") float RestLength = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具组件|插值") float MinLength = 0.0f;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具组件|插值") bool bInContact = false;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具组件|插值") bool bSuspensionBottomedOut = false;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具组件|插值") bool bReverseDirection = false;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具组件|插值") ECirrovaWheelAxisType AxisType = ECirrovaWheelAxisType::X;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具组件|插值") FVector SuspensionAxis = FVector::UpVector;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具组件|插值") FVector LongitudinalAxis = FVector::ForwardVector;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具组件|插值") FVector LateralAxis = FVector::RightVector;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具组件|插值") FVector ContactPoint = FVector::ZeroVector;
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具组件|插值") FVector ContactNormal = FVector::UpVector;
 };
 
 #pragma region 委托签名
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnVehicleGroundedSignature, bool, bGrounded);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnCirrovaGearShiftedSignature, int32, OldGear, int32, NewGear);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnCirrovaWheelSlipSignature, int32, WheelIndex);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnCirrovaSuspensionBottomedOutSignature, int32, WheelIndex);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnCirrovaWheelTouchChangedSignature, int32, WheelIndex, bool, bInContact);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnCirrovaWheelLockedChangedSignature, int32, WheelIndex, bool, bLocked);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnCirrovaModuleChangedSignature, FName, ModuleType, int64, StableId, int32, Index);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnCirrovaWheelChangedSignature, int32, WheelIndex, int64, WheelStableId);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnCirrovaPlanRevisionAppliedSignature, int64, AppliedRevision);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnCirrovaPhysicsStateChangedSignature, bool, bActive);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnCirrovaVehicleResetSignature);
+
+#pragma region 原生事件委托
+
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnCirrovaVehicleGroundedNative, bool);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FOnCirrovaWheelTouchChangedNative, int32, bool);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FOnCirrovaGearShiftedNative, int32, int32);
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnCirrovaWheelSlipNative, int32);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FOnCirrovaWheelLockedChangedNative, int32, bool);
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnCirrovaSuspensionBottomedOutNative, int32);
+DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnCirrovaModuleChangedNative, FName, int64, int32);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FOnCirrovaWheelChangedNative, int32, int64);
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnCirrovaPlanRevisionAppliedNative, int64);
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnCirrovaPhysicsStateChangedNative, bool);
+DECLARE_MULTICAST_DELEGATE(FOnCirrovaVehicleResetNative);
+
+#pragma endregion
 
 #pragma endregion
 
@@ -631,6 +758,107 @@ struct FCirrovaWheelConfig
 		meta = (DisplayName = "悬挂行程上限")
 	)
 	float SuspensionMaxLength = 0.5f;
+
+#pragma region 扩展
+
+	// 轮稳定标识；-1 表示使用 WheelConfigs 索引。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|车轮|扩展",
+		meta = (DisplayName = "稳定标识")
+	)
+	int32 StableId = -1;
+
+	// 所属轴配置索引；-1 表示按旧规则由挂点 X 符号分前后轴。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|车轮|扩展",
+		meta = (DisplayName = "轴索引")
+	)
+	int32 AxleIndex = -1;
+
+	// 逐轮轮胎配置。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|车轮|扩展",
+		meta = (DisplayName = "轮胎配置")
+	)
+	FCirrovaWheelTireConfig Tire{};
+
+	// 逐轮槽位配置。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|车轮|扩展",
+		meta = (DisplayName = "槽位配置")
+	)
+	FCirrovaWheelSlotConfig Slot{};
+
+	// 悬挂力效应：仅缩放传给轮胎模型的法向载荷（0..10），不改变支撑力与输出 NormalLoad。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|车轮|扩展",
+		meta = (DisplayName = "悬挂力效应", ClampMin = "0", ClampMax = "10")
+	)
+	float SuspensionForceEffect = 1.0f;
+
+#pragma endregion
+	};
+
+/** 部件快照：由宿主或可选 Cluster Union 追踪器提供，用于重建轮部件集合。 */
+USTRUCT(BlueprintType)
+struct CIRROVA_API FCirrovaPartSnapshot
+{
+	GENERATED_BODY()
+
+	// 部件稳定标识（须为正且唯一）；0 表示按快照顺序分配。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具配置|部件",
+		meta = (DisplayName = "部件稳定标识")
+	)
+	int64 StableId = 0;
+
+	// 部件名称（诊断用）。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具配置|部件",
+		meta = (DisplayName = "部件名称")
+	)
+	FName PartName = NAME_None;
+
+	// 部件挂点位置（cm，底盘本地）；非零时覆盖 Wheel.MountLocation。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具配置|部件",
+		meta = (DisplayName = "挂点位置 (cm)")
+	)
+	FVector MountLocation = FVector::ZeroVector;
+
+	// 是否为车轮部件；当前仅支持车轮部件。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具配置|部件",
+		meta = (DisplayName = "车轮部件")
+	)
+	bool bIsWheel = true;
+
+	// 轮配置模板（MountLocation/Radius/悬挂等）；StableId 由快照 StableId 覆盖。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具配置|部件",
+		meta = (DisplayName = "车轮配置")
+	)
+	FCirrovaWheelConfig Wheel{};
 };
 
 /** 防倾杆配置：成对车轮的扭转刚度。 */
@@ -1326,6 +1554,583 @@ public:
 	)
 	FVector AeroCenterOfPressure = FVector::ZeroVector;
 
+	// 底盘本地 X 方向阻力分量倍率（≥0）。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|空气动力学",
+		meta = (DisplayName = "阻力 X 轴倍率", ClampMin = "0")
+	)
+	float AeroXAxisMultiplier = 1.0f;
+
+	// 底盘本地 Y 方向阻力分量倍率（≥0）。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|空气动力学",
+		meta = (DisplayName = "阻力 Y 轴倍率", ClampMin = "0")
+	)
+	float AeroYAxisMultiplier = 1.0f;
+
+	// 气动角阻尼（N·m·s/rad）；0 关闭。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|空气动力学",
+		meta = (DisplayName = "气动角阻尼 (N·m·s/rad)", ClampMin = "0")
+	)
+	float AeroAngularDamping = 0.0f;
+
+	// 气动生效最低速度（m/s）；默认 1.0 保持旧阈值。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|空气动力学",
+		meta = (DisplayName = "气动最低速度 (m/s)", ClampMin = "0")
+	)
+	float AeroMinSpeed = 1.0f;
+
+#pragma endregion
+
+#pragma region 动力扩展
+
+	// 使用电动机作为原动机（取代内燃机）。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|动力扩展",
+		meta = (DisplayName = "使用电动机")
+	)
+	bool bUseMotor = false;
+
+	// 电动机最大扭矩（N·m）。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|动力扩展",
+		meta = (DisplayName = "电动机最大扭矩 (N·m)", ClampMin = "0")
+	)
+	float MotorMaxTorque = 200.0f;
+
+	// 电动机最大转速（RPM）。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|动力扩展",
+		meta = (DisplayName = "电动机最大转速 (RPM)", ClampMin = "0")
+	)
+	float MotorMaxRPM = 6000.0f;
+
+	// 电动机转动惯量（kg·m²）。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|动力扩展",
+		meta = (DisplayName = "电动机转动惯量 (kg·m²)", ClampMin = "0")
+	)
+	float MotorInertia = 0.2f;
+
+	// 怠速蠕行扭矩比例（[0,1]）；0 关闭。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|动力扩展",
+		meta = (DisplayName = "怠速蠕行比例", ClampMin = "0", ClampMax = "1")
+	)
+	float EngineIdleCreepTorqueRatio = 0.0f;
+
+	// 自由升速速率（RPM/s）；0 不限，仅空挡/离合分离生效。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|动力扩展",
+		meta = (DisplayName = "自由升速速率 (RPM/s)", ClampMin = "0")
+	)
+	float EngineRevUpRateRPM = 0.0f;
+
+	// 自由降速速率（RPM/s）；0 不限，仅空挡/离合分离生效。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|动力扩展",
+		meta = (DisplayName = "自由降速速率 (RPM/s)", ClampMin = "0")
+	)
+	float EngineRevDownRateRPM = 0.0f;
+
+	// 软限速带宽（最大角速度比例，[0,0.5]）；0 关闭。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|动力扩展",
+		meta = (DisplayName = "软限速带宽", ClampMin = "0", ClampMax = "0.5")
+	)
+	float EngineRevLimitSoftBand = 0.0f;
+
+	// 超速制动比例（× MaxTorque）；0 关闭。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|动力扩展",
+		meta = (DisplayName = "超速制动比例", ClampMin = "0")
+	)
+	float EngineOverRevBrakeScale = 0.0f;
+
+	// 是否由求解器硬钳制原动机最大角速度；默认关闭保旧行为。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|动力扩展",
+		meta = (DisplayName = "硬钳制原动机最大转速")
+	)
+	bool bClampEngineMaxOmega = false;
+
+	// 启用离合器节点；默认直连保持旧行为。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|动力扩展",
+		meta = (DisplayName = "启用离合器")
+	)
+	bool bUseClutch = false;
+
+	// 离合器最大摩擦扭矩（N·m）。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|动力扩展",
+		meta = (DisplayName = "离合器最大扭矩 (N·m)", ClampMin = "0")
+	)
+	float ClutchMaxTorque = 500.0f;
+
+	// 离合器强度系数（≥0）。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|动力扩展",
+		meta = (DisplayName = "离合器强度", ClampMin = "0")
+	)
+	float ClutchStrength = 1.0f;
+
+	// 变速箱类型：默认手动保持旧直接挡位行为。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|动力扩展",
+		meta = (DisplayName = "变速箱类型")
+	)
+	ECirrovaTransmissionType TransmissionType = ECirrovaTransmissionType::Manual;
+
+	// 倒挡齿比（幅值，>0）；空表示无倒挡。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|动力扩展",
+		meta = (DisplayName = "倒挡齿比")
+	)
+	TArray<float> ReverseGearRatios{};
+
+	// 主减速比（>0，并入前进/倒挡齿比）。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|动力扩展",
+		meta = (DisplayName = "主减速比", ClampMin = "0.01")
+	)
+	float FinalDriveRatio = 1.0f;
+
+	// 自动升挡转速比例（[0.1,1]）。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|动力扩展",
+		meta = (DisplayName = "升挡转速比例", ClampMin = "0.1", ClampMax = "1")
+	)
+	float ShiftUpRPMRatio = 0.9f;
+
+	// 自动降挡转速比例（[0,1]）。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|动力扩展",
+		meta = (DisplayName = "降挡转速比例", ClampMin = "0", ClampMax = "1")
+	)
+	float ShiftDownRPMRatio = 0.55f;
+
+	// 换挡时间（s）：经空挡过渡的持续时间；0 立即切换（旧行为）。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|动力扩展",
+		meta = (DisplayName = "换挡时间 (s)", ClampMin = "0")
+	)
+	float GearChangeTime = 0.0f;
+
+	// 自动换挡后禁止再次换挡的滞后时间（s）。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|动力扩展",
+		meta = (DisplayName = "换挡滞后时间 (s)", ClampMin = "0")
+	)
+	float GearHysteresisTime = 0.0f;
+
+	// 传动效率（(0,1]）：1 无损失；运行时期望扭矩补偿。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|动力扩展",
+		meta = (DisplayName = "传动效率", ClampMin = "0.01", ClampMax = "1")
+	)
+	float TransmissionEfficiency = 1.0f;
+
+	// 自动挡响应 Reverse 输入切换前进/倒挡方向。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|动力扩展",
+		meta = (DisplayName = "自动反向响应")
+	)
+	bool bAutoReverse = true;
+
+	// 自动挡在停车制动时请求倒挡（可选新增）；默认关闭。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|动力扩展",
+		meta = (DisplayName = "制动自动倒挡")
+	)
+	bool bAutoReverseFromBrake = false;
+
+	// 自动挡起步油门阈值（[0,1]）。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|动力扩展",
+		meta = (DisplayName = "自动起步油门阈值", ClampMin = "0", ClampMax = "1")
+	)
+	float AutoStartThrottleThreshold = 0.05f;
+
+	// 制动自动倒挡车速阈值（m/s）。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|动力扩展",
+		meta = (DisplayName = "自动倒挡车速阈值 (m/s)", ClampMin = "0")
+	)
+	float AutoReverseSpeedThreshold = 1.0f;
+
+	// 轴配置列表；为空时由 DriveLayout 与旧前后轴属性生成。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|动力扩展",
+		meta = (DisplayName = "轴配置")
+	)
+	TArray<FCirrovaAxleConfig> Axles{};
+
+#pragma endregion
+
+#pragma region 操控与辅助扩展
+
+	// 全局转向几何覆盖；默认 UseLegacyBool 保持旧 bEnableAckermannSteering 语义。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|操控扩展",
+		meta = (DisplayName = "转向类型覆盖")
+	)
+	ECirrovaSteeringTypeOverride SteeringTypeOverride = ECirrovaSteeringTypeOverride::UseLegacyBool;
+
+	// 角度比例转向的内/外轮比例（[0.01,1]）。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|操控扩展",
+		meta = (DisplayName = "转向角度比例", ClampMin = "0.01", ClampMax = "1")
+	)
+	float SteeringAngleRatio = 0.7f;
+
+	// 全局转向升速（deg/s）；与 Fall 均为 0 且无回正时走旧兼容模式。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|操控扩展",
+		meta = (DisplayName = "转向升速 (deg/s)", ClampMin = "0")
+	)
+	float SteeringRiseRateDegPerSec = 0.0f;
+
+	// 全局转向降速（deg/s）。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|操控扩展",
+		meta = (DisplayName = "转向降速 (deg/s)", ClampMin = "0")
+	)
+	float SteeringFallRateDegPerSec = 0.0f;
+
+	// 全局回正力矩增益（deg/(N·s)）；0 关闭。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|操控扩展",
+		meta = (DisplayName = "转向回正增益 (deg/(N·s))", ClampMin = "0")
+	)
+	float SelfAligningTorqueGainDegPerNs = 0.0f;
+
+	// 车速-转向倍率曲线；空时为 1。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|操控扩展",
+		meta = (DisplayName = "车速转向曲线")
+	)
+	TArray<FCirrovaSpeedSteeringPoint> SpeedSteeringCurve{};
+
+	// 自动驻车总开关；默认关闭。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|操控扩展",
+		meta = (DisplayName = "自动驻车")
+	)
+	bool bEnableAutoHandbrake = false;
+
+	// 自动驻车生效的最高绝对车速（m/s）。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|操控扩展",
+		meta = (DisplayName = "自动驻车车速阈值 (m/s)", ClampMin = "0")
+	)
+	float AutoHandbrakeVelocityThresholdMps = 0.1f;
+
+	// 无材质表面默认摩擦系数；默认 1.0 保持旧行为。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|轮胎",
+		meta = (DisplayName = "默认表面摩擦", ClampMin = "0", ClampMax = "2")
+	)
+	float DefaultSurfaceFriction = 1.0f;
+
+	// 保留的复杂碰撞标志（物理查询路径无独立作用，仅兼容配置）。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|轮胎",
+		meta = (DisplayName = "悬挂探针复杂碰撞")
+	)
+	bool bSuspensionTraceComplex = true;
+
+	// 车轮探针忽略的 Actor 列表；Owner 始终忽略。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|轮胎",
+		meta = (DisplayName = "忽略 Actor")
+	)
+	TArray<TObjectPtr<AActor>> ActorsToIgnore;
+
+	// 将轮胎反力施加到动态地面刚体；默认关闭保旧行为。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|物理",
+		meta = (DisplayName = "施加地面反力")
+	)
+	bool bApplyWheelForceToGroundBody = false;
+
+	// 地面反力缩放（[0,10]）。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|物理",
+		meta = (DisplayName = "地面反力缩放", ClampMin = "0", ClampMax = "10")
+	)
+	float GroundForceScale = 1.0f;
+
+	// 悬挂触底判定容差（m）。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|悬挂扩展",
+		meta = (DisplayName = "触底容差 (m)", ClampMin = "0")
+	)
+	float SuspensionBottomOutTolerance = 0.005f;
+
+	// 打滑事件开始侧偏角阈值（deg）。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|轮胎",
+		meta = (DisplayName = "打滑开始侧偏角 (deg)", ClampMin = "0")
+	)
+	float SlipStartAngleDeg = 6.0f;
+
+	// 打滑事件停止侧偏角阈值（deg）。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|轮胎",
+		meta = (DisplayName = "打滑停止侧偏角 (deg)", ClampMin = "0")
+	)
+	float SlipStopAngleDeg = 3.0f;
+
+	// 打滑事件开始滑移率阈值；0 禁用该条件。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|轮胎",
+		meta = (DisplayName = "打滑开始滑移率", ClampMin = "0")
+	)
+	float SlipStartRatio = 0.0f;
+
+	// 打滑事件停止滑移率阈值；<=0 禁用该条件。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|轮胎",
+		meta = (DisplayName = "打滑停止滑移率", ClampMin = "0")
+	)
+	float SlipStopRatio = 0.0f;
+
+#pragma endregion
+
+#pragma region 输入
+
+	// 输入生产者类；空时使用默认生产者。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|输入",
+		meta = (DisplayName = "输入生产者类")
+	)
+	TSubclassOf<UCirrovaVehicleInputProducer> InputProducerClass = nullptr;
+
+	// 浮点控制量化级数；0 不量化。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|输入",
+		meta = (DisplayName = "输入量化级数", ClampMin = "0")
+	)
+	int32 InputQuantizationSteps = 0;
+
+#pragma endregion
+
+#pragma region 视觉与物理扩展
+
+	// 视觉绑定列表：视觉组件动画与轮碰撞抑制的唯一来源。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|视觉",
+		meta = (DisplayName = "视觉绑定")
+	)
+	TArray<FCirrovaVisualBinding> VisualBindings{};
+
+	// 禁用全部视觉动画更新。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|视觉",
+		meta = (DisplayName = "禁用动画")
+	)
+	bool bDisableAnimation = false;
+
+	// 是否更新非骨骼组件相对变换。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|视觉",
+		meta = (DisplayName = "非骨骼动画")
+	)
+	bool bAnimateNonSkeletal = true;
+
+	// 是否提供骨骼动画快照。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|视觉",
+		meta = (DisplayName = "骨骼动画")
+	)
+	bool bAnimateSkeletal = true;
+
+	// 是否使用插值数据驱动动画；关闭时使用原始输出。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|视觉",
+		meta = (DisplayName = "插值动画")
+	)
+	bool bInterpolateAnimation = true;
+
+	// 附件点列表；同名时覆盖根组件插槽。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|插槽",
+		meta = (DisplayName = "附件点")
+	)
+	TArray<FCirrovaVehicleSocket> Sockets{};
+
+	// 覆盖物理体线性阻尼（默认关闭）。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|物理",
+		meta = (DisplayName = "覆盖物理体阻尼")
+	)
+	bool bOverrideBodyDamping = false;
+
+	// 覆盖后的线性阻尼。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|物理",
+		meta = (DisplayName = "物理体线性阻尼", ClampMin = "0")
+	)
+	float BodyLinearDamping = 0.0f;
+
+	// 覆盖后的角阻尼。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|物理",
+		meta = (DisplayName = "物理体角阻尼", ClampMin = "0")
+	)
+	float BodyAngularDamping = 0.0f;
+
+	// 保持载具物理体唤醒。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|物理",
+		meta = (DisplayName = "保持唤醒")
+	)
+	bool bKeepVehicleAwake = false;
+
+	// 禁止物理体休眠（当前物理状态下持续清零休眠计数）。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|物理",
+		meta = (DisplayName = "禁止休眠")
+	)
+	bool bNeverSleep = false;
+
+	// 是否允许接入 Chaos Network Physics 预测（引擎预测未开启时自动短路）。
+	bool bEnableNetworkPhysicsPrediction = true;
+
+	// 启用性能测量（0-30/0-60 mph、1/4 英里、30-0/60-0 mph）。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|性能",
+		meta = (DisplayName = "性能测量")
+	)
+	bool bMeasurePerformance = false;
+
 #pragma endregion
 
 #pragma endregion
@@ -1338,6 +2143,117 @@ public:
 		meta = (DisplayName = "接地状态变化")
 	)
 	FOnVehicleGroundedSignature OnVehicleGroundedEvent{};
+
+	UPROPERTY(
+		BlueprintAssignable,
+		Category = "Cirrova载具组件|事件分发器",
+		meta = (DisplayName = "换挡")
+	)
+	FOnCirrovaGearShiftedSignature OnGearShiftedEvent{};
+
+	UPROPERTY(
+		BlueprintAssignable,
+		Category = "Cirrova载具组件|事件分发器",
+		meta = (DisplayName = "车轮打滑开始")
+	)
+	FOnCirrovaWheelSlipSignature OnWheelSlipStartedEvent{};
+
+	UPROPERTY(
+		BlueprintAssignable,
+		Category = "Cirrova载具组件|事件分发器",
+		meta = (DisplayName = "车轮打滑停止")
+	)
+	FOnCirrovaWheelSlipSignature OnWheelSlipStoppedEvent{};
+
+	UPROPERTY(
+		BlueprintAssignable,
+		Category = "Cirrova载具组件|事件分发器",
+		meta = (DisplayName = "悬挂触底")
+	)
+	FOnCirrovaSuspensionBottomedOutSignature OnSuspensionBottomedOutEvent{};
+
+	UPROPERTY(
+		BlueprintAssignable,
+		Category = "Cirrova载具组件|事件分发器",
+		meta = (DisplayName = "逐轮触地变化")
+	)
+	FOnCirrovaWheelTouchChangedSignature OnWheelTouchChangedEvent{};
+
+	UPROPERTY(
+		BlueprintAssignable,
+		Category = "Cirrova载具组件|事件分发器",
+		meta = (DisplayName = "车轮锁止变化")
+	)
+	FOnCirrovaWheelLockedChangedSignature OnWheelLockedChangedEvent{};
+
+	UPROPERTY(
+		BlueprintAssignable,
+		Category = "Cirrova载具组件|事件分发器",
+		meta = (DisplayName = "模块添加")
+	)
+	FOnCirrovaModuleChangedSignature OnModuleAddedEvent{};
+
+	UPROPERTY(
+		BlueprintAssignable,
+		Category = "Cirrova载具组件|事件分发器",
+		meta = (DisplayName = "模块移除")
+	)
+	FOnCirrovaModuleChangedSignature OnModuleRemovedEvent{};
+
+	UPROPERTY(
+		BlueprintAssignable,
+		Category = "Cirrova载具组件|事件分发器",
+		meta = (DisplayName = "车轮添加")
+	)
+	FOnCirrovaWheelChangedSignature OnWheelAddedEvent{};
+
+	UPROPERTY(
+		BlueprintAssignable,
+		Category = "Cirrova载具组件|事件分发器",
+		meta = (DisplayName = "车轮移除")
+	)
+	FOnCirrovaWheelChangedSignature OnWheelRemovedEvent{};
+
+	UPROPERTY(
+		BlueprintAssignable,
+		Category = "Cirrova载具组件|事件分发器",
+		meta = (DisplayName = "计划修订已应用")
+	)
+	FOnCirrovaPlanRevisionAppliedSignature OnPlanRevisionAppliedEvent{};
+
+	UPROPERTY(
+		BlueprintAssignable,
+		Category = "Cirrova载具组件|事件分发器",
+		meta = (DisplayName = "物理状态变化")
+	)
+	FOnCirrovaPhysicsStateChangedSignature OnVehiclePhysicsStateChangedEvent{};
+
+	UPROPERTY(
+		BlueprintAssignable,
+		Category = "Cirrova载具组件|事件分发器",
+		meta = (DisplayName = "载具重置")
+	)
+	FOnCirrovaVehicleResetSignature OnVehicleResetEvent{};
+
+#pragma endregion
+
+#pragma region Native Event Delegates
+
+	// 原生事件委托：供非 UObject 场景/测试直接绑定，与动态委托同步广播。
+	FOnCirrovaVehicleGroundedNative OnVehicleGroundedNative{};
+	FOnCirrovaWheelTouchChangedNative OnWheelTouchChangedNative{};
+	FOnCirrovaGearShiftedNative OnGearShiftedNative{};
+	FOnCirrovaWheelSlipNative OnWheelSlipStartedNative{};
+	FOnCirrovaWheelSlipNative OnWheelSlipStoppedNative{};
+	FOnCirrovaWheelLockedChangedNative OnWheelLockedChangedNative{};
+	FOnCirrovaSuspensionBottomedOutNative OnSuspensionBottomedOutNative{};
+	FOnCirrovaModuleChangedNative OnModuleAddedNative{};
+	FOnCirrovaModuleChangedNative OnModuleRemovedNative{};
+	FOnCirrovaWheelChangedNative OnWheelAddedNative{};
+	FOnCirrovaWheelChangedNative OnWheelRemovedNative{};
+	FOnCirrovaPlanRevisionAppliedNative OnPlanRevisionAppliedNative{};
+	FOnCirrovaPhysicsStateChangedNative OnVehiclePhysicsStateChangedNative{};
+	FOnCirrovaVehicleResetNative OnVehicleResetNative{};
 
 #pragma endregion
 
@@ -1370,6 +2286,9 @@ private:
 		meta = (AllowPrivateAccess = "true", DisplayName = "车轮遥测")
 	)
 	TArray<FCirrovaWheelState> WheelStates;
+
+	// 被禁用（闸门关闭）的控制通道名称；未列出的通道默认启用。
+	TSet<FName> DisabledControls;
 
 	// 悬挂上挂点（底盘本地空间，cm），供调试绘制。
 	TArray<FVector> WheelMountLocations;
@@ -1447,6 +2366,144 @@ private:
 	)
 	bool bDebugSubstepBudgetExceeded = false;
 
+	// 轮重建时迁移/回收的积分与辅助状态。
+	struct FCirrovaWheelCarryState
+	{
+		int32 StableId = -1;
+		float WheelAngleRad = 0.0f;
+		float SteeringAngleRad = 0.0f;
+		float ABSModulation = 1.0f;
+		float TCSModulation = 1.0f;
+		bool bValid = false;
+	};
+
+	// 视觉绑定运行态缓存（与 VisualBindings 平行，不持所有权）。
+	struct FCirrovaVisualBindingRuntime
+	{
+		TWeakObjectPtr<USceneComponent> Component = nullptr;
+		FTransform RestRelative = FTransform::Identity;
+		bool bRestCaptured = false;
+		float CapturedSuspensionLength = 0.0f;
+		bool bSuspensionBaselineValid = false;
+	};
+
+	// 被碰撞抑制的组件原始状态与引用计数。
+	struct FCirrovaSuppressedComponentState
+	{
+		TWeakObjectPtr<UPrimitiveComponent> Component = nullptr;
+		ECollisionEnabled::Type OriginalCollisionEnabled = ECollisionEnabled::QueryAndPhysics;
+		FCollisionResponseContainer OriginalResponses{};
+		bool bOriginalSimulatePhysics = false;
+		ECollisionEnabled::Type AppliedCollisionEnabled = ECollisionEnabled::QueryOnly;
+		FCollisionResponseContainer AppliedResponses{};
+		int32 RefCount = 0;
+		bool bSuppressed = false;
+	};
+
+private:
+#pragma region Extended State
+
+	// 输入生产者与录制/回放。
+	UPROPERTY(Transient)
+		TObjectPtr<UCirrovaVehicleInputProducer> InputProducer = nullptr;
+	UPROPERTY(Transient)
+		TObjectPtr<UCirrovaVehicleInputProducer> DefaultInputProducer = nullptr;
+	UPROPERTY(Transient)
+		TObjectPtr<UCirrovaVehicleInputProducer> PlaybackInputProducer = nullptr;
+	TArray<FCirrovaControlFrame> RecordedFrames;
+	bool bRecordingInput = false;
+	TMap<FName, ECirrovaChannelType> NamedChannelTypes;
+	TMap<FName, FCirrovaChannelValue> ControlStates;
+	bool bNeutralResetActive = false;
+	int32 InputTimestampCounter = 1;
+	uint32 GearInputSerialCounter = 1;
+	int32 LastProducedGearValue = MIN_int32;
+	bool bResetPending = false;
+	bool bTeleportPending = false;
+
+	// GT 手动挡逐挡请求状态机（SetGearInput）。
+	bool bHasGearRequest = false;
+	int32 GearRequestTarget = 0;
+	int32 GearRequestSteppedGear = 0;
+	bool bGearRequestAwaitingConfirm = false;
+	float GearRequestConfirmTimer = 0.0f;
+
+	// 生命周期与配置。
+	bool bBeginPlayCalled = false;
+	bool bHasPhysicsState = false;
+	bool bPhysicsStateActive = false;
+	bool bEndedPlay = false;
+	bool bInitializationFailed = false;
+
+	// 网络物理预测与状态快照。
+	UPROPERTY(Transient)
+	TObjectPtr<UNetworkPhysicsComponent> NetworkPhysicsComponent = nullptr;
+	TSharedPtr<FCirrovaNetworkBridge> NetworkBridge;
+	bool bOwnsNetworkPhysicsComponent = false;
+	bool bNetworkDataHistoryCreated = false;
+	bool bNetworkPhysicsPredictionActive = false;
+	bool bNetworkInitLogged = false;
+	bool bNetworkCreationWarned = false;
+	bool bHasLocallyControlledOverride = false;
+	bool bLocallyControlledOverride = false;
+	bool bWarnedLocallyControlledOverride = false;
+	bool bDisassembled = false;
+	bool bWarnedNoPhysicsRoot = false;
+	bool bWarnedPendingInit = false;
+	IPhysicsProxyBase* PhysicsProxyOverride = nullptr;
+	IPhysicsProxyBase* ActiveRootProxy = nullptr;
+	uint64 PlanRevisionBase = 0;
+	TArray<bool> WheelEnabled;
+
+	// 输出快照与插值/事件状态。
+	TArray<FCirrovaInterpolatedWheelState> InterpolatedWheels;
+	TArray<uint8> WheelTouchPrev;
+	TArray<uint8> WheelSlipPrev;
+	TArray<uint8> WheelLockedPrev;
+	TArray<uint8> WheelBottomedPrev;
+	TArray<uint8> WheelBaselinePending;
+	TArray<int32> WheelStableIds;
+	TArray<int32> ActiveWheelConfigIndices;
+	bool bHasReceivedOutput = false;
+	int32 LastGearOutput = 0;
+	bool bGearEventBaselineValid = false;
+	int64 LastConfirmedRevision = 0;
+	TArray<TPair<FName, int64>> LastConfirmedModules;
+	TMap<int32, FCirrovaWheelCarryState> WheelRecycleStates;
+	TArray<int32> WheelRecycleOrder;
+	TArray<FCirrovaWheelCarryState> PendingWheelCarryStates;
+
+	// 遥测派生状态（来自最近输出）。
+	float LastEngineTorqueNm = 0.0f;
+	float LastClutchEngagement = 1.0f;
+	float LastTCSModulation = 1.0f;
+	int32 CurrentGearState = 1;
+	int32 TargetGearState = 1;
+	bool bShiftingState = false;
+	float GearRatioState = 0.0f;
+	float LastForwardSpeedMps = 0.0f;
+	float LastVehicleSpeedMps = 0.0f;
+	float LastWheelBaseShiftTimer = 0.0f;
+	float LastWheelBaseHysteresisTimer = 0.0f;
+	bool bLastHasGearBaseline = false;
+	int32 LastEngagedGearState = 0;
+	bool bLastAutoShiftArmed = false;
+	bool bLastNeutralRequested = false;
+	float LastChangeUpRPM = 0.0f;
+	float LastChangeDownRPM = 0.0f;
+
+	// 视觉绑定与碰撞抑制状态。
+	mutable FCriticalSection AnimationSnapshotCS;
+	TArray<FCirrovaBoneAnimation> SkeletalAnimationSnapshot;
+	TArray<FCirrovaVisualBindingRuntime> VisualBindingRuntimes;
+	TArray<FCirrovaSuppressedComponentState> SuppressedComponents;
+	TArray<FName> DisabledBindingWarnings;
+	uint64 LastSuppressionCheckFrame = TNumericLimits<uint64>::Max();
+	TMap<int64, FCirrovaModuleAnimationState> ModuleAnimationCache;
+
+	// 性能测量（原始输出物理 dt）。
+	CirrovaEngine::FCirrovaPerformanceMeasure PerformanceMeasure{};
+
 #pragma endregion
 
 public:
@@ -1458,6 +2515,9 @@ public:
 
 #pragma region ActorComponent Interface
 
+	virtual bool ShouldCreatePhysicsState() const override;
+	virtual void OnCreatePhysicsState() override;
+	virtual void OnDestroyPhysicsState() override;
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void TickComponent(
@@ -1590,6 +2650,237 @@ public:
 
 #pragma endregion
 
+#pragma region Input API
+
+	/** 设置离合器踏板 [0,1]；0=接合，1=分离。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|输入", meta = (DisplayName = "设置离合"))
+	void SetClutch(float Value);
+
+	/** 设置推进增压 [0,1]。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|输入", meta = (DisplayName = "设置增压"))
+	void SetBoost(float Value);
+
+	/** 设置俯仰控制 [-1,1]。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|输入", meta = (DisplayName = "设置俯仰"))
+	void SetPitch(float Value);
+
+	/** 设置横滚控制 [-1,1]。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|输入", meta = (DisplayName = "设置横滚"))
+	void SetRoll(float Value);
+
+	/** 设置偏航控制 [-1,1]。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|输入", meta = (DisplayName = "设置偏航"))
+	void SetYaw(float Value);
+
+	/** 设置自动挡倒挡方向请求。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|输入", meta = (DisplayName = "设置倒挡请求"))
+	void SetReverse(bool bReverse);
+
+	/** 设置目标挡位请求（手动逐挡/绝对）：0 空挡，正前进，负倒挡。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|输入", meta = (DisplayName = "设置挡位请求"))
+	void SetGearInput(int32 Gear);
+
+	/** 请求变速箱回到空挡（持续脉冲至输出确认空挡）。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|输入", meta = (DisplayName = "请求空挡"))
+	void ResetTransmissionToNeutral();
+
+	/** 声明命名输入通道及类型。 */
+	void AddInput(FName Name, ECirrovaChannelType Type);
+
+	// 命名输入通道（带缓冲动作）。
+	void SetInputBool(FName Name, bool Value, ECirrovaInputBufferAction Action = ECirrovaInputBufferAction::Override);
+	void SetInputInteger(FName Name, int32 Value, ECirrovaInputBufferAction Action = ECirrovaInputBufferAction::Override);
+	void SetInputAxis1D(FName Name, float Value, ECirrovaInputBufferAction Action = ECirrovaInputBufferAction::Override);
+	void SetInputAxis2D(FName Name, const FVector2D& Value, ECirrovaInputBufferAction Action = ECirrovaInputBufferAction::Override);
+	void SetInputAxis3D(FName Name, const FVector& Value, ECirrovaInputBufferAction Action = ECirrovaInputBufferAction::Override);
+
+	// 只读状态通道（不进入控制帧，仅随快照传递）。
+	void SetStateBool(FName Name, bool Value);
+	void SetStateInteger(FName Name, int32 Value);
+	void SetStateFloat(FName Name, float Value);
+	void SetStateVector2D(FName Name, const FVector2D& Value);
+	void SetStateVector3D(FName Name, const FVector& Value);
+
+	/** 切换输入生产者类；空表示默认生产者。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|输入", meta = (DisplayName = "设置输入生产者类"))
+	void SetInputProducerClass(TSubclassOf<UCirrovaVehicleInputProducer> ProducerClass);
+
+	/** 获取当前输入生产者。 */
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|输入", meta = (DisplayName = "获取输入生产者"))
+	UCirrovaVehicleInputProducer* GetInputProducer() const { return InputProducer; }
+
+	/** 批量设置控制闸门。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|输入", meta = (DisplayName = "设置多个控制启用"))
+	void SetControlsEnabled(const TArray<FName>& Names, bool bEnabled);
+
+	/** 启用或禁用全部控制通道（不含系统通道）。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|输入", meta = (DisplayName = "设置全部控制启用"))
+	void SetAllControlsEnabled(bool bEnabled);
+
+	/** 获取当前被禁用的控制通道名。 */
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|输入", meta = (DisplayName = "获取被禁用控制"))
+	TArray<FName> GetDisabledControls() const;
+
+	/** 设置浮点控制量化级数；0 不量化。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|输入", meta = (DisplayName = "设置输入量化级数"))
+	void SetInputQuantizationSteps(int32 Steps);
+
+	/** 设置通道平滑升/降速率（单位/秒）；0 不限。 */
+	void SetInputSmoothing(FName Name, float RiseRatePerSecond, float FallRatePerSecond);
+
+	/** 开始录制最终控制帧。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|输入", meta = (DisplayName = "开始录制输入"))
+	void StartInputRecording();
+
+	/** 停止录制。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|输入", meta = (DisplayName = "停止录制输入"))
+	void StopInputRecording();
+
+	/** 已录制帧数。 */
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|输入", meta = (DisplayName = "录制帧数"))
+	int32 GetRecordedFrameCount() const { return RecordedFrames.Num(); }
+
+	/** 以录制帧开始回放（替换当前输入生产者）。 */
+	void StartPlayback(bool bLoop = true);
+
+	/** 以给定帧开始回放。 */
+	void StartPlaybackFrames(const TArray<FCirrovaControlFrame>& Frames, bool bLoop = true);
+
+	/** 停止回放并恢复回放前的输入生产者。 */
+	void StopPlayback();
+
+	/** 是否处于回放状态。 */
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|输入", meta = (DisplayName = "是否回放中"))
+	bool IsPlaybackActive() const { return PlaybackInputProducer != nullptr; }
+
+#pragma endregion
+
+#pragma region Topology and State API
+
+	/** 从当前组件配置重建拓扑；失败保留旧计划与修订号。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|拓扑", meta = (DisplayName = "重建拓扑"))
+	bool TryRebuildTopology(FString& OutError);
+
+	/** 启用/禁用指定车轮并重建拓扑。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|拓扑", meta = (DisplayName = "设置车轮启用"))
+	bool SetWheelEnabled(int32 WheelIndex, bool bEnabled);
+
+	/** 查询车轮配置是否启用。 */
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|拓扑", meta = (DisplayName = "车轮是否启用"))
+	bool IsWheelEnabled(int32 WheelIndex) const;
+
+	/** 以部件快照重建车轮集合；空快照在已有拓扑时清空拓扑。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|拓扑", meta = (DisplayName = "应用部件快照"))
+	bool TryApplyParts(const TArray<FCirrovaPartSnapshot>& Parts, FString& OutError);
+
+	/** 重挂轮部件到指定轴（合并为新计划的原子补丁）。 */
+	bool TryReparentPart(int64 WheelStableId, int32 NewAxleIndex, FString& OutError);
+
+	/** 原位更新指定稳定标识车轮的角速度上限并重建。 */
+	bool TrySetWheelSpeedLimit(int64 WheelStableId, float LimitRadPerSec, FString& OutError);
+
+	/** 清空驾驶输入并把物理线程状态重置到初始值（不重建物理状态）。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|状态", meta = (DisplayName = "重置载具状态"))
+	void ResetVehicleState();
+
+	/** 传送底盘物理体并刷新下一物理步接触/约束。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|状态", meta = (DisplayName = "传送载具"))
+	void TeleportVehicle(const FTransform& Transform, bool bSweep);
+
+	/** 外部指定底盘物理代理（覆盖自动解析）；空清除。 */
+	void SetPhysicsProxyOverride(IPhysicsProxyBase* Proxy);
+
+	/** 清除外部物理代理覆盖并回到自动解析。 */
+	void ClearPhysicsProxyOverride();
+
+	/** 当前外部物理代理覆盖（无则 nullptr）。 */
+	IPhysicsProxyBase* GetPhysicsProxyOverride() const { return PhysicsProxyOverride; }
+
+	/** 目标挡位输出查询。 */
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|SPI", meta = (DisplayName = "获取目标挡位"))
+	int32 GetTargetGear() const { return TargetGearState; }
+
+	/** 是否处于换挡过渡。 */
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|SPI", meta = (DisplayName = "是否换挡中"))
+	bool IsShifting() const { return bShiftingState; }
+
+	/** 当前挡位有效齿比（含主减速比与符号）。 */
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|SPI", meta = (DisplayName = "当前齿比"))
+	float GetGearRatio() const { return GearRatioState; }
+
+	/** 原动机净扭矩（N·m）。 */
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|SPI", meta = (DisplayName = "获取发动机扭矩"))
+	float GetEngineTorque() const { return LastEngineTorqueNm; }
+
+	/** 车速（m/s）。 */
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|SPI", meta = (DisplayName = "获取车速 (m/s)"))
+	float GetVehicleSpeedMps() const { return LastVehicleSpeedMps; }
+
+	/** 离合器接合量 [0,1]。 */
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|SPI", meta = (DisplayName = "获取离合器接合量"))
+	float GetClutchEngagement() const { return LastClutchEngagement; }
+
+	/** 全局 TCS 调制 [0,1]。 */
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|SPI", meta = (DisplayName = "获取 TCS 调制"))
+	float GetTCSModulation() const { return LastTCSModulation; }
+
+	/** 插值后的逐轮表现状态（供动画/表现）。 */
+	const TArray<FCirrovaInterpolatedWheelState>& GetInterpolatedWheelStates() const { return InterpolatedWheels; }
+
+	/** 当前拓扑中指定轮的稳定标识；越界返回 -1。 */
+	int32 GetWheelStableId(int32 WheelIndex) const;
+
+	/** 按稳定标识查找当前拓扑轮索引；不存在返回 -1。 */
+	int32 FindWheelIndexByStableId(int64 StableId) const;
+
+#pragma endregion
+
+#pragma region Visual and Socket API
+
+	/** 获取视觉绑定列表。 */
+	const TArray<FCirrovaVisualBinding>& GetVisualBindings() const { return VisualBindings; }
+
+	/** 替换视觉绑定并重新解析/应用碰撞抑制与静止基准。 */
+	void SetVisualBindings(const TArray<FCirrovaVisualBinding>& Bindings);
+
+	/** 重新解析视觉绑定、捕获静止基准并应用碰撞抑制。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|视觉", meta = (DisplayName = "应用视觉绑定"))
+	void ApplyVisualBindings();
+
+	/** 是否存在命名附件点（显式列表优先，其次根组件插槽）。 */
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|插槽", meta = (DisplayName = "存在插槽"))
+	bool HasSocket(FName SocketName) const;
+
+	/** 查询附件点变换；不支持的空间返回 false。 */
+	bool GetSocketTransform(FName SocketName, FTransform& OutWorld, ERelativeTransformSpace Space = RTS_World) const;
+
+	/** 获取全部附件点名（合并显式列表与根组件插槽并去重）。 */
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|插槽", meta = (DisplayName = "获取插槽名"))
+	void GetSocketNames(TArray<FName>& OutNames) const;
+
+	/** 获取指定 StableId 模块的最近动画状态（GT 缓存；未找到返回 false）。 */
+	bool GetModuleAnimationState(int64 StableId, FCirrovaModuleAnimationState& OutState) const;
+
+	/** 线程安全骨骼动画快照拷贝（动画线程使用）。 */
+	void GetSkeletalAnimationSnapshot(TArray<FCirrovaBoneAnimation>& Out) const;
+
+	/** 获取性能测量结果（按物理步累积）。 */
+	CirrovaEngine::FCirrovaPerformanceMeasure GetPerformanceMeasure() const { return PerformanceMeasure; }
+
+	/** 清零性能测量。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|性能", meta = (DisplayName = "重置性能测量"))
+	void ResetPerformanceMeasure();
+
+	/** 添加车轮探针忽略的 Actor（Owner 始终忽略）。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|轮胎", meta = (DisplayName = "添加忽略 Actor"))
+	void AddActorToIgnore(AActor* Actor);
+
+	/** 移除车轮探针忽略的 Actor。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|轮胎", meta = (DisplayName = "移除忽略 Actor"))
+	void RemoveActorFromIgnore(AActor* Actor);
+
+#pragma endregion
+
 #pragma region SPI
 
 	// 发动机转速（RPM）。
@@ -1599,6 +2890,78 @@ public:
 		meta = (DisplayName = "获取发动机转速")
 	)
 	float GetEngineRPM() const;
+
+	/** 构建当前载具遥测快照；组件未激活时返回 bValid=false。 */
+	UFUNCTION(
+		BlueprintPure,
+		Category = "Cirrova载具组件|遥测",
+		meta = (DisplayName = "获取载具遥测")
+	)
+	FCirrovaVehicleTelemetry GetVehicleTelemetry() const;
+
+	/** 原动机最大转速（RPM）；无法解析时为 0。 */
+	UFUNCTION(
+		BlueprintPure,
+		Category = "Cirrova载具组件|SPI",
+		meta = (DisplayName = "获取发动机最大转速")
+	)
+	float GetEngineMaxRPM() const;
+
+	/** 底盘当前车速（km/h）。 */
+	UFUNCTION(
+		BlueprintPure,
+		Category = "Cirrova载具组件|SPI",
+		meta = (DisplayName = "获取车速 (km/h)")
+	)
+	float GetVehicleSpeedKmh() const;
+
+	/** 当前挡位：0 空挡，负值倒挡，正值前进挡。 */
+	UFUNCTION(
+		BlueprintPure,
+		Category = "Cirrova载具组件|SPI",
+		meta = (DisplayName = "获取当前挡位")
+	)
+	int32 GetCurrentGear() const;
+
+	/** 是否处于倒挡。 */
+	UFUNCTION(
+		BlueprintPure,
+		Category = "Cirrova载具组件|SPI",
+		meta = (DisplayName = "是否倒车")
+	)
+	bool IsReversing() const;
+
+	/** 是否由本地玩家控制（网络判定：SimulatedProxy 恒为非本地）。 */
+	UFUNCTION(
+		BlueprintPure,
+		Category = "Cirrova载具组件|SPI",
+		meta = (DisplayName = "本地控制")
+	)
+	bool IsLocallyControlled() const;
+
+	/** 设置命名控制闸门；关闭后该通道以类型中性值进入物理步。 */
+	UFUNCTION(
+		BlueprintCallable,
+		Category = "Cirrova载具组件|API",
+		meta = (DisplayName = "设置控制启用")
+	)
+	void SetControlEnabled(FName Name, bool bEnabled);
+
+	/** 查询命名控制闸门是否启用；未记录的通道默认启用。 */
+	UFUNCTION(
+		BlueprintPure,
+		Category = "Cirrova载具组件|API",
+		meta = (DisplayName = "控制是否启用")
+	)
+	bool IsControlEnabled(FName Name) const;
+
+	/** 设置原动机启用（映射到 EngineEnabled 控制通道）。 */
+	UFUNCTION(
+		BlueprintCallable,
+		Category = "Cirrova载具组件|API",
+		meta = (DisplayName = "设置引擎启用")
+	)
+	void SetEngineEnabled(bool bEnabled);
 
 	// 指定车轮角速度（rad/s）。
 	UFUNCTION(
@@ -1662,6 +3025,50 @@ public:
 
 #pragma endregion
 
+#pragma region Network Physics & State Snapshot
+
+	/** 设置显式本地控制覆盖（SimulatedProxy 恒为非本地，忽略并限频告警）。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|网络", meta = (DisplayName = "设置本地控制"))
+	void SetLocallyControlled(bool bInLocallyControlled);
+
+	/** 清除显式本地控制覆盖，回到网络组件/默认判定。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|网络", meta = (DisplayName = "清除本地控制覆盖"))
+	void ClearLocallyControlledOverride();
+
+	/** 是否存在显式本地控制覆盖。 */
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|网络", meta = (DisplayName = "有本地控制覆盖"))
+	bool HasLocallyControlledOverride() const { return bHasLocallyControlledOverride; }
+
+	/** 网络物理预测路径当前是否生效（引擎开关 + 网络组件就绪）。 */
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|网络", meta = (DisplayName = "网络预测是否生效"))
+	bool IsNetworkPhysicsPredictionActive() const { return bNetworkPhysicsPredictionActive; }
+
+	/** 当前使用的 UNetworkPhysicsComponent；未启用预测时为空。 */
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|网络", meta = (DisplayName = "获取网络物理组件"))
+	UNetworkPhysicsComponent* GetNetworkPhysicsComponent() const { return NetworkPhysicsComponent; }
+
+	/** 物理线程/网络数据回溯访问的桥；未初始化时为空。 */
+	FCirrovaNetworkBridge* GetNetworkBridgeForPhysicsThread() const { return NetworkBridge.Get(); }
+
+	/** 是否已因地面代理不支持原生悬挂约束而告警（只读）。 */
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|网络", meta = (DisplayName = "已告警不支持地面代理"))
+	bool HasGroundProxyFallbackWarning() const { return bWarnedGroundProxyFallback; }
+
+	/** 保存最后完成物理步的状态快照（同步读取桥镜像）；无可用状态返回 false。 */
+	bool TrySaveStateSnapshot(FCirrovaStateSnapshot& OutSnapshot) const;
+
+	/** 排队恢复状态快照（下一物理步边界生效）；协议/布局/记录校验失败返回 false。 */
+	bool TryRestoreStateSnapshot(const FCirrovaStateSnapshot& InSnapshot, FString* OutError = nullptr);
+
+	/** 由调度器在物理步进后调用：消费原始最新输出并生成插值/事件；Previous 可为空。 */
+	void ConsumeAsyncOutputs(
+		const FCirrovaVehicleOutput* Previous,
+		const FCirrovaVehicleOutput& Latest,
+		float Alpha
+	);
+
+#pragma endregion
+
 private:
 #pragma region Internal Function
 
@@ -1671,15 +3078,19 @@ private:
 	// 按默认布局构建容器拓扑：驾驶舱、底盘、动力链与逐轮空间链。
 	bool BuildTopology(FCirrovaVehicleRuntime& Runtime);
 
-	// 校验防倾杆配置并写入运行态。
-	void BuildAntiRollBars(FCirrovaVehicleRuntime& Runtime) const;
+	// 校验防倾杆配置并写入运行态（按活跃轮集映射车轮索引）。
+	void BuildAntiRollBars(
+		FCirrovaVehicleRuntime& Runtime,
+		const TArray<int32>& ActiveWheelIndices
+	) const;
 
 	// 从编译产物读取空间装配：悬挂参数、转向控制端口与轮心静止位姿。
 	bool ReadSpatialLinks(
 		FCirrovaVehicleRuntime& Runtime,
 		const TArray<CirrovaContainer::FNodeId>& SuspensionNodes,
 		const TArray<CirrovaContainer::FNodeId>& KnuckleNodes,
-		const TArray<CirrovaContainer::FNodeId>& WheelNodes
+		const TArray<CirrovaContainer::FNodeId>& WheelNodes,
+		const TArray<int32>& ActiveWheelIndices
 	);
 
 	// 绘制单轮调试图元。
@@ -1694,6 +3105,76 @@ private:
 
 	// 建立端口连接，失败时记录日志。
 	bool Connect(CirrovaContainer::FGraph& Graph, CirrovaContainer::FPortId SourcePort, CirrovaContainer::FPortId TargetPort) const;
+
+	// 解析拥有者根物理体（类型/物理状态就绪）。
+	bool ResolveChassisPrimitive();
+
+	// 幂等初始化/注册；根或调度器未就绪时保留待重试。
+	void TryInitializePhysics();
+
+	// 幂等清理/注销。
+	void TeardownPhysics(const bool bBroadcast);
+
+	// 网络物理组件创建/注册、数据历史绑定与本地控制同步。
+	void InitializeNetworkPhysics();
+	void ShutdownNetworkPhysics(const bool bDestroyOwnedComponent);
+	void EnsureNetworkBridge();
+	void ClearNetworkBridgeState();
+	void UpdateLocalControlRelay();
+	bool ResolveEngineNetworkPredictionEnabled() const;
+	bool ComputeDesiredLocalControl() const;
+	IPhysicsProxyBase* ResolveActiveRootProxy() const;
+
+	// 从当前配置构建候选运行时与模块装配；失败不改变成员状态。
+	bool BuildRuntime(
+		FCirrovaVehicleRuntime& Runtime,
+		TSharedPtr<FCirrovaModuleAssembly>& OutAssembly,
+		FString& OutError,
+		const bool bRebuild,
+		const bool bLogDiagnostics
+	);
+
+	// 创建/重建输入生产者，按当前类与声明初始化。
+	void ResetInputProducer();
+	void EnsureInputProducer();
+	void WriteInputValue(FName Name, const FCirrovaChannelValue& Value, ECirrovaInputBufferAction Action = ECirrovaInputBufferAction::Override);
+	void ApplyControlGates(FCirrovaControlFrame& Frame) const;
+	void ApplyQuantization(FCirrovaControlFrame& Frame) const;
+	void ServiceGearRequest(FCirrovaControlFrame& Frame, float DeltaTime);
+	int32 ClampGearRequest(int32 Gear) const;
+	int32 ResolveConfiguredWheelStableId(int32 ConfigIndex) const;
+
+	// 车轮状态迁移与回收。
+	void CaptureWheelCarryStates(TArray<FCirrovaWheelCarryState>& OutStates) const;
+	void RestoreWheelCarryStates(
+		FCirrovaVehicleRuntime& Runtime,
+		const TArray<FCirrovaWheelCarryState>& CarryStates
+	) const;
+	void RememberRemovedWheelState(const FCirrovaWheelCarryState& State);
+
+	// 输出消费辅助：刷新遥测快照、插值、事件与模块差异。
+	void RefreshWheelStatesFromOutput(const FCirrovaVehicleOutput& Output);
+	void UpdateInterpolatedWheels(const FCirrovaWheelOutput* Prev, const FCirrovaWheelOutput& Next, float Alpha, int32 Index);
+	void ProcessOutputEvents(const FCirrovaVehicleOutput& Output);
+	void ProcessPlanEvents();
+
+	// 诊断/初始化辅助。
+	void LogInitializationDiagnostics(float ChassisMass) const;
+	bool ValidateExtendedConfiguration(FString& OutError) const;
+
+	// 视觉绑定/碰撞抑制与动画。
+	void RebuildSkeletalAnimationSnapshot();
+	void RebuildVisualBindingRuntimes();
+	void ApplyCollisionSuppression();
+	void RestoreCollisionSuppression();
+	void UpdateVisualAnimations();
+	USceneComponent* ResolveBindingComponent(const FCirrovaVisualBinding& Binding) const;
+	bool ResolveBindingTarget(const FName TargetKey, bool& bOutIsWheel, int32& OutIndexOrStableId) const;
+	void ReapplySuppressionIfNeeded();
+	void ReleaseSuppressionForComponent(const TWeakObjectPtr<UPrimitiveComponent>& Component);
+
+	// 性能测量。
+	void UpdatePerformanceMeasure(const FCirrovaVehicleOutput& Output);
 
 #pragma endregion
 };

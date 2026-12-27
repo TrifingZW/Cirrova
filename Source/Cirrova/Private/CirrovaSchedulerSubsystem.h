@@ -22,6 +22,16 @@ class CIRROVA_API UCirrovaSchedulerSubsystem : public UWorldSubsystem
 		TWeakObjectPtr<UCirrovaVehicleComponent> Component;
 		TUniquePtr<FCirrovaVehicleRuntime> Runtime;
 		int32 Id = INDEX_NONE;
+
+		// 最近两次原始输出，用于 GT 插值与事件边沿聚合。
+		FCirrovaVehicleOutput LatestOutput;
+		FCirrovaVehicleOutput PreviousOutput;
+		float LatestOutputTime = 0.0f;
+		float PreviousOutputTime = 0.0f;
+		bool bHasLatestOutput = false;
+		bool bHasPreviousOutput = false;
+		int32 LastBridgeSerializationRejected = 0;
+		int32 LastBridgeApplyFailed = 0;
 	};
 
 	// 已注册载具（仅游戏线程访问）。
@@ -49,8 +59,13 @@ class CIRROVA_API UCirrovaSchedulerSubsystem : public UWorldSubsystem
 	// P0 物理步耗时（ms）：最近、峰值与累计平均。
 	float LastStepWallMs = 0.0f;
 	float PeakStepWallMs = 0.0f;
+	float LastPreSimulateMs = 0.0f;
+	float LastPostSolveMs = 0.0f;
 	double StepWallMsSum = 0.0;
 	int64 StepWallMsSamples = 0;
+	int64 ResimulatedFrameCount = 0;
+	int64 NetworkSerializationErrorCount = 0;
+	bool bShowDebugBound = false;
 
 public:
 #pragma region Subsystem Interface
@@ -82,6 +97,12 @@ public:
 	float GetLastPhysicsStepMs() const { return LastStepWallMs; }
 	float GetAveragePhysicsStepMs() const;
 	float GetPeakPhysicsStepMs() const { return PeakStepWallMs; }
+	float GetLastPreSimulateMs() const { return LastPreSimulateMs; }
+	float GetLastPostSolveMs() const { return LastPostSolveMs; }
+	int64 GetResimulatedFrameCount() const { return ResimulatedFrameCount; }
+	int64 GetNetworkSerializationErrorCount() const { return NetworkSerializationErrorCount; }
+	void AddResimulatedFrameCount(const int64 Count = 1) { ResimulatedFrameCount += Count; }
+	void AddNetworkSerializationErrors(const int64 Count = 1) { NetworkSerializationErrorCount += Count; }
 
 #pragma endregion
 
@@ -90,6 +111,7 @@ private:
 
 	void OnPhysScenePreTick(FPhysScene_Chaos* PhysScene, float DeltaTime);
 	void OnPhysScenePostTick(FChaosScene* ChaosScene);
+	void OnShowDebugInfo(class AHUD* HUD, class UCanvas* Canvas, const class FDebugDisplayInfo& DisplayInfo, float& YL, float& YPos);
 
 #pragma endregion
 
@@ -105,6 +127,7 @@ private:
 	void ReleaseSuspensionConstraints(FCirrovaVehicleRuntime& Runtime);
 
 	UCirrovaVehicleComponent* FindComponent(int32 Id) const;
+	FRegisteredVehicle* FindEntry(int32 Id);
 
 #pragma endregion
 };

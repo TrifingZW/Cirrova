@@ -15,14 +15,14 @@ public class Cirrova : ModuleRules
 		// 载具组件的公开配置暴露模块类型，模块包负责命令缓冲、注册表与内置效应器。
 		PublicDependencyModuleNames.Add("CirrovaModules");
 
+		// 公开性能测量类型与纯函数模型（轮胎、悬挂、防倾杆、传动/转向/气动）。
+		PublicDependencyModuleNames.Add("CirrovaEngine");
+
 		PrivateDependencyModuleNames.AddRange(
 			[
 				"Core",
 				"CoreUObject",
 				"Engine",
-
-				// 物理仿真纯函数（轮胎、悬挂、防倾杆）。
-				"CirrovaEngine",
 
 				// 控制图文档的严格 JSON 读写。
 				"Json",
@@ -37,7 +37,12 @@ public class Cirrova : ModuleRules
 				"InputCore",
 				"EnhancedInput",
 
-				"GameplayTags"
+				"GameplayTags",
+
+				// 载具控件组件（UUserWidget 与视口）：UMG / Slate。
+				"UMG",
+				"Slate",
+				"SlateCore"
 			]
 		);
 	}

@@ -28,16 +28,24 @@ public:
 	bool Submit(const FCirrovaModuleGraphDocument& Document, bool bStartup, FString& OutError);
 	/** 把修订与对应的电平一起拷入 Chaos 输入快照。 */
 	void Snapshot(FCirrovaVehicleAsyncInput& Out) const;
-	/** 写入配置槽对应的通道；禁用或不存在的槽返回 false。 */
+	/** 写入配置槽对应的通道（bool 兼容：写入 1/0 浮点电平）；禁用或不存在的槽返回 false。 */
 	bool SetTrigger(int32 ModuleIndex, bool bLevel);
-	/** 写入命名通道；未绑定的名字返回 false。 */
+	/** 写入命名通道（bool 兼容：写入 1/0 浮点电平）；未绑定的名字返回 false。 */
 	bool SetTrigger(FName Name, bool bLevel);
+	/** 写入配置槽对应的模拟电平 [0,1]。 */
+	bool SetTriggerLevel(int32 ModuleIndex, float Level);
+	/** 写入命名通道模拟电平 [0,1]。 */
+	bool SetTriggerLevel(FName Name, float Level);
 	/** 只清输入电平，不重置执行器。 */
 	void ResetLevels();
 	/** 查询效果器上次编译解析出的执行模式与类别掩码；无匹配效应器返回 false。 */
 	bool GetResolvedMode(int64 StableId, uint32& OutModeId, uint32& OutClassMask) const;
 	/** 注册车体拓扑的轴锚点端口；在游戏线程 Submit 前调用。 */
 	void SetAnchorPort(FName Name, CirrovaContainer::FPortId Port);
+	/** 首个编译计划的修订号基值（用于重建后修订号连续递增）；0 表示按旧默认 1。 */
+	void SetInitialRevision(uint64 InRevision) { InitialRevision = InRevision; }
+	/** 最近一次编译的模块配置列表。 */
+	const TArray<FCirrovaModuleConfig>& GetConfigs() const { return Configs; }
 
 private:
 	bool CompileAndPublish(const TArray<FCirrovaModuleConfig>& Candidate,
@@ -48,7 +56,7 @@ private:
 		TArray<int32> ByModule;
 		TMap<FName, int32> ByName;
 		TMap<int64, int32> BySourceId;
-		TArray<uint8> Levels;
+		TArray<float> Levels;
 	};
 
 	// GT 按身份复用共享引用，而不是从正在步进的执行器拷贝计时器等可变状态。
@@ -68,4 +76,6 @@ private:
 	FInputs Inputs;
 	// 锚点端口以原始 ID 保存，避免 TMap 依赖核心 ID 的哈希特化。
 	TMap<FName, uint64> AnchorPorts;
+	// 首个计划修订号基值（拓扑重建时由组件设定）。
+	uint64 InitialRevision = 0;
 };

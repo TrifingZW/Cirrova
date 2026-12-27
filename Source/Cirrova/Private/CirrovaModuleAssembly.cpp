@@ -111,7 +111,7 @@ bool FCirrovaModuleAssembly::CompileAndPublish(
 {
 	OutError.Reset();
 	const auto Fail = [&OutError](const TCHAR* Reason) { OutError = Reason; return false; };
-	if (!Base || (!bStartup && !Plan)) { return Fail(TEXT("载具尚未初始化。")); }
+	if (!Base || (!bStartup && !Plan && InitialRevision == 0)) { return Fail(TEXT("载具尚未初始化。")); }
 	if (Plan && Plan->Revision >= static_cast<uint64>(MAX_int64)) { return Fail(TEXT("模块修订号已用尽。")); }
 
 	const int64 NextAssemblyId = Document ? Document->AssemblyId : 0;
@@ -130,7 +130,7 @@ bool FCirrovaModuleAssembly::CompileAndPublish(
 	}
 	Next->Simulator.Reset(Forked.release());
 	Next->Simulator->SetCapabilities(Registry.GetHostCapabilities());
-	Next->Revision = Plan ? Plan->Revision + 1 : 1;
+	Next->Revision = Plan ? Plan->Revision + 1 : (InitialRevision > 0 ? InitialRevision : 1);
 	CirrovaContainer::FGraph& Graph = Next->Simulator->Graph();
 	const auto MakeFailMessage = [&OutError](const FString& Message) { OutError = Message; return false; };
 
@@ -142,7 +142,7 @@ bool FCirrovaModuleAssembly::CompileAndPublish(
 	TMap<uint64, FInstance> ByNode;
 	TMap<uint64, FCirrovaModuleTypeDescriptor> Registered;
 
-	const auto AddSource = [&](const int64 StableId, const FName Name, const uint8 Level) -> int32
+	const auto AddSource = [&](const int64 StableId, const FName Name, const float Level) -> int32
 	{
 		CirrovaContainer::FPortDescriptor SourceDescriptor;
 		SourceDescriptor.Name = "level";
@@ -175,7 +175,7 @@ bool FCirrovaModuleAssembly::CompileAndPublish(
 		for (const FCirrovaGraphSource& Decl : Document->Sources)
 		{
 			const int32* Old = bSameAssembly ? Inputs.BySourceId.Find(Decl.StableId) : nullptr;
-			if (AddSource(Decl.StableId, Decl.Channel, Old ? Inputs.Levels[*Old] : 0) == INDEX_NONE)
+			if (AddSource(Decl.StableId, Decl.Channel, Old ? Inputs.Levels[*Old] : 0.0f) == INDEX_NONE)
 			{
 				OutError = FString::Printf(TEXT("无法建立控制源 %lld (%s)。"), Decl.StableId, *Decl.Channel.ToString());
 				return false;
@@ -333,7 +333,7 @@ bool FCirrovaModuleAssembly::CompileAndPublish(
 		else if (const int32* Shared = NextInputs.ByName.Find(Config.TriggerChannel)) { Channel = *Shared; }
 		else
 		{
-			uint8 Level = 0;
+			float Level = 0.0f;
 			if (bSameAssembly && !Config.TriggerChannel.IsNone())
 			{
 				if (const int32* Old = Inputs.ByName.Find(Config.TriggerChannel)) { Level = Inputs.Levels[*Old]; }
@@ -416,11 +416,12 @@ bool FCirrovaModuleAssembly::CompileAndPublish(
 		Effector.ResolvedClassMask = Info.ClassMask;
 		Effector.ShaftPort = ShaftPort;
 		Effector.bShaftConnected = bShaftConnected;
+		Effector.StableId = Candidate[Binding->ConfigIndex].StableId;
+		Effector.TypeId = Candidate[Binding->ConfigIndex].TypeId;
 		Next->Effectors.Add(MoveTemp(Effector));
 	}
 	if (Next->Effectors.Num() != ByNode.Num()) { return Fail(TEXT("候选计划缺少效应器。")); }
 
-	Next->AppliedTriggerLevels = NextInputs.Levels;
 	AssemblyId = NextAssemblyId;
 	Configs = Candidate;
 	Instances = MoveTemp(NextInstances);
@@ -437,24 +438,34 @@ void FCirrovaModuleAssembly::Snapshot(FCirrovaVehicleAsyncInput& Out) const
 
 bool FCirrovaModuleAssembly::SetTrigger(const int32 ModuleIndex, const bool bLevel)
 {
-	if (!Inputs.ByModule.IsValidIndex(ModuleIndex)) { return false; }
-	const int32 Channel = Inputs.ByModule[ModuleIndex];
-	if (!Inputs.Levels.IsValidIndex(Channel)) { return false; }
-	Inputs.Levels[Channel] = bLevel;
-	return true;
+	return SetTriggerLevel(ModuleIndex, bLevel ? 1.0f : 0.0f);
 }
 
 bool FCirrovaModuleAssembly::SetTrigger(const FName Name, const bool bLevel)
 {
+	return SetTriggerLevel(Name, bLevel ? 1.0f : 0.0f);
+}
+
+bool FCirrovaModuleAssembly::SetTriggerLevel(const int32 ModuleIndex, const float Level)
+{
+	if (!Inputs.ByModule.IsValidIndex(ModuleIndex)) { return false; }
+	const int32 Channel = Inputs.ByModule[ModuleIndex];
+	if (!Inputs.Levels.IsValidIndex(Channel)) { return false; }
+	Inputs.Levels[Channel] = FMath::IsFinite(Level) ? FMath::Clamp(Level, 0.0f, 1.0f) : 0.0f;
+	return true;
+}
+
+bool FCirrovaModuleAssembly::SetTriggerLevel(const FName Name, const float Level)
+{
 	const int32* Channel = Inputs.ByName.Find(Name);
 	if (!Channel) { return false; }
-	Inputs.Levels[*Channel] = bLevel;
+	Inputs.Levels[*Channel] = FMath::IsFinite(Level) ? FMath::Clamp(Level, 0.0f, 1.0f) : 0.0f;
 	return true;
 }
 
 void FCirrovaModuleAssembly::ResetLevels()
 {
-	for (uint8& Level : Inputs.Levels) { Level = 0; }
+	for (float& Level : Inputs.Levels) { Level = 0.0f; }
 }
 
 void FCirrovaModuleAssembly::SetAnchorPort(const FName Name, const CirrovaContainer::FPortId Port)

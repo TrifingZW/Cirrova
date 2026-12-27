@@ -53,5 +53,21 @@ public:
 	)
 	static float GetPeakPhysicsStepMs(const UObject* WorldContextObject);
 
+	// 最近一次物理步的 Presimulate 阶段耗时（ms）。
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|诊断", meta = (WorldContext = "WorldContextObject", DisplayName = "获取 Presimulate 耗时 (ms)"))
+	static float GetLastPreSimulateMs(const UObject* WorldContextObject);
+
+	// 最近一次物理步的 PostSolve 阶段耗时（ms）。
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|诊断", meta = (WorldContext = "WorldContextObject", DisplayName = "获取 PostSolve 耗时 (ms)"))
+	static float GetLastPostSolveMs(const UObject* WorldContextObject);
+
+	// 累计重演帧数（仅 GT 计数）。
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|诊断", meta = (WorldContext = "WorldContextObject", DisplayName = "获取重演帧数"))
+	static int64 GetResimulatedFrameCount(const UObject* WorldContextObject);
+
+	// 累计网络序列化错误数（仅 GT 计数）。
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|诊断", meta = (WorldContext = "WorldContextObject", DisplayName = "获取网络序列化错误数"))
+	static int64 GetNetworkSerializationErrorCount(const UObject* WorldContextObject);
+
 #pragma endregion
 };
