@@ -148,9 +148,10 @@ namespace CirrovaContainer
 						if (NeighborsIt == RotationGraph.end()) { continue; }
 						for (const auto& [Neighbor, Factor] : NeighborsIt->second)
 						{
+							// 比值回路：已访问邻居作为回边忽略，保留首次遍历得到的比值，避免非物理回路覆盖或产生非有限值。
 							if (Visited.find(Neighbor.Raw()) != Visited.end()) { continue; }
 							const float NextRatio = CurrentRatio * Factor;
-							if (!std::isfinite(NextRatio)) { continue; }
+							if (!std::isfinite(NextRatio) || NextRatio == 0.0f) { continue; }
 							Visited.insert(Neighbor.Raw());
 							Ratios[Neighbor.Raw()] = NextRatio;
 							Component.push_back(Neighbor);
@@ -230,19 +231,32 @@ namespace CirrovaContainer
 						const float Ratio = BodyIt->second.second;
 
 						const float Torque = Node->Unit->PortTorque(Context, Index) * Ratio;
-						if (std::isfinite(Torque)) { DriveImpulse[BodyIndex] += Torque * DeltaTime; }
+						const float TorqueImpulse = Torque * DeltaTime;
+						if (std::isfinite(TorqueImpulse))
+						{
+							const float NextImpulse = DriveImpulse[BodyIndex] + TorqueImpulse;
+							if (std::isfinite(NextImpulse)) { DriveImpulse[BodyIndex] = NextImpulse; }
+						}
 
 						const FPortPayload* Payload = Payloads.Find(Port);
 						if (Payload && Payload->Domain == EDomain::Rotational1D && std::isfinite(Payload->Torque))
 						{
-							DriveImpulse[BodyIndex] += Payload->Torque * Ratio * DeltaTime;
+							const float InjectedImpulse = Payload->Torque * Ratio * DeltaTime;
+							if (std::isfinite(InjectedImpulse))
+							{
+								const float NextImpulse = DriveImpulse[BodyIndex] + InjectedImpulse;
+								if (std::isfinite(NextImpulse)) { DriveImpulse[BodyIndex] = NextImpulse; }
+							}
 						}
 					}
 				}
 				for (size_t Index = 0; Index < Bodies.size(); ++Index)
 				{
-					if (Bodies[Index].Inertia <= 0.0f) { continue; }
-					Bodies[Index].AngularVelocity += DriveImpulse[Index] / Bodies[Index].Inertia;
+					if (!(Bodies[Index].Inertia > 0.0f) || !std::isfinite(Bodies[Index].Inertia)) { continue; }
+					const float DeltaVelocity = DriveImpulse[Index] / Bodies[Index].Inertia;
+					if (!std::isfinite(DeltaVelocity)) { continue; }
+					const float NextVelocity = Bodies[Index].AngularVelocity + DeltaVelocity;
+					if (std::isfinite(NextVelocity)) { Bodies[Index].AngularVelocity = NextVelocity; }
 				}
 			}
 
@@ -300,10 +314,31 @@ namespace CirrovaContainer
 					if (Outputs.empty()) { return false; }
 
 					AddTerm(Terms, Bodies, PortBody, Input, 1.0f);
-					const float Weight = -1.0f / static_cast<float>(Outputs.size());
-					for (const FPortId Output : Outputs)
+					// 输出权重：数量不匹配/非有限/非正值按 0；全 0（含默认空）回退均分，权重和归一化为 1。
+					std::vector<float> OutputWeights(Outputs.size(), 0.0f);
+					float WeightSum = 0.0f;
+					if (Constraint.Weights.size() == Outputs.size())
 					{
-						AddTerm(Terms, Bodies, PortBody, Output, Weight);
+						for (size_t Index = 0; Index < Outputs.size(); ++Index)
+						{
+							const float Weight = Constraint.Weights[Index];
+							if (std::isfinite(Weight) && Weight > 0.0f)
+							{
+								OutputWeights[Index] = Weight;
+								WeightSum += Weight;
+							}
+						}
+					}
+					if (!(WeightSum > 0.0f) || !std::isfinite(WeightSum))
+					{
+						const float EqualWeight = 1.0f / static_cast<float>(Outputs.size());
+						for (float& Weight : OutputWeights) { Weight = EqualWeight; }
+						WeightSum = 1.0f;
+					}
+					for (size_t Index = 0; Index < Outputs.size(); ++Index)
+					{
+						const float Weight = OutputWeights[Index] / WeightSum;
+						AddTerm(Terms, Bodies, PortBody, Outputs[Index], -Weight);
 					}
 					Lower = -std::numeric_limits<float>::infinity();
 					Upper = std::numeric_limits<float>::infinity();
@@ -320,7 +355,8 @@ namespace CirrovaContainer
 						const FPortId PortB = NodePorts[*Constraint.PortB];
 						AddTerm(Terms, Bodies, PortBody, PortB, -1.0f);
 					}
-					const float Bound = Constraint.MaxTorque * DeltaTime;
+					float Bound = Constraint.MaxTorque * DeltaTime;
+					if (!std::isfinite(Bound)) { Bound = std::numeric_limits<float>::max(); }
 					Lower = -Bound;
 					Upper = Bound;
 				}
@@ -381,10 +417,11 @@ namespace CirrovaContainer
 						for (const auto& [BodyIndex, Jacobian] : Row.Terms)
 						{
 							const FBody& Body = Bodies[BodyIndex];
+							if (!(Body.Inertia > 0.0f) || !std::isfinite(Body.Inertia)) { continue; }
 							RelativeVelocity += Jacobian * Body.AngularVelocity;
 							InverseMass += Jacobian * Jacobian / Body.Inertia;
 						}
-						if (InverseMass <= Epsilon) { continue; }
+						if (!std::isfinite(RelativeVelocity) || !std::isfinite(InverseMass) || InverseMass <= Epsilon) { continue; }
 
 						const float Lambda = -RelativeVelocity / InverseMass;
 						if (!std::isfinite(Lambda)) { continue; }
@@ -396,8 +433,57 @@ namespace CirrovaContainer
 
 						for (const auto& [BodyIndex, Jacobian] : Row.Terms)
 						{
-							Bodies[BodyIndex].AngularVelocity += Jacobian * Delta / Bodies[BodyIndex].Inertia;
+							const float DeltaVelocity = Jacobian * Delta / Bodies[BodyIndex].Inertia;
+							const float NextVelocity = Bodies[BodyIndex].AngularVelocity + DeltaVelocity;
+							if (std::isfinite(NextVelocity)) { Bodies[BodyIndex].AngularVelocity = NextVelocity; }
 						}
+					}
+				}
+			}
+
+			/** 按端口所属单元的最大角速度上限折算并对称钳制刚体角速度（0 表示不限）。 */
+			void ApplyAngularVelocityLimits(
+				const FGraph& Graph,
+				const FDrivetrainIsland& Island,
+				const std::unordered_map<uint64_t, std::pair<size_t, float>>& PortBody,
+				std::vector<FBody>& Bodies
+			)
+			{
+				std::vector<float> Limits(Bodies.size(), 0.0f);
+				for (const FNodeId NodeId : Island.Nodes())
+				{
+					const FNode* Node = Graph.GetNode(NodeId);
+					if (!Node || !Node->Unit) { continue; }
+					const float MaxAngularVelocity = Node->Unit->MaxAngularVelocity();
+					if (!std::isfinite(MaxAngularVelocity) || MaxAngularVelocity <= 0.0f) { continue; }
+					for (const FPortId Port : Node->Ports)
+					{
+						const auto PortIt = PortBody.find(Port.Raw());
+						if (PortIt == PortBody.end()) { continue; }
+						const size_t BodyIndex = PortIt->second.first;
+						const float Ratio = PortIt->second.second;
+						if (!std::isfinite(Ratio) || Ratio == 0.0f) { continue; }
+						const float Limit = MaxAngularVelocity / std::fabs(Ratio);
+						if (!std::isfinite(Limit) || Limit <= 0.0f) { continue; }
+						if (Limits[BodyIndex] <= 0.0f || Limit < Limits[BodyIndex])
+						{
+							Limits[BodyIndex] = Limit;
+						}
+					}
+				}
+
+				for (size_t Index = 0; Index < Bodies.size(); ++Index)
+				{
+					FBody& Body = Bodies[Index];
+					if (!std::isfinite(Body.AngularVelocity))
+					{
+						Body.AngularVelocity = 0.0f;
+						continue;
+					}
+					const float Limit = Limits[Index];
+					if (std::isfinite(Limit) && Limit > 0.0f)
+					{
+						Body.AngularVelocity = std::clamp(Body.AngularVelocity, -Limit, Limit);
 					}
 				}
 			}
@@ -406,9 +492,11 @@ namespace CirrovaContainer
 			{
 				for (const FBody& Body : Bodies)
 				{
+					const float SafeBodyOmega = std::isfinite(Body.AngularVelocity) ? Body.AngularVelocity : 0.0f;
 					for (const auto& [Port, Ratio] : Body.Ports)
 					{
-						Payloads.Write(Port, FPortPayload::MakeRotational(0.0f, Ratio * Body.AngularVelocity));
+						const float Omega = Ratio * SafeBodyOmega;
+						Payloads.Write(Port, FPortPayload::MakeRotational(0.0f, std::isfinite(Omega) ? Omega : 0.0f));
 					}
 				}
 				for (const FPortId Port : Island.Ports())
@@ -416,7 +504,7 @@ namespace CirrovaContainer
 					const FPortPayload* Payload = Payloads.Find(Port);
 					if (Payload && Payload->Domain == EDomain::Rotational1D)
 					{
-						const float AngularVelocity = Payload->AngularVelocity;
+						const float AngularVelocity = std::isfinite(Payload->AngularVelocity) ? Payload->AngularVelocity : 0.0f;
 						Payloads.Write(Port, FPortPayload::MakeRotational(0.0f, AngularVelocity));
 					}
 				}
@@ -429,7 +517,7 @@ namespace CirrovaContainer
 					const FPortPayload* Payload = Payloads.Find(Port);
 					if (Payload && Payload->Domain == EDomain::Rotational1D)
 					{
-						const float AngularVelocity = Payload->AngularVelocity;
+						const float AngularVelocity = std::isfinite(Payload->AngularVelocity) ? Payload->AngularVelocity : 0.0f;
 						Payloads.Write(Port, FPortPayload::MakeRotational(0.0f, AngularVelocity));
 					}
 				}
@@ -456,6 +544,7 @@ namespace CirrovaContainer
 				std::vector<FConstraintRow> Constraints = BuildConstraints(
 					Graph, Island, Payloads, BodiesResult.Bodies, BodiesResult.PortBody, DeltaTime);
 				SolveConstraints(Constraints, BodiesResult.Bodies);
+				ApplyAngularVelocityLimits(Graph, Island, BodiesResult.PortBody, BodiesResult.Bodies);
 
 				WriteBack(Island, Payloads, BodiesResult.Bodies);
 			}
@@ -498,7 +587,9 @@ namespace CirrovaContainer
 			const float Ratio = Found->second.second;
 			if (!std::isfinite(Ratio) || Ratio == 0.0f) { return std::nullopt; }
 
-			const float Inertia = BodiesResult.Bodies[BodyIndex].Inertia / (Ratio * Ratio);
+			const float RatioSquared = Ratio * Ratio;
+			if (!std::isfinite(RatioSquared) || RatioSquared <= 0.0f) { return std::nullopt; }
+			const float Inertia = BodiesResult.Bodies[BodyIndex].Inertia / RatioSquared;
 			if (std::isfinite(Inertia) && Inertia > 0.0f) { return Inertia; }
 			return std::nullopt;
 		}

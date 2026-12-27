@@ -61,7 +61,12 @@ namespace CirrovaContainer
 		bool ReadSignal(FPortId Port, float& OutValue) const;
 		bool WriteSignal(FPortId Port, float Value);
 		bool ReadOmega(FPortId Port, float& OutOmega) const;
+		/** 覆盖写入旋转端口角速度（rad/s）；非有限输入返回 false 且不写入。 */
+		bool WriteOmega(FPortId Port, float Omega);
+		/** 覆盖写入旋转端口扭矩（N·m）；非有限输入返回 false 且不写入。 */
 		bool WriteTorque(FPortId Port, float Torque);
+		/** 累加旋转端口扭矩（N·m）；非有限输入返回 false，现有非有限值按 0 处理，溢出时限幅。 */
+		bool AddTorque(FPortId Port, float Torque);
 
 	private:
 		bool Initialize(FGraph Topology, uint64_t Capabilities, FCompileError* OutError);

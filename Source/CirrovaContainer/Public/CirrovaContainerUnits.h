@@ -66,6 +66,34 @@ namespace CirrovaContainer
 		std::vector<FTorqueCurvePoint> Curve;
 	};
 
+	/** 电动机：油门信号输入，按连续转速曲线输出扭矩；自身不反转。 */
+	class CIRROVACONTAINER_API FMotor final : public IUnit
+	{
+	public:
+		static constexpr size_t THROTTLE_PORT = 0;
+		static constexpr size_t SHAFT_PORT = 1;
+
+		FMotor(float MaxTorque, float MaxRPM, float Inertia);
+
+		float MaxTorque() const { return MaxTorqueValue; }
+		float MaxRPM() const { return MaxRPMValue; }
+		float TorqueScale(float SpeedRatio) const;
+		float Torque(float Throttle, float AngularVelocity) const;
+
+		std::vector<FPortDescriptor> PortDescriptors() const override;
+		float RotationalInertia() const override { return InertiaValue; }
+		float PortTorque(const FUnitContext& Context, size_t PortIndex) const override;
+
+	private:
+		float Signal(const FUnitContext& Context, size_t Index) const;
+		float ShaftAngularVelocity(const FUnitContext& Context) const;
+
+		float MaxTorqueValue = 0.0f;
+		float MaxRPMValue = 0.0f;
+		float MaxOmegaValue = 0.0f;
+		float InertiaValue = 0.0f;
+	};
+
 	/** 轮轴：一路输入分发到多路输出的刚性旋转节点。 */
 	class CIRROVACONTAINER_API FAxle final : public IUnit
 	{
@@ -92,6 +120,10 @@ namespace CirrovaContainer
 
 		FDifferential(size_t OutputCount, float MaxTorque, float Inertia);
 
+		/** 配置开式差速输出权重（按输出端口顺序）；空或非法时由求解器回退均分。 */
+		void SetOutputWeights(std::vector<float> InWeights) { OutputWeightsValue = std::move(InWeights); }
+		const std::vector<float>& OutputWeights() const { return OutputWeightsValue; }
+
 		std::vector<FPortDescriptor> PortDescriptors() const override;
 		float RotationalInertia() const override { return InertiaValue; }
 		FRotationalCoupling RotationalCoupling(const FUnitContext& Context) const override;
@@ -101,6 +133,7 @@ namespace CirrovaContainer
 		size_t OutputCount = 0;
 		float MaxTorqueValue = 0.0f;
 		float InertiaValue = 0.0f;
+		std::vector<float> OutputWeightsValue;
 	};
 
 	/** 车轮：接收驱动力矩，并以库仑摩擦约束提供轴承/滚动阻力矩。 */
@@ -110,9 +143,10 @@ namespace CirrovaContainer
 		static constexpr size_t SHAFT_PORT = 0;
 		static constexpr size_t MOUNT_PORT = 1;
 
-		FWheel(float Inertia, float FrictionTorque, float Radius);
+		FWheel(float Inertia, float FrictionTorque, float Radius, float InMaxAngularVelocity = 0.0f);
 
 		float Radius() const { return RadiusValue; }
+		float MaxAngularVelocity() const override { return MaxAngularVelocityValue; }
 
 		std::vector<FPortDescriptor> PortDescriptors() const override;
 		float RotationalInertia() const override { return InertiaValue; }
@@ -123,9 +157,10 @@ namespace CirrovaContainer
 		float InertiaValue = 0.0f;
 		float FrictionTorqueValue = 0.0f;
 		float RadiusValue = 0.0f;
+		float MaxAngularVelocityValue = 0.0f;
 	};
 
-	/** 变速箱：挡位信号选择传动比，空挡断开内部耦合。 */
+	/** 变速箱：挡位信号选择传动比（正值前进、负值倒挡），空挡断开内部耦合。 */
 	class CIRROVACONTAINER_API FGearbox final : public IUnit
 	{
 	public:
@@ -133,14 +168,32 @@ namespace CirrovaContainer
 		static constexpr size_t INPUT_PORT = 1;
 		static constexpr size_t OUTPUT_PORT = 2;
 
+		/** 旧构造：齿比视为前进齿比，主减速比 1，无倒挡。 */
 		FGearbox(std::vector<float> Ratios, float Inertia);
+		FGearbox(
+			std::vector<float> InForwardRatios,
+			std::vector<float> InReverseRatios,
+			float InFinalDriveRatio,
+			float InInertia
+		);
+
+		size_t ForwardGearCount() const { return ForwardRatiosValue.size(); }
+		size_t ReverseGearCount() const { return ReverseRatiosValue.size(); }
+		float FinalDriveRatio() const { return FinalDriveValue; }
+		const std::vector<float>& ForwardRatios() const { return ForwardRatiosValue; }
+		const std::vector<float>& ReverseRatios() const { return ReverseRatiosValue; }
+
+		/** 指定挡位的有效有符号齿比；空挡、越界或非法齿比返回 0。 */
+		float GearRatio(int32_t Gear) const;
 
 		std::vector<FPortDescriptor> PortDescriptors() const override;
 		float RotationalInertia() const override { return InertiaValue; }
 		FRotationalCoupling RotationalCoupling(const FUnitContext& Context) const override;
 
 	private:
-		std::vector<float> Ratios;
+		std::vector<float> ForwardRatiosValue;
+		std::vector<float> ReverseRatiosValue;
+		float FinalDriveValue = 1.0f;
 		float InertiaValue = 0.0f;
 	};
 

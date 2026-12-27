@@ -198,7 +198,7 @@ namespace CirrovaContainer
 		for (size_t Index = 0; Index < OutputCount; ++Index) { Outputs.push_back(OutputPort(Index)); }
 
 		std::vector<FRotationalConstraint> Constraints;
-		Constraints.push_back(FRotationalConstraint::OpenDifferential(INPUT_PORT, Outputs));
+		Constraints.push_back(FRotationalConstraint::OpenDifferential(INPUT_PORT, Outputs, OutputWeightsValue));
 		if (MaxTorqueValue > 0.0f)
 		{
 			for (size_t Index = 1; Index < OutputCount; ++Index)
@@ -210,10 +210,17 @@ namespace CirrovaContainer
 		return Constraints;
 	}
 
-	FWheel::FWheel(const float InInertia, const float InFrictionTorque, const float InRadius)
+	FWheel::FWheel(
+		const float InInertia,
+		const float InFrictionTorque,
+		const float InRadius,
+		const float InMaxAngularVelocity
+	)
 		: InertiaValue(std::fmax(InInertia, 0.0f))
 		, FrictionTorqueValue(std::fmax(InFrictionTorque, 0.0f))
 		, RadiusValue(std::fmax(InRadius, 0.0f))
+		, MaxAngularVelocityValue(
+			std::isfinite(InMaxAngularVelocity) && InMaxAngularVelocity > 0.0f ? InMaxAngularVelocity : 0.0f)
 	{
 	}
 

@@ -76,6 +76,8 @@ namespace CirrovaContainer
 		size_t InputPort = 0;
 		/** 开式差速输出端端口索引列表。 */
 		std::vector<size_t> OutputPorts;
+		/** 开式差速输出权重（按 OutputPorts 顺序）；空或非法时求解器按均分处理。 */
+		std::vector<float> Weights;
 		/** 摩擦约束端口 a。 */
 		size_t PortA = 0;
 		/** 摩擦约束端口 b；空表示对地制动。 */
@@ -85,10 +87,20 @@ namespace CirrovaContainer
 
 		static FRotationalConstraint OpenDifferential(const size_t InInputPort, std::vector<size_t> InOutputPorts)
 		{
+			return OpenDifferential(InInputPort, std::move(InOutputPorts), std::vector<float>{});
+		}
+
+		static FRotationalConstraint OpenDifferential(
+			const size_t InInputPort,
+			std::vector<size_t> InOutputPorts,
+			std::vector<float> InWeights
+		)
+		{
 			FRotationalConstraint Constraint;
 			Constraint.Kind = EKind::OpenDifferential;
 			Constraint.InputPort = InInputPort;
 			Constraint.OutputPorts = std::move(InOutputPorts);
+			Constraint.Weights = std::move(InWeights);
 			return Constraint;
 		}
 
@@ -119,6 +131,9 @@ namespace CirrovaContainer
 
 		/** 旋转部件的转动惯量，非旋转单元保持 0。 */
 		virtual float RotationalInertia() const { return 0.0f; }
+
+		/** 单元所在旋转轴的最大角速度上限（rad/s）；0 表示不限。 */
+		virtual float MaxAngularVelocity() const { return 0.0f; }
 
 		/** 作用在指定端口上的外力矩，非驱动端口返回 0。 */
 		virtual float PortTorque(const FUnitContext& Context, size_t PortIndex) const

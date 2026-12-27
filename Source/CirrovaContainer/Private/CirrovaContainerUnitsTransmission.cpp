@@ -3,12 +3,25 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 
 namespace CirrovaContainer
 {
 	FGearbox::FGearbox(std::vector<float> InRatios, const float InInertia)
-		: Ratios(std::move(InRatios))
-		, InertiaValue(std::fmax(InInertia, 0.0f))
+		: FGearbox(std::move(InRatios), std::vector<float>{}, 1.0f, InInertia)
+	{
+	}
+
+	FGearbox::FGearbox(
+		std::vector<float> InForwardRatios,
+		std::vector<float> InReverseRatios,
+		const float InFinalDriveRatio,
+		const float InInertia
+	)
+		: ForwardRatiosValue(std::move(InForwardRatios))
+		, ReverseRatiosValue(std::move(InReverseRatios))
+		, FinalDriveValue(InFinalDriveRatio)
+		, InertiaValue(std::isfinite(InInertia) ? std::fmax(InInertia, 0.0f) : 0.0f)
 	{
 	}
 
@@ -21,23 +34,61 @@ namespace CirrovaContainer
 		};
 	}
 
-	FRotationalCoupling FGearbox::RotationalCoupling(const FUnitContext& Context) const
+	float FGearbox::GearRatio(const int32_t Gear) const
 	{
-		size_t Gear = 0;
-		const FPortPayload* Payload = Context.Read(GEAR_PORT);
-		if (Payload && Payload->Domain == EDomain::SignalScalar)
+		if (Gear == 0) { return 0.0f; }
+		if (!std::isfinite(FinalDriveValue) || FinalDriveValue <= 0.0f) { return 0.0f; }
+
+		float Magnitude = 0.0f;
+		if (Gear > 0)
 		{
-			const float Value = std::fmax(Payload->Signal, 0.0f);
-			if (!std::isfinite(Value)) { return FRotationalCoupling::MakeDisconnected(); }
-			const float Rounded = std::round(Value);
-			if (Rounded > 0.0f && Rounded <= static_cast<float>(Ratios.size()))
-			{
-				Gear = static_cast<size_t>(Rounded);
-			}
+			const size_t Index = static_cast<size_t>(Gear - 1);
+			if (Index >= ForwardRatiosValue.size()) { return 0.0f; }
+			const float Ratio = ForwardRatiosValue[Index];
+			if (!std::isfinite(Ratio) || Ratio <= 0.0f) { return 0.0f; }
+			Magnitude = Ratio * FinalDriveValue;
+			if (!std::isfinite(Magnitude) || Magnitude <= 0.0f) { return 0.0f; }
+			return Magnitude;
 		}
 
-		if (Gear == 0 || Gear > Ratios.size()) { return FRotationalCoupling::MakeDisconnected(); }
-		return FRotationalCoupling::MakeRatios({{OUTPUT_PORT, Ratios[Gear - 1]}});
+		const int64_t ReverseGear = -static_cast<int64_t>(Gear);
+		if (ReverseGear <= 0 || static_cast<uint64_t>(ReverseGear) > ReverseRatiosValue.size()) { return 0.0f; }
+		const size_t Index = static_cast<size_t>(ReverseGear - 1);
+		const float Ratio = ReverseRatiosValue[Index];
+		if (!std::isfinite(Ratio) || Ratio <= 0.0f) { return 0.0f; }
+		Magnitude = Ratio * FinalDriveValue;
+		if (!std::isfinite(Magnitude) || Magnitude <= 0.0f) { return 0.0f; }
+		return -Magnitude;
+	}
+
+	FRotationalCoupling FGearbox::RotationalCoupling(const FUnitContext& Context) const
+	{
+		const FPortPayload* Payload = Context.Read(GEAR_PORT);
+		if (!Payload || Payload->Domain != EDomain::SignalScalar || !std::isfinite(Payload->Signal))
+		{
+			return FRotationalCoupling::MakeDisconnected();
+		}
+
+		const float Rounded = std::round(Payload->Signal);
+		if (!std::isfinite(Rounded) || Rounded == 0.0f) { return FRotationalCoupling::MakeDisconnected(); }
+
+		// 齿轮信号取整后映射：正值前进挡、负值倒挡；越界或非法齿比退化为空挡。
+		int32_t Gear = 0;
+		if (Rounded > 0.0f)
+		{
+			if (Rounded > static_cast<float>(ForwardRatiosValue.size())) { return FRotationalCoupling::MakeDisconnected(); }
+			Gear = static_cast<int32_t>(Rounded);
+		}
+		else
+		{
+			const float Magnitude = -Rounded;
+			if (Magnitude > static_cast<float>(ReverseRatiosValue.size())) { return FRotationalCoupling::MakeDisconnected(); }
+			Gear = -static_cast<int32_t>(Magnitude);
+		}
+
+		const float Ratio = GearRatio(Gear);
+		if (!std::isfinite(Ratio) || Ratio == 0.0f) { return FRotationalCoupling::MakeDisconnected(); }
+		return FRotationalCoupling::MakeRatios({{OUTPUT_PORT, Ratio}});
 	}
 
 	FClutch::FClutch(const float InMaxTorque, const float InInertia)

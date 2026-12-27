@@ -2,6 +2,9 @@
 
 #include "CirrovaContainerSolver1D.h"
 
+#include <cmath>
+#include <limits>
+
 namespace CirrovaContainer
 {
 	FSimulator::FSimulator()
@@ -134,11 +137,39 @@ namespace CirrovaContainer
 		return true;
 	}
 
+	bool FSimulator::WriteOmega(const FPortId Port, const float Omega)
+	{
+		if (!std::isfinite(Omega)) { return false; }
+		FPortPayload* Payload = PayloadValue.GetMutable(Port);
+		if (!Payload || Payload->Domain != EDomain::Rotational1D) { return false; }
+		Payload->AngularVelocity = Omega;
+		return true;
+	}
+
 	bool FSimulator::WriteTorque(const FPortId Port, const float Torque)
 	{
+		if (!std::isfinite(Torque)) { return false; }
 		FPortPayload* Payload = PayloadValue.GetMutable(Port);
 		if (!Payload || Payload->Domain != EDomain::Rotational1D) { return false; }
 		Payload->Torque = Torque;
+		return true;
+	}
+
+	bool FSimulator::AddTorque(const FPortId Port, const float Torque)
+	{
+		if (!std::isfinite(Torque)) { return false; }
+		FPortPayload* Payload = PayloadValue.GetMutable(Port);
+		if (!Payload || Payload->Domain != EDomain::Rotational1D) { return false; }
+		const float Current = std::isfinite(Payload->Torque) ? Payload->Torque : 0.0f;
+		const float Sum = Current + Torque;
+		if (std::isfinite(Sum))
+		{
+			Payload->Torque = Sum;
+		}
+		else
+		{
+			Payload->Torque = std::signbit(Sum) ? -std::numeric_limits<float>::max() : std::numeric_limits<float>::max();
+		}
 		return true;
 	}
 }
