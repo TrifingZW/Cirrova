@@ -180,17 +180,35 @@ void UCirrovaSchedulerSubsystem::Deinitialize()
 	Super::Deinitialize();
 }
 
-bool UCirrovaSchedulerSubsystem::RegisterVehicle(
-	UCirrovaVehicleComponent* Component,
-	TUniquePtr<FCirrovaVehicleRuntime> Runtime
-)
+bool UCirrovaSchedulerSubsystem::CanRegisterVehicle(
+	const UCirrovaVehicleComponent* Component,
+	const FCirrovaVehicleRuntime* Runtime
+) const
+{
+	return CanRegisterVehicleInternal(Component, Runtime, true);
+}
+
+bool UCirrovaSchedulerSubsystem::CanRegisterVehicleInternal(
+	const UCirrovaVehicleComponent* Component,
+	const FCirrovaVehicleRuntime* Runtime,
+	const bool bAllowRegisteredComponent
+) const
 {
 	if (!Component || !Runtime || !Runtime->Graph || !Runtime->Graph->Simulator || !AsyncCallback) { return false; }
 	if (NextVehicleId == MAX_int32) { return false; }
 	for (const FRegisteredVehicle& Existing : Vehicles)
 	{
-		if (Existing.Component.Get() == Component) { return false; }
+		if (Existing.Component.Get() == Component && !bAllowRegisteredComponent) { return false; }
 	}
+	return true;
+}
+
+bool UCirrovaSchedulerSubsystem::RegisterVehicle(
+	UCirrovaVehicleComponent* Component,
+	TUniquePtr<FCirrovaVehicleRuntime> Runtime
+)
+{
+	if (!CanRegisterVehicleInternal(Component, Runtime.Get(), false)) { return false; }
 
 	FRegisteredVehicle& Entry = Vehicles.AddDefaulted_GetRef();
 	Entry.Component = Component;

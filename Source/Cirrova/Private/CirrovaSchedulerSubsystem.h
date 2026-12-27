@@ -81,6 +81,12 @@ public:
 
 #pragma region API
 
+	// 只读预检：判断注销该组件的既有注册后能否成功注册；不移动运行态或修改注册表。
+	bool CanRegisterVehicle(
+		const UCirrovaVehicleComponent* Component,
+		const FCirrovaVehicleRuntime* Runtime
+	) const;
+
 	// 注册载具运行态；成功返回 true。运行态所有权转移给调度器。
 	bool RegisterVehicle(
 		UCirrovaVehicleComponent* Component,
@@ -139,6 +145,13 @@ private:
 
 	// 在游戏线程释放载具的全部原生悬挂约束；幂等。
 	void ReleaseSuspensionConstraints(FCirrovaVehicleRuntime& Runtime);
+
+	// 注册条件校验；bAllowRegisteredComponent 为真时允许同一组件的既有注册被替换。
+	bool CanRegisterVehicleInternal(
+		const UCirrovaVehicleComponent* Component,
+		const FCirrovaVehicleRuntime* Runtime,
+		bool bAllowRegisteredComponent
+	) const;
 
 	UCirrovaVehicleComponent* FindComponent(int32 Id) const;
 	FRegisteredVehicle* FindEntry(int32 Id);

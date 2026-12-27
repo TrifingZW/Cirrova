@@ -5587,6 +5587,13 @@ bool UCirrovaVehicleComponent::TryRebuildTopology(FString& OutError)
 		return false;
 	}
 
+	if (!Scheduler->CanRegisterVehicle(this, CandidateRuntime.Get()))
+	{
+		PendingWheelCarryStates.Reset();
+		OutError = TEXT("调度器当前无法注册新拓扑，已保留当前拓扑。");
+		return false;
+	}
+
 	// 驱动状态迁移（来自最近输出）。
 	if (bHasReceivedOutput)
 	{
@@ -5667,6 +5674,11 @@ bool UCirrovaVehicleComponent::TryRebuildTopology(FString& OutError)
 	{
 		PendingWheelCarryStates.Reset();
 		OutError = TEXT("新拓扑注册到调度器失败。");
+		UE_LOG(
+			LogCirrova,
+			Error,
+			TEXT("Cirrova 载具组件：拓扑重建预检通过但新运行态注册失败，已拆除物理状态。")
+		);
 		TeardownPhysics(true);
 		return false;
 	}
