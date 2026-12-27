@@ -8,7 +8,7 @@ namespace
 {
 #pragma region T11 悬挂模型
 
-	/** T11：对比基线悬挂与 P1.2 分向阻尼/刚度曲线/渐进限位/预载。 */
+	/** T11：对比基线悬挂与分向阻尼/刚度曲线/渐进限位/预载。 */
 	class FT11SuspensionModelScenario final : public FCirrovaTestScenario
 	{
 	public:
@@ -129,15 +129,15 @@ namespace
 			}
 
 			// 0.5 m：预载降低静态压缩；刚度曲线/渐进限位提高峰值载荷；分向回弹阻尼限制回弹速度。
-			AddCheck(Stats[1].FinalCompression < Stats[0].FinalCompression + 0.001f, TEXT("P1.2 预载未降低 0.5 m 落地的静态压缩"));
-			AddCheck(Stats[1].MaxCompression < Stats[0].MaxCompression + 0.001f, TEXT("P1.2 刚度曲线未限制 0.5 m 落地压缩"));
-			AddCheck(Stats[1].MaxLoad > Stats[0].MaxLoad, TEXT("P1.2 刚度曲线/预载未提高 0.5 m 落地峰值载荷"));
-			AddCheck(Stats[1].MaxReboundSpeed < Stats[0].MaxReboundSpeed * 1.3f + 0.05f, TEXT("P1.2 回弹阻尼未限制 0.5 m 落地回弹速度"));
+			AddCheck(Stats[1].FinalCompression < Stats[0].FinalCompression + 0.001f, TEXT("预载未降低 0.5 m 落地的静态压缩"));
+			AddCheck(Stats[1].MaxCompression < Stats[0].MaxCompression + 0.001f, TEXT("刚度曲线未限制 0.5 m 落地压缩"));
+			AddCheck(Stats[1].MaxLoad > Stats[0].MaxLoad, TEXT("刚度曲线/预载未提高 0.5 m 落地峰值载荷"));
+			AddCheck(Stats[1].MaxReboundSpeed < Stats[0].MaxReboundSpeed * 1.3f + 0.05f, TEXT("回弹阻尼未限制 0.5 m 落地回弹速度"));
 
 			// 2.0 m：两侧均应稳定且峰值有界。
-			AddCheck(Stats[3].MaxLoad < 70000.0f, FString::Printf(TEXT("P1.2 2.0 m 落地峰值载荷 %.0f N 过大"), Stats[3].MaxLoad));
+			AddCheck(Stats[3].MaxLoad < 70000.0f, FString::Printf(TEXT("2.0 m 落地峰值载荷 %.0f N 过大"), Stats[3].MaxLoad));
 
-			Complete(TEXT("P1.2 分向阻尼/刚度曲线/渐进限位/预载行为符合预期"));
+			Complete(TEXT("分向阻尼/刚度曲线/渐进限位/预载行为符合预期"));
 		}
 	};
 

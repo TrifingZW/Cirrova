@@ -6,6 +6,9 @@ public class CirrovaTests : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 
+		// 测试通过物理后边界头访问少量导出入口（Private/CirrovaPhysicsAdapter.h）。
+		PrivateIncludePaths.Add(System.IO.Path.Combine(ModuleDirectory, "..", "Cirrova", "Private"));
+
 		PublicDependencyModuleNames.AddRange(
 			[
 				"Core",

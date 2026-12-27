@@ -36,6 +36,7 @@ void FCirrovaTestScenario::Abort(const FString& Reason)
 
 void FCirrovaTestScenario::Pass(const FString& Summary)
 {
+	if (bFinished) { return; }
 	Result.Summary = Summary;
 	Result.bPassed = true;
 	Result.Duration = Elapsed;
@@ -44,6 +45,7 @@ void FCirrovaTestScenario::Pass(const FString& Summary)
 
 void FCirrovaTestScenario::Fail(const FString& Reason)
 {
+	if (bFinished) { return; }
 	if (!Reason.IsEmpty()) { AddFailure(Reason); }
 	Result.Summary = TEXT("存在失败项");
 	Result.bPassed = false;
@@ -53,6 +55,7 @@ void FCirrovaTestScenario::Fail(const FString& Reason)
 
 void FCirrovaTestScenario::AddFailure(const FString& Reason)
 {
+	if (bFinished) { return; }
 	Result.Failures.Add(Reason);
 	UE_LOG(LogCirrova, Warning, TEXT("Cirrova 测试：%s 失败项：%s"), *Result.Name, *Reason);
 }
@@ -69,6 +72,7 @@ void FCirrovaTestScenario::AddMetric(const FString& Name, const double Value)
 
 void FCirrovaTestScenario::Complete(const FString& PassSummary)
 {
+	if (bFinished) { return; }
 	if (Result.Failures.IsEmpty()) { Pass(PassSummary); }
 	else { Fail(TEXT("")); }
 }
@@ -158,6 +162,37 @@ void CirrovaTest::GetScenarioNames(TArray<FString>& OutNames)
 		TEXT("T80"),
 		TEXT("T81"),
 		TEXT("T82"),
+		TEXT("T83"),
+		TEXT("T84"),
+		TEXT("T85"),
+		TEXT("T86"),
+		TEXT("T87"),
+		TEXT("T88"),
+		TEXT("T89"),
+		TEXT("T90"),
+		TEXT("T91"),
+		TEXT("T92"),
+		TEXT("T93"),
+		TEXT("T94"),
+		TEXT("T95"),
+		TEXT("T96"),
+		TEXT("T97"),
+		TEXT("T98"),
+		TEXT("T99"),
+		TEXT("T100"),
+		TEXT("T101"),
+		TEXT("T102"),
+		TEXT("T103"),
+		TEXT("T104"),
+		TEXT("T105"),
+		TEXT("T106"),
+		TEXT("T107"),
+		TEXT("T108"),
+		TEXT("T109"),
+		TEXT("T110"),
+		TEXT("T111"),
+		TEXT("T112"),
+		TEXT("T113"),
 		TEXT("CORE")
 	};
 }
@@ -194,6 +229,8 @@ TUniquePtr<FCirrovaTestScenario> CirrovaTest::CreateScenario(const FString& Name
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateClusterScenario(Name)) { return Scenario; }
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateRaycastCacheScenario(Name)) { return Scenario; }
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateTrackerScenario(Name)) { return Scenario; }
+	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateJoltScenarioPart1(Name)) { return Scenario; }
+	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateJoltScenarioPart2(Name)) { return Scenario; }
 	return CreateModuleScenario(Name);
 }
 

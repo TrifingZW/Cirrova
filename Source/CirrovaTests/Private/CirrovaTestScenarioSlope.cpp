@@ -89,7 +89,7 @@ namespace
 				}
 
 				// 原生悬挂约束沿地面法线作用，在斜坡上已提供部分侧向支撑；
-				// P0 以零蠕滑为通过标准，轮胎侧向力仅作诊断记录。
+				// 以零蠕滑为通过标准，轮胎侧向力仅作诊断记录。
 				const float ExpectedLateralSum = 1000.0f * Gravity * FMath::Sin(Theta);
 				const float ExpectedUtilization = FMath::Tan(Theta);
 				const float MeanUtilization = UtilizationSum / 4.0f;
@@ -302,10 +302,10 @@ namespace
 					ForceSum += WheelStat.MeanLongitudinalForce;
 					MaxUtilization = FMath::Max(MaxUtilization, WheelStat.MaxUtilization);
 				}
-				// 等扭矩制动在载荷转移下会使前轮先达到局部摩擦上限；P0 以整车无持续加速滑移为准，
-				// 局部饱和作为诊断记录，制动分配优化留给 P1。
+				// 等扭矩制动在载荷转移下会使前轮先达到局部摩擦上限；以整车无持续加速滑移为准，
+				// 局部饱和作为诊断记录，制动分配优化留待后续优化。
 				AddMetric(VehicleMetricName(Index, TEXT("max_utilization")), MaxUtilization);
-				// 制动力由 1D 域与轮胎约束共同承担；P0 以无持续加速滑移、车轮不反转与零速为通过标准。
+				// 制动力由 1D 域与轮胎约束共同承担；以无持续加速滑移、车轮不反转与零速为通过标准。
 				AddMetric(VehicleMetricName(Index, TEXT("expected_long_force_n")), ExpectedForceSum);
 
 				AddMetric(VehicleMetricName(Index, TEXT("drift_downhill_m")), DriftDownhill);
@@ -455,7 +455,7 @@ namespace
 
 				if (!bEnforcedModes[Index])
 				{
-					// 射线组为对照组：只记录，不作为 P0 通过条件。
+					// 射线组为对照组：只记录，不作为通过条件。
 					continue;
 				}
 

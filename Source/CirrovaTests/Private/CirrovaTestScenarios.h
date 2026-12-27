@@ -3,7 +3,7 @@
 #include "CoreMinimal.h"
 #include "CirrovaTestHarness.h"
 
-/** P0 自动化测试场景基类。 */
+/** 自动化测试场景基类。 */
 class FCirrovaTestScenario
 {
 public:
@@ -79,5 +79,7 @@ namespace CirrovaTest
 	TUniquePtr<FCirrovaTestScenario> CreateClusterScenario(const FString& Name);
 	TUniquePtr<FCirrovaTestScenario> CreateRaycastCacheScenario(const FString& Name);
 	TUniquePtr<FCirrovaTestScenario> CreateTrackerScenario(const FString& Name);
+	TUniquePtr<FCirrovaTestScenario> CreateJoltScenarioPart1(const FString& Name);
+	TUniquePtr<FCirrovaTestScenario> CreateJoltScenarioPart2(const FString& Name);
 	TUniquePtr<FCirrovaTestScenario> CreateCoreSelfTestScenario();
 }

@@ -47,7 +47,7 @@ struct FCirrovaTestScenarioResult
 };
 
 /**
- * P0 自动化测试运行器：创建受控地面与载具，逐帧采样并输出 CSV/JSON。
+ * 自动化测试运行器：创建受控地面与载具，逐帧采样并输出 CSV/JSON。
  *
  * 采样使用游戏线程遥测快照；物理步进本身由 Chaos 与调度器驱动。
  */

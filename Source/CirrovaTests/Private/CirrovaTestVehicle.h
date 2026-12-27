@@ -66,6 +66,22 @@ struct FCirrovaTestVehicleSetup
 	// 测试用 Cluster Union 物理根（复合底盘：UClusterUnionComponent 根 + 盒体子件）。
 	bool bUseClusterUnionRoot = false;
 	TArray<FCirrovaModuleConfig> Modules;
+	// 扩展设置：默认值保持旧行为。
+	int32 SimulationVersion = 1;
+	int32 ActiveProbeInterval = 1;
+	int32 InactiveProbeInterval = 1;
+	int32 PredictionMaxAgeSteps = 0;
+	float MaxSlopeAngleDeg = 80.0f;
+	float CylinderConvexRadiusFraction = 0.1f;
+	int32 CylinderConvexSides = 12;
+	bool bOverrideGravity = false;
+	FVector GravityOverrideMps2 = FVector(0.0f, 0.0f, -9.8f);
+	bool bAllowPhysicsSleep = false;
+	bool bApplyWheelForceToGroundBody = false;
+	float GroundForceScale = 1.0f;
+	bool bTrackedVehicle = false;
+	TArray<FCirrovaTrackConfig> Tracks;
+	FCirrovaLeanAssistConfig LeanAssist;
 	// 测试自定义配置回调：在 PostInitializeComponents、组件 BeginPlay 前调用。
 	TFunction<void(UCirrovaVehicleComponent&)> CustomizeComponent;
 };
@@ -220,6 +236,51 @@ private:
 
 	UPROPERTY()
 	TArray<FCirrovaModuleConfig> Modules;
+
+	UPROPERTY()
+	int32 SimulationVersion = 1;
+
+	UPROPERTY()
+	int32 ActiveProbeInterval = 1;
+
+	UPROPERTY()
+	int32 InactiveProbeInterval = 1;
+
+	UPROPERTY()
+	int32 PredictionMaxAgeSteps = 0;
+
+	UPROPERTY()
+	float MaxSlopeAngleDeg = 80.0f;
+
+	UPROPERTY()
+	float CylinderConvexRadiusFraction = 0.1f;
+
+	UPROPERTY()
+	int32 CylinderConvexSides = 12;
+
+	UPROPERTY()
+	bool bOverrideGravity = false;
+
+	UPROPERTY()
+	FVector GravityOverrideMps2 = FVector(0.0f, 0.0f, -9.8f);
+
+	UPROPERTY()
+	bool bAllowPhysicsSleep = false;
+
+	UPROPERTY()
+	bool bApplyWheelForceToGroundBody = false;
+
+	UPROPERTY()
+	float GroundForceScale = 1.0f;
+
+	UPROPERTY()
+	bool bTrackedVehicle = false;
+
+	UPROPERTY()
+	TArray<FCirrovaTrackConfig> Tracks;
+
+	UPROPERTY()
+	FCirrovaLeanAssistConfig LeanAssist;
 
 	TFunction<void(UCirrovaVehicleComponent&)> CustomizeComponent;
 };

@@ -31,16 +31,22 @@ namespace
 
 	bool IsFiniteWheel(const FCirrovaWheelState& Wheel)
 	{
-		return FMath::IsFinite(Wheel.Omega)
+		return FMath::IsFinite(Wheel.MaxLength)
+			&& FMath::IsFinite(Wheel.Radius)
+			&& FMath::IsFinite(Wheel.Omega)
 			&& FMath::IsFinite(Wheel.SurfaceSpeed)
 			&& FMath::IsFinite(Wheel.EffectiveInertia)
 			&& FMath::IsFinite(Wheel.ConstraintWheelInverseMass)
+			&& FMath::IsFinite(Wheel.BrakeTorqueCapacity)
+			&& FMath::IsFinite(Wheel.SteeringAngleDegrees)
+			&& FMath::IsFinite(Wheel.ABSModulation)
 			&& FMath::IsFinite(Wheel.SuspensionLength)
 			&& FMath::IsFinite(Wheel.Compression)
 			&& FMath::IsFinite(Wheel.CompressionVelocity)
 			&& FMath::IsFinite(Wheel.SuspensionForce)
 			&& FMath::IsFinite(Wheel.AntiRollForce)
 			&& FMath::IsFinite(Wheel.NormalLoad)
+			&& FMath::IsFinite(Wheel.SuspensionConstraintLength)
 			&& FMath::IsFinite(Wheel.TireLongitudinalForce)
 			&& FMath::IsFinite(Wheel.TireLateralForce)
 			&& FMath::IsFinite(Wheel.WheelTorque)
@@ -63,12 +69,23 @@ namespace
 			&& FMath::IsFinite(Wheel.SlipRatio)
 			&& FMath::IsFinite(Wheel.SlipAngleDegrees)
 			&& FMath::IsFinite(Wheel.RelaxedSlipAngleDegrees)
+			&& FMath::IsFinite(Wheel.WheelAngleRad)
+			&& FMath::IsFinite(Wheel.SteeringTargetAngleDegrees)
+			&& FMath::IsFinite(Wheel.TCSModulation)
+			&& FMath::IsFinite(Wheel.EffectiveMassKg)
+			&& FMath::IsFinite(Wheel.SpringStiffnessNPerM)
+			&& FMath::IsFinite(Wheel.SpringDampingNsPerM)
 			&& IsFiniteVector(Wheel.ContactPoint)
 			&& IsFiniteVector(Wheel.ContactNormal)
 			&& IsFiniteVector(Wheel.LongitudinalAxis)
 			&& IsFiniteVector(Wheel.LateralAxis)
 			&& IsFiniteVector(Wheel.ContactVelocity)
-			&& IsFiniteVector(Wheel.GroundVelocity);
+			&& IsFiniteVector(Wheel.GroundVelocity)
+			&& IsFiniteVector(Wheel.SuspensionAxis)
+			&& IsFiniteVector(Wheel.WheelUpWorld)
+			&& IsFiniteVector(Wheel.WheelForwardWorld)
+			&& IsFiniteVector(Wheel.WheelSpinAxisWorld)
+			&& IsFiniteVector(Wheel.SuspensionForcePointWorld);
 	}
 
 	FString SanitizeFileStem(const FString& Name)
@@ -94,9 +111,9 @@ namespace
 
 bool FCirrovaTestVehicleSample::IsFinite() const
 {
-	if (!IsFiniteVector(Location) || !IsFiniteVector(Velocity)
+	if (!FMath::IsFinite(Time) || !IsFiniteVector(Location) || !IsFiniteVector(Velocity)
 		|| !IsFiniteVector(AngularVelocityDegrees) || !IsFiniteQuat(Rotation)
-		|| !FMath::IsFinite(EngineRPM))
+		|| !FMath::IsFinite(EngineRPM) || !FMath::IsFinite(SolverDeltaTime))
 	{
 		return false;
 	}
@@ -448,6 +465,13 @@ void FCirrovaTestHarness::WriteReport(
 		const TSharedPtr<FJsonObject> MetricObject = MakeShared<FJsonObject>();
 		for (const FCirrovaTestMetric& Metric : Result.Metrics)
 		{
+			if (!FMath::IsFinite(Metric.Value))
+			{
+				UE_LOG(LogCirrova, Warning, TEXT("Cirrova 测试：%s 指标 %s 非有限，JSON 中归零写入。"),
+					*Result.Name, *Metric.Name);
+				MetricObject->SetNumberField(Metric.Name, 0.0);
+				continue;
+			}
 			MetricObject->SetNumberField(Metric.Name, Metric.Value);
 		}
 		ScenarioObject->SetObjectField(TEXT("metrics"), MetricObject);
@@ -455,12 +479,18 @@ void FCirrovaTestHarness::WriteReport(
 	}
 	Root->SetArrayField(TEXT("scenarios"), ScenarioValues);
 
-	FJsonSerializer::Serialize(Root.ToSharedRef(), Writer);
+	if (!FJsonSerializer::Serialize(Root.ToSharedRef(), Writer))
+	{
+		UE_LOG(LogCirrova, Error, TEXT("Cirrova 测试：JSON 报告序列化失败。"));
+	}
 
-	FFileHelper::SaveStringToFile(Json, *JsonPath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+	if (!FFileHelper::SaveStringToFile(Json, *JsonPath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+	{
+		UE_LOG(LogCirrova, Error, TEXT("Cirrova 测试：无法写入 JSON 报告 %s。"), *JsonPath);
+	}
 
 	FString Summary;
-	Summary += TEXT("Cirrova P0 自动化验证\n");
+	Summary += TEXT("Cirrova 自动化验证\n");
 	Summary += FString::Printf(TEXT("生成时间：%s\n"), *FDateTime::Now().ToString(TEXT("%Y-%m-%d %H:%M:%S")));
 	Summary += FString::Printf(TEXT("总结果：%s\n\n"), bAllPassed ? TEXT("PASS") : TEXT("FAIL"));
 	for (const FCirrovaTestScenarioResult& Result : Results)
@@ -480,11 +510,15 @@ void FCirrovaTestHarness::WriteReport(
 		Summary += TEXT("\n");
 	}
 	Summary += TEXT("报告：") + JsonPath + TEXT("\n");
-	FFileHelper::SaveStringToFile(
+	const FString SummaryPath = FPaths::Combine(OutputDir, TEXT("summary.txt"));
+	if (!FFileHelper::SaveStringToFile(
 		Summary,
-		*FPaths::Combine(OutputDir, TEXT("summary.txt")),
+		*SummaryPath,
 		FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM
-	);
+	))
+	{
+		UE_LOG(LogCirrova, Error, TEXT("Cirrova 测试：无法写入摘要 %s。"), *SummaryPath);
+	}
 
 	UE_LOG(LogCirrova, Display, TEXT("Cirrova 测试：报告已写入 %s。"), *JsonPath);
 }

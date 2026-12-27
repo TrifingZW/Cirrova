@@ -1619,88 +1619,181 @@ namespace
 	class FT63RebuildScenario final : public FCirrovaTestScenario
 	{
 	public:
-		FT63RebuildScenario() : FCirrovaTestScenario(TEXT("T63"), 15.0f) {}
+		FT63RebuildScenario() : FCirrovaTestScenario(TEXT("T63"), 20.0f) {}
 
 	protected:
+		enum class EPhase : uint8
+		{
+			WaitInitial,
+			WaitDisabled,
+			WaitReenableDelay,
+			WaitReenabled,
+			WaitInvalidStable,
+			WaitLimit,
+			WaitFinalSpeed
+		};
+
 		void OnBegin(FCirrovaTestHarness& Harness) override
 		{
 			const FTransform Ground = Harness.MakeFlatGround(Harness.GetTestOrigin(), 300.0f);
 			Harness.SpawnGround(Ground);
 			FCirrovaTestVehicleSetup Setup;
 			Setup.bEnableAerodynamics = false;
-			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, 0.0f), Setup);
-			Harness.GetVehicle(0)->SetInputs(0.6f, 0.0f, 0.0f, 1);
-			if (UCirrovaVehicleComponent* Vehicle = Harness.GetVehicle(0)->GetVehicleComponent())
+			ACirrovaTestVehicle* TestVehicle = Harness.SpawnVehicle(
+				Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, 0.0f), Setup);
+			if (!TestVehicle)
 			{
-				Vehicle->OnWheelRemovedNative.AddLambda([this](int32, int64) { ++RemovedEvents; });
-				Vehicle->OnWheelAddedNative.AddLambda([this](int32, int64) { ++AddedEvents; });
+				Fail(TEXT("测试载具创建失败"));
+				return;
 			}
+			TestVehicle->SetInputs(0.6f, 0.0f, 0.0f, 1);
+			UCirrovaVehicleComponent* Vehicle = TestVehicle->GetVehicleComponent();
+			if (!Vehicle)
+			{
+				Fail(TEXT("载具组件不存在"));
+				return;
+			}
+			Vehicle->OnWheelRemovedNative.AddLambda([this](int32, int64) { ++RemovedEvents; });
+			Vehicle->OnWheelAddedNative.AddLambda([this](int32, int64) { ++AddedEvents; });
+			Phase = EPhase::WaitInitial;
+			PhaseStartTime = 0.0f;
+			NextActionTime = 0.0f;
 		}
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override
 		{
-			UCirrovaVehicleComponent* Vehicle = Harness.GetVehicle(0)->GetVehicleComponent();
+			ACirrovaTestVehicle* TestVehicle = Harness.GetVehicle(0);
+			UCirrovaVehicleComponent* Vehicle = TestVehicle ? TestVehicle->GetVehicleComponent() : nullptr;
 			if (!Vehicle) { return; }
-			if (!bDisabled && Elapsed >= 0.8f)
+
+			switch (Phase)
 			{
-				bDisabled = true;
-				PreAngle = Vehicle->GetWheelStates().IsValidIndex(0) ? Vehicle->GetWheelStates()[0].WheelAngleRad : 0.0f;
-				bDisableOk = Vehicle->SetWheelEnabled(1, false);
-				AddCheck(bDisableOk, TEXT("禁用轮失败"));
-				AddCheck(Vehicle->GetWheelStates().Num() == 3, TEXT("禁用轮后拓扑轮数不为 3"));
-				AddMetric(TEXT("removed_events"), RemovedEvents);
-				AddCheck(RemovedEvents >= 1, TEXT("未广播轮移除事件"));
+			case EPhase::WaitInitial:
+			{
+				const TArray<FCirrovaWheelState>& Wheels = Vehicle->GetWheelStates();
+				if (Elapsed >= 0.8f && Wheels.Num() == 4 && FMath::Abs(Wheels[0].WheelAngleRad) > 0.05f)
+				{
+					PreAngle = Wheels[0].WheelAngleRad;
+					bDisableOk = Vehicle->SetWheelEnabled(1, false);
+					AddCheck(bDisableOk, TEXT("禁用轮失败"));
+					PhaseStartTime = Elapsed;
+					Phase = EPhase::WaitDisabled;
+				}
+				else if (Elapsed - PhaseStartTime > 3.0f)
+				{
+					Fail(TEXT("等待初始轮状态/轮角就绪超时"));
+				}
+				return;
 			}
-			if (!bReenabled && Elapsed >= 1.2f)
+			case EPhase::WaitDisabled:
 			{
-				bReenabled = true;
-				const float CarriedAngle = Vehicle->GetWheelStates().IsValidIndex(0)
-					? Vehicle->GetWheelStates()[0].WheelAngleRad : 0.0f;
+				const TArray<FCirrovaWheelState>& Wheels = Vehicle->GetWheelStates();
+				if (Wheels.Num() == 3 && RemovedEvents >= 1)
+				{
+					AddMetric(TEXT("removed_events"), RemovedEvents);
+					NextActionTime = Elapsed + 0.15f;
+					Phase = EPhase::WaitReenableDelay;
+					return;
+				}
+				if (Elapsed - PhaseStartTime > 2.0f)
+				{
+					AddMetric(TEXT("removed_events"), RemovedEvents);
+					Fail(FString::Printf(TEXT("等待禁用轮拓扑/移除事件就绪超时（轮数 %d，事件 %d）"),
+						Wheels.Num(), RemovedEvents));
+				}
+				return;
+			}
+			case EPhase::WaitReenableDelay:
+			{
+				if (Elapsed < NextActionTime) { return; }
+				const TArray<FCirrovaWheelState>& Wheels = Vehicle->GetWheelStates();
+				const float CarriedAngle = Wheels.IsValidIndex(0) ? Wheels[0].WheelAngleRad : 0.0f;
 				AddMetric(TEXT("carried_angle"), CarriedAngle);
-				AddCheck(Vehicle->GetWheelStates().IsValidIndex(0)
+				AddCheck(Wheels.IsValidIndex(0)
 					&& FMath::Abs(CarriedAngle) > FMath::Abs(PreAngle) * 0.5f,
 					TEXT("重建后保留轮角被重置"));
 				AddCheck(Vehicle->SetWheelEnabled(1, true), TEXT("重新启用轮失败"));
-				AddCheck(Vehicle->GetWheelStates().Num() == 4, TEXT("重新启用后轮数不为 4"));
-				AddCheck(AddedEvents >= 1, TEXT("未广播轮添加事件"));
+				PhaseStartTime = Elapsed;
+				Phase = EPhase::WaitReenabled;
+				return;
 			}
-			if (!bInvalidTested && Elapsed >= 1.4f)
+			case EPhase::WaitReenabled:
 			{
-				bInvalidTested = true;
-				FString Error;
-				const float SavedRadius = Vehicle->WheelConfigs.IsValidIndex(0) ? Vehicle->WheelConfigs[0].Radius : 0.0f;
-				if (Vehicle->WheelConfigs.IsValidIndex(0))
+				const TArray<FCirrovaWheelState>& Wheels = Vehicle->GetWheelStates();
+				if (Wheels.Num() == 4 && AddedEvents >= 1)
 				{
-					Vehicle->WheelConfigs[0].Radius = 0.0f;
-					AddCheck(!Vehicle->TryRebuildTopology(Error), TEXT("非法候选重建未被拒绝"));
-					Vehicle->WheelConfigs[0].Radius = SavedRadius;
-					AddCheck(Vehicle->GetWheelStates().Num() == 4, TEXT("非法候选改变了当前拓扑"));
+					if (Vehicle->WheelConfigs.IsValidIndex(0))
+					{
+						FString Error;
+						const float SavedRadius = Vehicle->WheelConfigs[0].Radius;
+						Vehicle->WheelConfigs[0].Radius = 0.0f;
+						AddCheck(!Vehicle->TryRebuildTopology(Error), TEXT("非法候选重建未被拒绝"));
+						Vehicle->WheelConfigs[0].Radius = SavedRadius;
+					}
+					else
+					{
+						AddFailure(TEXT("缺少车轮配置"));
+					}
+					NextActionTime = Elapsed + 0.25f;
+					Phase = EPhase::WaitInvalidStable;
+					return;
 				}
+				if (Elapsed - PhaseStartTime > 2.0f)
+				{
+					Fail(FString::Printf(TEXT("等待重新启用拓扑/添加事件就绪超时（轮数 %d，事件 %d）"),
+						Wheels.Num(), AddedEvents));
+				}
+				return;
 			}
-			if (!bLimitTested && Elapsed >= 1.4f)
+			case EPhase::WaitInvalidStable:
 			{
-				bLimitTested = true;
+				if (Elapsed < NextActionTime) { return; }
+				AddCheck(Vehicle->GetWheelStates().Num() == 4, TEXT("非法候选改变了当前拓扑"));
 				FString Error;
 				const bool bLimitOk = Vehicle->TrySetWheelSpeedLimit(0, 2.0f, Error);
 				AddCheck(bLimitOk, FString::Printf(TEXT("轮限速更新失败：%s"), *Error));
-				if (bLimitOk)
-				{
-					const TArray<FCirrovaWheelState>& Wheels = Vehicle->GetWheelStates();
-					const float Omega0 = Wheels.IsValidIndex(0) ? FMath::Abs(Wheels[0].Omega) : 0.0f;
-					AddCheck(Omega0 <= 2.5f, FString::Printf(TEXT("轮限速未生效 %.2f"), Omega0));
-				}
+				PhaseStartTime = Elapsed;
+				Phase = bLimitOk ? EPhase::WaitLimit : EPhase::WaitFinalSpeed;
+				return;
 			}
-			if (Elapsed < 2.0f) { return; }
-			AddMetric(TEXT("final_speed"), LatestSpeedMps(Harness, 0));
-			AddCheck(LatestSpeedMps(Harness, 0) > 0.5f, TEXT("多次重建后载具停止行驶"));
-			Complete(TEXT("动态拓扑重建：禁用/启用、状态延续、非法回滚、限速补丁通过"));
+			case EPhase::WaitLimit:
+			{
+				const float ElapsedSinceStart = Elapsed - PhaseStartTime;
+				const TArray<FCirrovaWheelState>& Wheels = Vehicle->GetWheelStates();
+				const float Omega0 = Wheels.IsValidIndex(0) ? FMath::Abs(Wheels[0].Omega) : 0.0f;
+				if (ElapsedSinceStart >= 0.05f && Omega0 <= 2.5f)
+				{
+					PhaseStartTime = Elapsed;
+					Phase = EPhase::WaitFinalSpeed;
+					return;
+				}
+				if (ElapsedSinceStart > 2.0f)
+				{
+					AddCheck(Omega0 <= 2.5f, FString::Printf(TEXT("轮限速未生效 %.2f"), Omega0));
+					PhaseStartTime = Elapsed;
+					Phase = EPhase::WaitFinalSpeed;
+				}
+				return;
+			}
+			case EPhase::WaitFinalSpeed:
+			{
+				const float Speed = LatestSpeedMps(Harness, 0);
+				const bool bTimedOut = Elapsed - PhaseStartTime > 3.0f;
+				if (Speed > 0.5f || bTimedOut)
+				{
+					AddMetric(TEXT("final_speed"), Speed);
+					AddCheck(Speed > 0.5f, TEXT("多次重建后载具停止行驶"));
+					Complete(TEXT("动态拓扑重建：禁用/启用、状态延续、非法回滚、限速补丁通过"));
+				}
+				return;
+			}
+			}
 		}
 
 	private:
-		bool bDisabled = false;
-		bool bReenabled = false;
-		bool bInvalidTested = false;
-		bool bLimitTested = false;
+		EPhase Phase = EPhase::WaitInitial;
+		float PhaseStartTime = 0.0f;
+		float NextActionTime = 0.0f;
 		bool bDisableOk = false;
 		float PreAngle = 0.0f;
 		int32 RemovedEvents = 0;

@@ -47,7 +47,7 @@ void UCirrovaTestWorldSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 	UE_LOG(
 		LogCirrova,
 		Display,
-		TEXT("Cirrova 测试：开始自动化 P0，共 %d 个场景，输出 %s。"),
+		TEXT("Cirrova 测试：开始自动化测试，共 %d 个场景，输出 %s。"),
 		ScenarioQueue.Num(),
 		*OutputDir
 	);
@@ -62,6 +62,8 @@ void UCirrovaTestWorldSubsystem::Deinitialize()
 		GEngine->FixedFrameRate = SavedFixedFrameRate;
 		bAppliedFixedFrameRate = false;
 	}
+	// 先销毁场景对象（此时活动场景仍存活，可安全响应销毁期间广播的委托），再释放场景与夹具。
+	if (Harness) { Harness->DestroySpawned(); }
 	ActiveScenario.Reset();
 	Harness.Reset();
 	Super::Deinitialize();
@@ -72,6 +74,18 @@ void UCirrovaTestWorldSubsystem::Tick(const float DeltaTime)
 	if (!Harness || bFinishedAll) { return; }
 
 	TotalElapsed += DeltaTime;
+	if (TotalElapsed > MaxTotalSeconds)
+	{
+		UE_LOG(LogCirrova, Error, TEXT("Cirrova 测试：总执行时间超过 %.0f s，终止。"), MaxTotalSeconds);
+		if (ActiveScenario)
+		{
+			ActiveScenario->Abort(TEXT("总执行时间超出上限"));
+			FinishActiveScenario();
+		}
+		FinishAll();
+		return;
+	}
+
 	Harness->Tick(DeltaTime);
 
 	if (ActiveScenario)
@@ -96,17 +110,6 @@ void UCirrovaTestWorldSubsystem::Tick(const float DeltaTime)
 	{
 		CooldownRemaining -= DeltaTime;
 		if (CooldownRemaining <= 0.0f) { StartNextScenario(); }
-	}
-
-	if (TotalElapsed > MaxTotalSeconds && !bFinishedAll)
-	{
-		UE_LOG(LogCirrova, Error, TEXT("Cirrova 测试：总执行时间超过 %.0f s，终止。"), MaxTotalSeconds);
-		if (ActiveScenario)
-		{
-			ActiveScenario->Abort(TEXT("总执行时间超出上限"));
-			FinishActiveScenario();
-		}
-		FinishAll();
 	}
 }
 
@@ -137,6 +140,7 @@ void UCirrovaTestWorldSubsystem::ParseCommandLine()
 	}
 
 	FParse::Value(FCommandLine::Get(), TEXT("CirrovaTestOut="), OutputDir, false);
+	OutputDir.TrimStartAndEndInline();
 	if (OutputDir.IsEmpty())
 	{
 		OutputDir = FPaths::Combine(
@@ -151,7 +155,8 @@ void UCirrovaTestWorldSubsystem::ParseCommandLine()
 	bQuitWhenDone = ExitOnFinish != 0;
 
 	float MaxSeconds = 0.0f;
-	if (FParse::Value(FCommandLine::Get(), TEXT("CirrovaTestMaxSeconds="), MaxSeconds) && MaxSeconds > 0.0f)
+	if (FParse::Value(FCommandLine::Get(), TEXT("CirrovaTestMaxSeconds="), MaxSeconds)
+		&& FMath::IsFinite(MaxSeconds) && MaxSeconds > 0.0f)
 	{
 		MaxTotalSeconds = MaxSeconds;
 	}
@@ -161,6 +166,7 @@ void UCirrovaTestWorldSubsystem::ParseCommandLine()
 	for (FString Token : Tokens)
 	{
 		Token.TrimStartAndEndInline();
+		if (Token.IsEmpty()) { continue; }
 		Token.ToUpperInline();
 		if (Token == TEXT("ALL") || Token == TEXT("*"))
 		{
@@ -242,6 +248,7 @@ void UCirrovaTestWorldSubsystem::FinishAll()
 	if (bFinishedAll || !Harness) { return; }
 	bFinishedAll = true;
 
+	Harness->EndCase();
 	Harness->DestroySpawned();
 	bool bAllPassed = Results.Num() == ScenarioQueue.Num();
 	for (const FCirrovaTestScenarioResult& Result : Results) { bAllPassed &= Result.bPassed; }
@@ -266,6 +273,6 @@ void UCirrovaTestWorldSubsystem::RequestExitIfConfigured(const bool bAllPassed) 
 {
 	if (!bQuitWhenDone) { return; }
 
-	GLog->Flush();
+	if (GLog) { GLog->Flush(); }
 	FPlatformMisc::RequestExitWithStatus(false, bAllPassed ? 0 : 1);
 }

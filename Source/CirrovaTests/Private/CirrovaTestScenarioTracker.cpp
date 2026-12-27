@@ -1,6 +1,7 @@
 #include "CirrovaTestScenarios.h"
 
 #include "CirrovaClusterUnionPartTracker.h"
+#include "CirrovaPhysicsAdapter.h"
 #include "CirrovaTestVehicle.h"
 #include "CirrovaVehicleComponent.h"
 #include "Components/BoxComponent.h"
@@ -8,7 +9,6 @@
 #include "GameFramework/Actor.h"
 #include "HAL/IConsoleManager.h"
 #include "PhysicsEngine/BodyInstance.h"
-#include "Runtime/Experimental/Chaos/Private/Chaos/PhysicsObjectInternal.h"
 
 namespace
 {
@@ -82,10 +82,7 @@ namespace
 		Box->SetPhysicsLinearVelocity(FVector::ZeroVector);
 		Box->SetPhysicsAngularVelocityInDegrees(FVector::ZeroVector);
 		// 单粒子物理对象的 BodyIndex 默认为 INDEX_NONE；AddComponentToCluster 按该索引归档子件。
-		if (Chaos::FPhysicsObject* Object = Box->GetPhysicsObjectById(0))
-		{
-			Object->SetBodyIndex(0);
-		}
+		FCirrovaPhysicsAdapter::SetPrimitivePhysicsObjectBodyIndex(Box, 0);
 		Root->AddComponentToCluster(Box, {0}, true);
 		return Box;
 	}

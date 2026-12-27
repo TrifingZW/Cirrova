@@ -1,8 +1,8 @@
 #include "CirrovaTestVehicle.h"
 
+#include "CirrovaPhysicsAdapter.h"
 #include "Components/BoxComponent.h"
 #include "PhysicsEngine/BodyInstance.h"
-#include "Runtime/Experimental/Chaos/Private/Chaos/PhysicsObjectInternal.h"
 
 float UCirrovaTestClusterUnionComponent::GetMass() const
 {
@@ -65,7 +65,7 @@ void ACirrovaTestVehicle::PostInitializeComponents()
 	Vehicle->DriveLayout = DriveLayout;
 	Vehicle->WheelProbeMode = ProbeMode;
 	Vehicle->bUseNativeSuspension = bUseNativeSuspension;
-	Vehicle->bAllowPhysicsSleep = false;
+	Vehicle->bAllowPhysicsSleep = bAllowPhysicsSleep;
 	Vehicle->TireRelaxationLength = TireRelaxationLength;
 	Vehicle->TireLateralFrictionScale = TireLateralFrictionScale;
 	Vehicle->TireStaticFrictionScale = TireStaticFrictionScale;
@@ -88,6 +88,20 @@ void ACirrovaTestVehicle::PostInitializeComponents()
 	Vehicle->bEnableTorqueVectoring = bEnableTorqueVectoring;
 	Vehicle->TorqueVectoringStrength = TorqueVectoringStrength;
 	Vehicle->Modules = Modules;
+	Vehicle->SimulationVersion = SimulationVersion;
+	Vehicle->ActiveProbeInterval = ActiveProbeInterval;
+	Vehicle->InactiveProbeInterval = InactiveProbeInterval;
+	Vehicle->PredictionMaxAgeSteps = PredictionMaxAgeSteps;
+	Vehicle->MaxSlopeAngleDeg = MaxSlopeAngleDeg;
+	Vehicle->CylinderConvexRadiusFraction = CylinderConvexRadiusFraction;
+	Vehicle->CylinderConvexSides = CylinderConvexSides;
+	Vehicle->bOverrideGravity = bOverrideGravity;
+	Vehicle->GravityOverrideMps2 = GravityOverrideMps2;
+	Vehicle->bApplyWheelForceToGroundBody = bApplyWheelForceToGroundBody;
+	Vehicle->GroundForceScale = GroundForceScale;
+	Vehicle->bTrackedVehicle = bTrackedVehicle;
+	Vehicle->Tracks = Tracks;
+	Vehicle->LeanAssist = LeanAssist;
 
 	if (bUseBaselineSuspension)
 	{
@@ -159,6 +173,21 @@ void ACirrovaTestVehicle::Configure(const FCirrovaTestVehicleSetup& InSetup)
 	TorqueVectoringStrength = InSetup.TorqueVectoringStrength;
 	bUseClusterUnionRoot = InSetup.bUseClusterUnionRoot;
 	Modules = InSetup.Modules;
+	SimulationVersion = InSetup.SimulationVersion;
+	ActiveProbeInterval = InSetup.ActiveProbeInterval;
+	InactiveProbeInterval = InSetup.InactiveProbeInterval;
+	PredictionMaxAgeSteps = InSetup.PredictionMaxAgeSteps;
+	MaxSlopeAngleDeg = InSetup.MaxSlopeAngleDeg;
+	CylinderConvexRadiusFraction = InSetup.CylinderConvexRadiusFraction;
+	CylinderConvexSides = InSetup.CylinderConvexSides;
+	bOverrideGravity = InSetup.bOverrideGravity;
+	GravityOverrideMps2 = InSetup.GravityOverrideMps2;
+	bAllowPhysicsSleep = InSetup.bAllowPhysicsSleep;
+	bApplyWheelForceToGroundBody = InSetup.bApplyWheelForceToGroundBody;
+	GroundForceScale = InSetup.GroundForceScale;
+	bTrackedVehicle = InSetup.bTrackedVehicle;
+	Tracks = InSetup.Tracks;
+	LeanAssist = InSetup.LeanAssist;
 	CustomizeComponent = InSetup.CustomizeComponent;
 
 	if (bUseClusterUnionRoot)
@@ -269,10 +298,7 @@ void ACirrovaTestVehicle::AddClusterBoxesToCluster()
 	{
 		if (!Box) { continue; }
 		// 单粒子物理对象的 BodyIndex 默认为 INDEX_NONE；AddComponentToCluster 按该索引归档子件。
-		if (Chaos::FPhysicsObject* Object = Box->GetPhysicsObjectById(0))
-		{
-			Object->SetBodyIndex(0);
-		}
+		FCirrovaPhysicsAdapter::SetPrimitivePhysicsObjectBodyIndex(Box, 0);
 		ClusterRoot->AddComponentToCluster(Box, {0}, true);
 	}
 

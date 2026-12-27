@@ -1,10 +1,10 @@
 #include "CirrovaTestScenarios.h"
 
 #include "CirrovaNetworkPhysics.h"
+#include "CirrovaPhysicsAdapter.h"
 #include "CirrovaTestSupport.h"
 #include "CirrovaTestVehicle.h"
 #include "CirrovaVehicleComponent.h"
-#include "Chaos/Framework/PhysicsSolverBase.h"
 #include "PhysicsEngine/PhysicsSettings.h"
 
 namespace
@@ -66,12 +66,27 @@ namespace
 	{
 		OutFirstDifference.Reset();
 		OutMaxDifference = 0.0f;
+		const uint32 TireTypeHash = CirrovaNetworkTypeHash(TEXT("Cirrova.TireConstraintState"));
+		const uint32 StabilityTypeHash = CirrovaNetworkTypeHash(TEXT("Cirrova.StabilityState"));
+		const uint32 SolverTypeHash = CirrovaNetworkTypeHash(TEXT("Cirrova.SolverRows"));
 		for (const FCirrovaNetworkStateRecord& Record : Reference.Records)
 		{
+			// 步内求解冲量类新记录由 T103 验证，旧回归只比较跨时刻稳定记录。
+			if (Record.TypeHash == TireTypeHash
+				|| Record.TypeHash == StabilityTypeHash
+				|| Record.TypeHash == SolverTypeHash)
+			{
+				continue;
+			}
+			const int32 MaxValues = static_cast<int32>(FCirrovaNetworkLimits::MaxValuesPerUnit);
 			const FCirrovaNetworkStateRecord* Match = nullptr;
 			for (const FCirrovaNetworkStateRecord& Candidate : Other.Records)
 			{
-				if (Candidate.KeyHash == Record.KeyHash) { Match = &Candidate; break; }
+				if (Candidate.KeyHash == Record.KeyHash && Candidate.TypeHash == Record.TypeHash)
+				{
+					Match = &Candidate;
+					break;
+				}
 			}
 			if (!Match)
 			{
@@ -81,7 +96,7 @@ namespace
 				}
 				return false;
 			}
-			if (Match->FieldCount != Record.FieldCount)
+			if (Match->FieldCount != Record.FieldCount || Record.FieldCount > MaxValues || Match->FieldCount > MaxValues)
 			{
 				if (OutFirstDifference.IsEmpty())
 				{
@@ -578,7 +593,7 @@ namespace
 			GroundTransform = Ground;
 			OriginalPredictionSetting = UPhysicsSettings::Get()->PhysicsPrediction.bEnablePhysicsPrediction;
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f), Setup);
-			PredictionEnabled = Chaos::FPhysicsSolverBase::IsNetworkPhysicsPredictionEnabled();
+			PredictionEnabled = FCirrovaPhysicsAdapter::IsNetworkPhysicsPredictionEnabled();
 		}
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override
