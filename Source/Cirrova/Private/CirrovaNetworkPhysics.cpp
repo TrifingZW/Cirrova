@@ -1522,7 +1522,16 @@ void RegisterCirrovaNetworkBridge(const UActorComponent* Owner, const TSharedPtr
 		return;
 	}
 	FScopeLock Lock(&CirrovaNetworkPrivate::GetBridgeRegistryLock());
-	CirrovaNetworkPrivate::GetBridgeRegistry().Add(Owner, Bridge);
+	TMap<const UActorComponent*, TSharedPtr<FCirrovaNetworkBridge>>& Registry =
+		CirrovaNetworkPrivate::GetBridgeRegistry();
+	if (TSharedPtr<FCirrovaNetworkBridge>* Existing = Registry.Find(Owner))
+	{
+		*Existing = Bridge;
+	}
+	else
+	{
+		Registry.Add(Owner, Bridge);
+	}
 }
 
 void UnregisterCirrovaNetworkBridge(const UActorComponent* Owner)
@@ -1702,9 +1711,8 @@ void FCirrovaNetworkInputs::MergeData(const FNetworkPhysicsData& FromData)
 void FCirrovaNetworkInputs::DecayData(const float DecayAmount)
 {
 	using namespace CirrovaNetworkPrivate;
-	const float Scale = FMath::IsFinite(DecayAmount)
-		? 1.0f - FMath::Clamp(DecayAmount, 0.0f, 1.0f)
-		: 1.0f;
+	if (!FMath::IsFinite(DecayAmount) || DecayAmount <= 0.0f) { return; }
+	const float Scale = 1.0f - FMath::Clamp(DecayAmount, 0.0f, 1.0f);
 	Control.Throttle = ScaleFinite(Control.Throttle, Scale);
 	Control.Steering = ScaleFinite(Control.Steering, Scale);
 	Control.Brake = ScaleFinite(Control.Brake, Scale);
@@ -2435,6 +2443,7 @@ bool CirrovaFindNetworkStateRecord(const FCirrovaNetworkState& State, const uint
 
 void CirrovaSetNetworkStateRecord(FCirrovaNetworkState& State, const FCirrovaNetworkStateRecord& Record)
 {
+	CirrovaNetworkPrivate::SanitizeStateRecords(State.Records);
 	FCirrovaNetworkStateRecord Cleaned = Record;
 	const int32 FieldCount = FMath::Clamp(
 		static_cast<int32>(Cleaned.FieldCount),

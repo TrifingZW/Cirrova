@@ -197,8 +197,10 @@ namespace
 
 		void WriteFloat(const float Value)
 		{
+			// ±0 归一化为同一载荷表示，与 JSON 文本规范化一致。
+			const float Canonical = (Value == 0.0f) ? 0.0f : Value;
 			uint32 Bits = 0;
-			FMemory::Memcpy(&Bits, &Value, sizeof(Bits));
+			FMemory::Memcpy(&Bits, &Canonical, sizeof(Bits));
 			WriteU32(Bits);
 		}
 	};
@@ -2109,6 +2111,66 @@ bool ValidateResolvedSettings(const FCirrovaResolvedVehicleSettings& Settings, F
 	{
 		AddError(FString::Printf(TEXT("Vehicle.Tracks: 履带数量 %d 超出上限"), Settings.Tracks.Num()));
 	}
+	TSet<int32> TrackStableIds;
+	TSet<int32> CoveredConfigIndices;
+	for (int32 TrackIndex = 0; TrackIndex < Settings.Tracks.Num(); ++TrackIndex)
+	{
+		const FCirrovaTrackConfig& Track = Settings.Tracks[TrackIndex];
+		const int32 StableId = Track.StableId >= 0 ? Track.StableId : TrackIndex;
+		if (TrackStableIds.Contains(StableId))
+		{
+			AddError(FString::Printf(TEXT("Vehicle.Tracks[%d].StableId: 稳定标识 %d 重复"), TrackIndex, StableId));
+		}
+		TrackStableIds.Add(StableId);
+		if (static_cast<uint8>(Track.TrackSide) > 1)
+		{
+			AddError(FString::Printf(TEXT("Vehicle.Tracks[%d].TrackSide: 枚举值无效"), TrackIndex));
+		}
+		if (Track.WheelIndices.Num() > CirrovaSettingsMaxWheelIndices)
+		{
+			AddError(FString::Printf(TEXT("Vehicle.Tracks[%d].WheelIndices: 数量 %d 超出上限"),
+				TrackIndex, Track.WheelIndices.Num()));
+		}
+		if (!FMath::IsFinite(Track.InertiaKgM2) || Track.InertiaKgM2 < 0.0f
+			|| !FMath::IsFinite(Track.AngularDamping) || Track.AngularDamping < 0.0f
+			|| !FMath::IsFinite(Track.MaxBrakeTorqueNm) || Track.MaxBrakeTorqueNm < 0.0f
+			|| !FMath::IsFinite(Track.DifferentialRatio) || Track.DifferentialRatio <= 0.0f)
+		{
+			AddError(FString::Printf(TEXT("Vehicle.Tracks[%d]: 惯量/阻尼/制动/差速比参数无效"), TrackIndex));
+		}
+		const ECirrovaTrackSide ExpectedSide = TrackIndex == 0
+			? ECirrovaTrackSide::Left : ECirrovaTrackSide::Right;
+		if (Settings.bTrackedVehicle)
+		{
+			if (Track.TrackSide != ExpectedSide)
+			{
+				AddError(FString::Printf(TEXT("Vehicle.Tracks[%d].TrackSide: 与数组位置不一致"), TrackIndex));
+			}
+			if (Track.WheelIndices.IsEmpty())
+			{
+				AddError(FString::Printf(TEXT("Vehicle.Tracks[%d].WheelIndices: 不能为空"), TrackIndex));
+			}
+		}
+		bool bDrivenInList = false;
+		for (const int32 ConfigIndex : Track.WheelIndices)
+		{
+			if (Settings.Wheels.IndexOfByPredicate([ConfigIndex](const FCirrovaResolvedWheelSettings& Wheel)
+				{ return Wheel.ConfigIndex == ConfigIndex; }) == INDEX_NONE)
+			{
+				AddError(FString::Printf(TEXT("Vehicle.Tracks[%d].WheelIndices: 配置索引 %d 不存在"), TrackIndex, ConfigIndex));
+			}
+			if (CoveredConfigIndices.Contains(ConfigIndex))
+			{
+				AddError(FString::Printf(TEXT("Vehicle.Tracks[%d].WheelIndices: 配置索引 %d 被重复引用"), TrackIndex, ConfigIndex));
+			}
+			CoveredConfigIndices.Add(ConfigIndex);
+			if (ConfigIndex == Track.DrivenWheelIndex) { bDrivenInList = true; }
+		}
+		if (Settings.bTrackedVehicle && !bDrivenInList)
+		{
+			AddError(FString::Printf(TEXT("Vehicle.Tracks[%d].DrivenWheelIndex: 主动轮不在 WheelIndices 内"), TrackIndex));
+		}
+	}
 	if (Settings.bTrackedVehicle)
 	{
 		if (!Settings.Axles.IsEmpty())
@@ -2118,59 +2180,6 @@ bool ValidateResolvedSettings(const FCirrovaResolvedVehicleSettings& Settings, F
 		if (Settings.Tracks.Num() != 2)
 		{
 			AddError(FString::Printf(TEXT("Vehicle.Tracks: 履带载具需要恰好 2 条履带（当前 %d）"), Settings.Tracks.Num()));
-		}
-		TSet<int32> TrackStableIds;
-		TSet<int32> CoveredConfigIndices;
-		for (int32 TrackIndex = 0; TrackIndex < Settings.Tracks.Num(); ++TrackIndex)
-		{
-			const FCirrovaTrackConfig& Track = Settings.Tracks[TrackIndex];
-			const int32 StableId = Track.StableId >= 0 ? Track.StableId : TrackIndex;
-			if (TrackStableIds.Contains(StableId))
-			{
-				AddError(FString::Printf(TEXT("Vehicle.Tracks[%d].StableId: 稳定标识 %d 重复"), TrackIndex, StableId));
-			}
-			TrackStableIds.Add(StableId);
-			if (Track.WheelIndices.Num() > CirrovaSettingsMaxWheelIndices)
-			{
-				AddError(FString::Printf(TEXT("Vehicle.Tracks[%d].WheelIndices: 数量 %d 超出上限"),
-					TrackIndex, Track.WheelIndices.Num()));
-			}
-			const ECirrovaTrackSide ExpectedSide = TrackIndex == 0
-				? ECirrovaTrackSide::Left : ECirrovaTrackSide::Right;
-			if (Track.TrackSide != ExpectedSide)
-			{
-				AddError(FString::Printf(TEXT("Vehicle.Tracks[%d].TrackSide: 与数组位置不一致"), TrackIndex));
-			}
-			if (Track.WheelIndices.IsEmpty())
-			{
-				AddError(FString::Printf(TEXT("Vehicle.Tracks[%d].WheelIndices: 不能为空"), TrackIndex));
-			}
-			bool bDrivenInList = false;
-			for (const int32 ConfigIndex : Track.WheelIndices)
-			{
-				if (Settings.Wheels.IndexOfByPredicate([ConfigIndex](const FCirrovaResolvedWheelSettings& Wheel)
-					{ return Wheel.ConfigIndex == ConfigIndex; }) == INDEX_NONE)
-				{
-					AddError(FString::Printf(TEXT("Vehicle.Tracks[%d].WheelIndices: 配置索引 %d 不存在"), TrackIndex, ConfigIndex));
-				}
-				if (CoveredConfigIndices.Contains(ConfigIndex))
-				{
-					AddError(FString::Printf(TEXT("Vehicle.Tracks[%d].WheelIndices: 配置索引 %d 被重复引用"), TrackIndex, ConfigIndex));
-				}
-				CoveredConfigIndices.Add(ConfigIndex);
-				if (ConfigIndex == Track.DrivenWheelIndex) { bDrivenInList = true; }
-			}
-			if (!bDrivenInList)
-			{
-				AddError(FString::Printf(TEXT("Vehicle.Tracks[%d].DrivenWheelIndex: 主动轮不在 WheelIndices 内"), TrackIndex));
-			}
-			if (!FMath::IsFinite(Track.InertiaKgM2) || Track.InertiaKgM2 < 0.0f
-				|| !FMath::IsFinite(Track.AngularDamping) || Track.AngularDamping < 0.0f
-				|| !FMath::IsFinite(Track.MaxBrakeTorqueNm) || Track.MaxBrakeTorqueNm < 0.0f
-				|| !FMath::IsFinite(Track.DifferentialRatio) || Track.DifferentialRatio <= 0.0f)
-			{
-				AddError(FString::Printf(TEXT("Vehicle.Tracks[%d]: 惯量/阻尼/制动/差速比参数无效"), TrackIndex));
-			}
 		}
 		for (const FCirrovaResolvedWheelSettings& Wheel : Settings.Wheels)
 		{
@@ -2213,6 +2222,10 @@ bool ValidateResolvedSettings(const FCirrovaResolvedVehicleSettings& Settings, F
 		{
 			AddError(FString::Printf(TEXT("%s.ConfigIndex: 必须为非负整数"), *Prefix));
 		}
+		else if (Wheel.ConfigIndex >= Settings.Wheels.Num())
+		{
+			AddError(FString::Printf(TEXT("%s.ConfigIndex: 超出车轮数量 %d"), *Prefix, Settings.Wheels.Num()));
+		}
 		if (Wheel.StableId < 0)
 		{
 			AddError(FString::Printf(TEXT("%s.StableId: 必须为非负整数"), *Prefix));
@@ -2234,6 +2247,10 @@ bool ValidateResolvedSettings(const FCirrovaResolvedVehicleSettings& Settings, F
 			|| !FMath::IsFinite(Wheel.SpringSettings.DampingPerMass))
 		{
 			AddError(FString::Printf(TEXT("%s.SpringSettings: 弹簧各模式参数字段必须为有限值"), *Prefix));
+		}
+		else if (Wheel.SpringSettings.StiffnessNPerM < 0.0f || Wheel.SpringSettings.DampingNsPerM < 0.0f)
+		{
+			AddError(FString::Printf(TEXT("%s.SpringSettings: 刚度与阻尼必须为非负值"), *Prefix));
 		}
 
 		const int32 ModeValue = static_cast<int32>(static_cast<uint8>(Wheel.SpringSettings.Mode));
@@ -2507,6 +2524,14 @@ bool ValidateResolvedSettings(const FCirrovaResolvedVehicleSettings& Settings, F
 	ValidateCurvePoints(TEXT("EngineTorqueCurve"), Settings.EngineTorqueCurve);
 	ValidateCurvePoints(TEXT("EngineBrakingCurve"), Settings.EngineBrakingCurve);
 	ValidateCurvePoints(TEXT("SpeedSteeringCurve"), Settings.SpeedSteeringCurve);
+	for (int32 PointIndex = 1; PointIndex < static_cast<int32>(Settings.SpeedSteeringCurve.Points.size()); ++PointIndex)
+	{
+		if (!(Settings.SpeedSteeringCurve.Points[static_cast<size_t>(PointIndex)].X
+			> Settings.SpeedSteeringCurve.Points[static_cast<size_t>(PointIndex - 1)].X))
+		{
+			AddError(FString::Printf(TEXT("Vehicle.SpeedSteeringCurve[%d]: X 必须严格递增"), PointIndex));
+		}
+	}
 
 	if (Errors.IsEmpty())
 	{
@@ -2752,29 +2777,29 @@ bool DecodeSettingsRecord(
 	{
 		return false;
 	}
-	uint8 J2BoolByte = 0;
+	uint8 FlagByte = 0;
 	if (!VehicleReader.ReadU16(FieldId) || !VehicleReader.ReadU16(FieldSize)
 		|| FieldId != CirrovaSettingsVehicleFieldFrictionCombine || FieldSize != 1
-		|| !VehicleReader.ReadU8(J2BoolByte)) { OutError = TEXT("读取摩擦合成策略失败"); return false; }
-	OutSettings.FrictionCombinePolicy = static_cast<ECirrovaFrictionCombinePolicy>(J2BoolByte);
+		|| !VehicleReader.ReadU8(FlagByte)) { OutError = TEXT("读取摩擦合成策略失败"); return false; }
+	OutSettings.FrictionCombinePolicy = static_cast<ECirrovaFrictionCombinePolicy>(FlagByte);
 	if (!VehicleReader.ReadU16(FieldId) || !VehicleReader.ReadU16(FieldSize)
 		|| FieldId != CirrovaSettingsVehicleFieldTwoBodyTire || FieldSize != 1
-		|| !VehicleReader.ReadU8(J2BoolByte)) { OutError = TEXT("读取两体轮胎开关失败"); return false; }
-	if (J2BoolByte > 1) { OutError = TEXT("两体轮胎开关非法"); return false; }
-	OutSettings.bUseTwoBodyTireConstraint = J2BoolByte != 0;
+		|| !VehicleReader.ReadU8(FlagByte)) { OutError = TEXT("读取两体轮胎开关失败"); return false; }
+	if (FlagByte > 1) { OutError = TEXT("两体轮胎开关非法"); return false; }
+	OutSettings.bUseTwoBodyTireConstraint = FlagByte != 0;
 	if (!VehicleReader.ReadU16(FieldId) || !VehicleReader.ReadU16(FieldSize)
 		|| FieldId != CirrovaSettingsVehicleFieldSleepGating || FieldSize != 1
-		|| !VehicleReader.ReadU8(J2BoolByte)) { OutError = TEXT("读取休眠门控开关失败"); return false; }
-	if (J2BoolByte > 1) { OutError = TEXT("休眠门控开关非法"); return false; }
-	OutSettings.bUseSleepGating = J2BoolByte != 0;
+		|| !VehicleReader.ReadU8(FlagByte)) { OutError = TEXT("读取休眠门控开关失败"); return false; }
+	if (FlagByte > 1) { OutError = TEXT("休眠门控开关非法"); return false; }
+	OutSettings.bUseSleepGating = FlagByte != 0;
 	if (!VehicleReader.ReadU16(FieldId) || !VehicleReader.ReadU16(FieldSize)
 		|| FieldId != CirrovaSettingsVehicleFieldSleepWheelOmega || FieldSize != 4
 		|| !VehicleReader.ReadFloat(OutSettings.SleepWheelOmegaThresholdRadPerSec)) { OutError = TEXT("读取休眠轮速阈值失败"); return false; }
 	if (!VehicleReader.ReadU16(FieldId) || !VehicleReader.ReadU16(FieldSize)
 		|| FieldId != CirrovaSettingsVehicleFieldImplicitIsland || FieldSize != 1
-		|| !VehicleReader.ReadU8(J2BoolByte)) { OutError = TEXT("读取隐式求解开关失败"); return false; }
-	if (J2BoolByte > 1) { OutError = TEXT("隐式求解开关非法"); return false; }
-	OutSettings.bUseImplicitIslandSolve = J2BoolByte != 0;
+		|| !VehicleReader.ReadU8(FlagByte)) { OutError = TEXT("读取隐式求解开关失败"); return false; }
+	if (FlagByte > 1) { OutError = TEXT("隐式求解开关非法"); return false; }
+	OutSettings.bUseImplicitIslandSolve = FlagByte != 0;
 	if (!VehicleReader.ReadU16(FieldId) || !VehicleReader.ReadU16(FieldSize)
 		|| FieldId != CirrovaSettingsVehicleFieldClutchReleaseTime || FieldSize != 4
 		|| !VehicleReader.ReadFloat(OutSettings.ClutchReleaseTime)) { OutError = TEXT("读取离合释放时间失败"); return false; }
@@ -2783,9 +2808,9 @@ bool DecodeSettingsRecord(
 		|| !VehicleReader.ReadFloat(OutSettings.ShiftLatencyTime)) { OutError = TEXT("读取换挡延迟时间失败"); return false; }
 	if (!VehicleReader.ReadU16(FieldId) || !VehicleReader.ReadU16(FieldSize)
 		|| FieldId != CirrovaSettingsVehicleFieldShiftGates || FieldSize != 1
-		|| !VehicleReader.ReadU8(J2BoolByte)) { OutError = TEXT("读取升挡门控开关失败"); return false; }
-	if (J2BoolByte > 1) { OutError = TEXT("升挡门控开关非法"); return false; }
-	OutSettings.bUseShiftGates = J2BoolByte != 0;
+		|| !VehicleReader.ReadU8(FlagByte)) { OutError = TEXT("读取升挡门控开关失败"); return false; }
+	if (FlagByte > 1) { OutError = TEXT("升挡门控开关非法"); return false; }
+	OutSettings.bUseShiftGates = FlagByte != 0;
 	if (!VehicleReader.ReadU16(FieldId) || !VehicleReader.ReadU16(FieldSize)
 		|| FieldId != CirrovaSettingsVehicleFieldShiftSlipThreshold || FieldSize != 4
 		|| !VehicleReader.ReadFloat(OutSettings.ShiftUpSlipGateThreshold)) { OutError = TEXT("读取升挡打滑阈值失败"); return false; }

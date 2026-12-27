@@ -440,6 +440,10 @@ void FCirrovaPhysicsAdapter::AddParticleForceAtPosition(
 		Chaos::FVec3(Position) - Chaos::FVec3(CenterOfMassWorld),
 		ForceChaos
 	);
+	if (!FMath::IsFinite(TorqueChaos.X) || !FMath::IsFinite(TorqueChaos.Y) || !FMath::IsFinite(TorqueChaos.Z))
+	{
+		return;
+	}
 	Rigid->AddForce(ForceChaos);
 	Rigid->AddTorque(TorqueChaos);
 }
@@ -779,7 +783,7 @@ FCirrovaSolverBodyRef FCirrovaPhysicsAdapter::ResolveSolverBody(
 
 	const Chaos::FGenericParticleHandle Generic(Geometry);
 	const int32 Index = Generic->SolverBodyIndex();
-	if (Index == INDEX_NONE || Index >= Container->Num()) { return FCirrovaSolverBodyRef(); }
+	if (Index < 0 || Index >= Container->Num()) { return FCirrovaSolverBodyRef(); }
 	if (Container->GetParticle(Index) != Geometry) { return FCirrovaSolverBodyRef(); }
 	return FCirrovaSolverBodyRef(&Container->GetSolverBody(Index));
 }
@@ -1066,7 +1070,8 @@ void FCirrovaPhysicsAdapter::ConfigureSuspensionConstraint(
 	);
 	ConstraintPtr->SetMinLength(-SanitizeNonNegative(CompressionTravelCm));
 	ConstraintPtr->SetMaxLength(0.0f);
-	ConstraintPtr->SetAxis(IsFiniteVector(Axis)
+	const bool bValidAxis = IsFiniteVector(Axis) && Axis.SizeSquared() > KINDA_SMALL_NUMBER;
+	ConstraintPtr->SetAxis(bValidAxis
 		? Chaos::FVec3(Axis.X, Axis.Y, Axis.Z)
 		: Chaos::FVec3(0.0f, 0.0f, 1.0f));
 }
@@ -1106,7 +1111,11 @@ void FCirrovaPhysicsAdapter::SetSuspensionConstraintTarget(
 {
 	Chaos::FPhysicsSolver* SolverPtr = AsSolver(Solver);
 	Chaos::FSuspensionConstraint* ConstraintPtr = AsSuspensionConstraint(Constraint);
-	if (!SolverPtr || !ConstraintPtr || !IsFiniteVector(TargetPosition) || !IsFiniteVector(Normal)) { return; }
+	if (!SolverPtr || !ConstraintPtr || !IsFiniteVector(TargetPosition) || !IsFiniteVector(Normal)
+		|| Normal.SizeSquared() <= KINDA_SMALL_NUMBER)
+	{
+		return;
+	}
 	SolverPtr->SetSuspensionTarget(ConstraintPtr, TargetPosition, Normal, bEnabled, GroundProxy);
 }
 
@@ -1120,6 +1129,7 @@ bool FCirrovaPhysicsAdapter::UpdateSuspensionConstraint(
 	FCirrovaSuspensionResults& OutResults
 )
 {
+	OutResults = FCirrovaSuspensionResults();
 	Chaos::FPhysicsSolver* SolverPtr = AsSolver(Solver);
 	Chaos::FSuspensionConstraint* ConstraintPtr = AsSuspensionConstraint(Constraint);
 	if (!SolverPtr || !ConstraintPtr) { return false; }

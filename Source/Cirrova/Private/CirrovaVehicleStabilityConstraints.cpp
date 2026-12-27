@@ -65,7 +65,7 @@ namespace
 
 		const Chaos::FGenericParticleHandle Generic(Particle);
 		const int32 Index = Generic->SolverBodyIndex();
-		if (Index == INDEX_NONE || Index >= SolverBodyContainer.Num()) { return nullptr; }
+		if (Index < 0 || Index >= SolverBodyContainer.Num()) { return nullptr; }
 		if (SolverBodyContainer.GetParticle(Index) != Particle) { return nullptr; }
 		return &SolverBodyContainer.GetSolverBody(Index);
 	}
@@ -521,7 +521,7 @@ FCirrovaVehicleStabilityResults FCirrovaVehicleStabilityConstraints::ConsumeFram
 
 	FSlot& Slot = Slots[ConstraintIndex];
 	const FCirrovaVehicleStabilityResults Results = Slot.FrameResults;
-	Slot.FrameResults = FCirrovaVehicleStabilityResults();
+	ResetFrameOutput(Slot);
 	return Results;
 }
 

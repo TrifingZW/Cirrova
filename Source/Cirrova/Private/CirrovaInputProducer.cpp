@@ -282,6 +282,7 @@ void UCirrovaDefaultInputProducer::ProduceInput(
 	};
 
 	InOutFrame.ResetValues();
+	InOutFrame.bFinalFrame = false;
 	InOutFrame.Throttle = ReadFloat(CirrovaInput::Throttle());
 	InOutFrame.Steering = ReadFloat(CirrovaInput::Steering());
 	InOutFrame.Brake = ReadFloat(CirrovaInput::Brake());
@@ -297,11 +298,19 @@ void UCirrovaDefaultInputProducer::ProduceInput(
 	InOutFrame.bChangeDownPressed = ReadBool(CirrovaInput::ChangeDown());
 	InOutFrame.bNeutralReset = ReadBool(CirrovaInput::TransmissionNeutral());
 	InOutFrame.bEngineEnabled = ReadBool(CirrovaInput::EngineEnabled());
-	if (Channels.Contains(CirrovaInput::LeftTrackRatio()) || Channels.Contains(CirrovaInput::RightTrackRatio()))
+	const bool bHasLeftTrack = Channels.Contains(CirrovaInput::LeftTrackRatio());
+	const bool bHasRightTrack = Channels.Contains(CirrovaInput::RightTrackRatio());
+	if (bHasLeftTrack || bHasRightTrack)
 	{
 		InOutFrame.bHasTrackRatios = true;
-		InOutFrame.LeftTrackRatio = FMath::Clamp(ReadFloat(CirrovaInput::LeftTrackRatio()), -1.0f, 1.0f);
-		InOutFrame.RightTrackRatio = FMath::Clamp(ReadFloat(CirrovaInput::RightTrackRatio()), -1.0f, 1.0f);
+		if (bHasLeftTrack)
+		{
+			InOutFrame.LeftTrackRatio = FMath::Clamp(ReadFloat(CirrovaInput::LeftTrackRatio()), -1.0f, 1.0f);
+		}
+		if (bHasRightTrack)
+		{
+			InOutFrame.RightTrackRatio = FMath::Clamp(ReadFloat(CirrovaInput::RightTrackRatio()), -1.0f, 1.0f);
+		}
 	}
 
 	// 脉冲类通道：消费后清零，避免同一帧多物理子步或后续帧重复换挡。
@@ -427,6 +436,7 @@ void UCirrovaRandomInputProducer::ProduceInput(
 	++FrameCounter;
 
 	InOutFrame.ResetValues();
+	InOutFrame.bFinalFrame = false;
 	InOutFrame.Throttle = FMath::Clamp(Stream.FRandRange(0.0f, MaxThrottle), 0.0f, 1.0f);
 	InOutFrame.Steering = FMath::Clamp(Stream.FRandRange(-SteeringRange, SteeringRange), -1.0f, 1.0f);
 	InOutFrame.Brake = Stream.FRand() < BrakeProbability ? FMath::Clamp(Stream.FRand(), 0.0f, 1.0f) : 0.0f;

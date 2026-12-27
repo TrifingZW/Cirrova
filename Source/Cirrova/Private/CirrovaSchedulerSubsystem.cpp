@@ -365,11 +365,6 @@ void UCirrovaSchedulerSubsystem::UnbindEvent()
 	AsyncCallback = nullptr;
 }
 
-UCirrovaVehicleComponent* UCirrovaSchedulerSubsystem::FindComponent(int32 Id) const
-{
-	for (const FRegisteredVehicle& Entry : Vehicles) { if (Entry.Id == Id) { return Entry.Component.Get(); } }
-	return nullptr;
-}
 
 UCirrovaSchedulerSubsystem::FRegisteredVehicle* UCirrovaSchedulerSubsystem::FindEntry(int32 Id)
 {
@@ -395,7 +390,7 @@ void UCirrovaSchedulerSubsystem::OnPhysScenePreTick(const float DeltaTime)
 	for (const FRegisteredVehicle& Entry : Vehicles)
 	{
 		UCirrovaVehicleComponent* Component = Entry.Component.Get();
-		if (!Component || !Entry.Runtime) { continue; }
+		if (!IsValid(Component) || !Entry.Runtime) { continue; }
 
 		FCirrovaVehicleAsyncInput& VehicleInput = Input->Vehicles.AddDefaulted_GetRef();
 		VehicleInput.VehicleId = Entry.Id;
@@ -430,13 +425,12 @@ void UCirrovaSchedulerSubsystem::OnPhysScenePostTick()
 				FRegisteredVehicle* Entry = FindEntry(VehicleOutput.VehicleId);
 				if (!Entry) { continue; }
 				UCirrovaVehicleComponent* Component = Entry->Component.Get();
-				if (!Component) { continue; }
+				if (!IsValid(Component)) { continue; }
 
-				// 网络数据统计（桥计数器单调递增）：读取差值计入诊断。
+				// 网络序列化拒绝计数（桥计数器单调递增）：读取差值计入诊断。
 				if (const FCirrovaNetworkBridge* Bridge = Component->GetNetworkBridgeForPhysicsThread())
 				{
 					const int32 Rejected = Bridge->SerializationRejectedCount.load();
-					const int32 ApplyFailed = Bridge->ApplyFailedCount.load();
 					if (Rejected > Entry->LastBridgeSerializationRejected)
 					{
 						NetworkSerializationErrorCount += static_cast<int64>(Rejected - Entry->LastBridgeSerializationRejected);
@@ -446,14 +440,6 @@ void UCirrovaSchedulerSubsystem::OnPhysScenePostTick()
 					{
 						// 桥计数器被替换或清零：重置差分基准，避免后续错误被漏计。
 						Entry->LastBridgeSerializationRejected = Rejected;
-					}
-					if (ApplyFailed > Entry->LastBridgeApplyFailed)
-					{
-						Entry->LastBridgeApplyFailed = ApplyFailed;
-					}
-					else if (ApplyFailed < Entry->LastBridgeApplyFailed)
-					{
-						Entry->LastBridgeApplyFailed = ApplyFailed;
 					}
 				}
 

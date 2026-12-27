@@ -14,6 +14,19 @@ namespace
 		);
 	}
 
+	bool WheelFrictionIsFiniteVector(const Chaos::FSolverVec3& Vector)
+	{
+		return FMath::IsFinite(Vector.X)
+			&& FMath::IsFinite(Vector.Y)
+			&& FMath::IsFinite(Vector.Z);
+	}
+
+	bool WheelFrictionValidAxis(const Chaos::FSolverVec3& Axis)
+	{
+		return WheelFrictionIsFiniteVector(Axis)
+			&& Axis.SizeSquared() > Chaos::FSolverReal(KINDA_SMALL_NUMBER);
+	}
+
 	/**
 	 * 取得粒子在本组求解体容器中的实例。
 	 *
@@ -29,7 +42,7 @@ namespace
 
 		const Chaos::FGenericParticleHandle Generic(Particle);
 		const int32 Index = Generic->SolverBodyIndex();
-		if (Index == INDEX_NONE || Index >= SolverBodyContainer.Num()) { return nullptr; }
+		if (Index < 0 || Index >= SolverBodyContainer.Num()) { return nullptr; }
 		if (SolverBodyContainer.GetParticle(Index) != Particle) { return nullptr; }
 		return &SolverBodyContainer.GetSolverBody(Index);
 	}
@@ -55,7 +68,9 @@ namespace
 	{
 		if (!FMath::IsFinite(TargetSpeed)
 			|| !FMath::IsFinite(MaxImpulse)
-			|| MaxImpulse < Chaos::FSolverReal(0))
+			|| MaxImpulse < Chaos::FSolverReal(0)
+			|| !WheelFrictionIsFiniteVector(ContactPoint)
+			|| !WheelFrictionValidAxis(Axis))
 		{
 			return;
 		}
@@ -107,7 +122,9 @@ namespace
 	{
 		if (!FMath::IsFinite(TargetSpeed)
 			|| !FMath::IsFinite(MaxImpulse)
-			|| MaxImpulse < Chaos::FSolverReal(0))
+			|| MaxImpulse < Chaos::FSolverReal(0)
+			|| !WheelFrictionIsFiniteVector(ContactPoint)
+			|| !WheelFrictionValidAxis(Axis))
 		{
 			return;
 		}
@@ -189,26 +206,36 @@ namespace
 	// 降低横向 PGS 残差；纵向不做 warm start（避免保留发动机/制动力）。
 	constexpr float WheelFrictionLateralWarmStartFactor = 0.5f;
 
-	/** 在接触点沿轴施加线性冲量（kg·cm/s）。 */
-	void WheelFrictionApplyImpulseAtPoint(
+	/** 在接触点沿轴施加线性冲量（kg·cm/s）；输入非法或零冲量时不施加并返回 false。 */
+	bool WheelFrictionApplyImpulseAtPoint(
 		Chaos::FSolverBody& Body,
 		const Chaos::FSolverVec3& ContactPoint,
 		const Chaos::FSolverVec3& Axis,
 		const Chaos::FSolverReal Impulse
 	)
 	{
-		if (!FMath::IsFinite(Impulse) || Impulse == Chaos::FSolverReal(0)) { return; }
+		if (!FMath::IsFinite(Impulse) || Impulse == Chaos::FSolverReal(0)
+			|| !WheelFrictionIsFiniteVector(ContactPoint) || !WheelFrictionValidAxis(Axis))
+		{
+			return false;
+		}
 
 		const Chaos::FSolverVec3 Arm = ContactPoint - WheelFrictionToSolverVector(Body.CorrectedP());
 		const Chaos::FSolverVec3 ImpulseVector = Axis * Impulse;
+		const Chaos::FSolverVec3 Torque = Chaos::FSolverVec3::CrossProduct(Arm, ImpulseVector);
+		if (!WheelFrictionIsFiniteVector(Arm)
+			|| !WheelFrictionIsFiniteVector(ImpulseVector)
+			|| !WheelFrictionIsFiniteVector(Torque))
+		{
+			return false;
+		}
 		Body.ApplyLinearVelocityDelta(ImpulseVector * Body.InvM());
-		Body.ApplyAngularVelocityDelta(
-			Body.InvI() * Chaos::FSolverVec3::CrossProduct(Arm, ImpulseVector)
-		);
+		Body.ApplyAngularVelocityDelta(Body.InvI() * Torque);
+		return true;
 	}
 
 	/** 两体接触点施加冲量：A 受 +Impulse，B 受 -Impulse；B 为空时退化为单刚体。 */
-	void WheelFrictionApplyImpulseAtPointPair(
+	bool WheelFrictionApplyImpulseAtPointPair(
 		Chaos::FSolverBody& BodyA,
 		Chaos::FSolverBody* BodyB,
 		const Chaos::FSolverVec3& ContactPoint,
@@ -218,11 +245,15 @@ namespace
 	{
 		if (!BodyB || BodyB == &BodyA)
 		{
-			WheelFrictionApplyImpulseAtPoint(BodyA, ContactPoint, Axis, Impulse);
-			return;
+			return WheelFrictionApplyImpulseAtPoint(BodyA, ContactPoint, Axis, Impulse);
 		}
-		WheelFrictionApplyImpulseAtPoint(BodyA, ContactPoint, Axis, Impulse);
-		WheelFrictionApplyImpulseAtPoint(*BodyB, ContactPoint, Axis, -Impulse);
+		if (!FMath::IsFinite(Impulse) || Impulse == Chaos::FSolverReal(0)
+			|| !WheelFrictionIsFiniteVector(ContactPoint) || !WheelFrictionValidAxis(Axis))
+		{
+			return false;
+		}
+		return WheelFrictionApplyImpulseAtPoint(BodyA, ContactPoint, Axis, Impulse)
+			&& WheelFrictionApplyImpulseAtPoint(*BodyB, ContactPoint, Axis, -Impulse);
 	}
 
 	// 组比例清洗：非有限或非正回退 1（普通轮）。
@@ -266,6 +297,7 @@ namespace
 		if (Slot.SlotOrdinal < 0) { return false; }
 		const int32 ValidMask = static_cast<int32>(ECirrovaWheelFrictionPersistentGroupFlags::ValidMask);
 		if ((Slot.GroupFlags & ~ValidMask) != 0) { return false; }
+		if (Slot.GroupKey < 0 && Slot.GroupFlags != 0) { return false; }
 
 		const float FiniteValues[] = {
 			Slot.AccumulatedLongitudinal,
@@ -412,7 +444,8 @@ bool FCirrovaWheelFrictionConstraints::IsBoundToParticle(
 {
 	return Slots.IsValidIndex(ConstraintIndex)
 		&& Slots[ConstraintIndex].bBound
-		&& Slots[ConstraintIndex].Particle == Particle;
+		&& Slots[ConstraintIndex].Particle == Particle
+		&& Particle != nullptr;
 }
 
 int32 FCirrovaWheelFrictionConstraints::NumActiveConstraints() const
@@ -636,7 +669,7 @@ void FCirrovaWheelFrictionConstraints::SetSettings(
 
 	Slot.Settings = Settings;
 	Slot.Settings.GroundParticle = NewGround;
-	Slot.Settings.bEnabled = Settings.bEnabled && Slot.bBound && bHasParticle;
+	Slot.Settings.bEnabled = Settings.bEnabled;
 	Slot.bParticleEnabled = bHasParticle;
 	const bool bEnabledChanged = IsConstraintEnabled(ConstraintIndex) != bWasEnabled;
 	if (bEnabledChanged) { Slot.bGraphDirty = true; }
@@ -690,7 +723,9 @@ void FCirrovaWheelFrictionConstraints::SetSettings(
 		const float MaxLateralImpulse
 	)
 	{
-		if (!FMath::IsFinite(WarmStartLateralImpulse) || !(MaxLateralImpulse > 0.0f))
+		if (!FMath::IsFinite(WarmStartLateralImpulse)
+			|| !FMath::IsFinite(MaxLateralImpulse)
+			|| !(MaxLateralImpulse > 0.0f))
 		{
 			return 0.0f;
 		}
@@ -1039,7 +1074,7 @@ void FCirrovaWheelFrictionConstraints::DisconnectConstraints(
 			auto* Handle = ConstraintHandle
 				? ConstraintHandle->As<FCirrovaWheelFrictionConstraintHandle>()
 				: nullptr;
-			if (!Handle) { continue; }
+			if (!Handle || Handle->GetContainerId() != ContainerId) { continue; }
 
 			const int32 Index = Handle->GetConstraintIndex();
 			if (!Slots.IsValidIndex(Index)) { continue; }
@@ -1325,26 +1360,19 @@ void FCirrovaWheelFrictionConstraints::GatherSingle(int32 ConstraintIndex, float
 		const Chaos::FVec3 ApplicationPoint = Slot.Settings.bHasForceApplicationPoint
 			? Slot.Settings.ForceApplicationPoint
 			: Slot.Settings.ContactPoint;
-		if (BodyB)
-		{
-			WheelFrictionApplyImpulseAtPointPair(
+		const bool bWarmStartApplied = BodyB
+			? WheelFrictionApplyImpulseAtPointPair(
 				*Body,
 				BodyB,
 				WheelFrictionToSolverVector(ApplicationPoint),
 				WheelFrictionToSolverVector(Slot.Settings.LateralAxis),
-				static_cast<Chaos::FSolverReal>(WarmStart)
-			);
-		}
-		else
-		{
-			WheelFrictionApplyImpulseAtPoint(
+				static_cast<Chaos::FSolverReal>(WarmStart))
+			: WheelFrictionApplyImpulseAtPoint(
 				*Body,
 				WheelFrictionToSolverVector(ApplicationPoint),
 				WheelFrictionToSolverVector(Slot.Settings.LateralAxis),
-				static_cast<Chaos::FSolverReal>(WarmStart)
-			);
-		}
-		Slot.AccumulatedLateral = WarmStart;
+				static_cast<Chaos::FSolverReal>(WarmStart));
+		if (bWarmStartApplied) { Slot.AccumulatedLateral = WarmStart; }
 	}
 }
 
@@ -1411,26 +1439,19 @@ void FCirrovaWheelFrictionConstraints::GatherGroupSlot(int32 ConstraintIndex, fl
 		const Chaos::FVec3 ApplicationPoint = Slot.Settings.bHasForceApplicationPoint
 			? Slot.Settings.ForceApplicationPoint
 			: Slot.Settings.ContactPoint;
-		if (BodyB)
-		{
-			WheelFrictionApplyImpulseAtPointPair(
+		const bool bWarmStartApplied = BodyB
+			? WheelFrictionApplyImpulseAtPointPair(
 				*Body,
 				BodyB,
 				WheelFrictionToSolverVector(ApplicationPoint),
 				WheelFrictionToSolverVector(Slot.Settings.LateralAxis),
-				static_cast<Chaos::FSolverReal>(WarmStart)
-			);
-		}
-		else
-		{
-			WheelFrictionApplyImpulseAtPoint(
+				static_cast<Chaos::FSolverReal>(WarmStart))
+			: WheelFrictionApplyImpulseAtPoint(
 				*Body,
 				WheelFrictionToSolverVector(ApplicationPoint),
 				WheelFrictionToSolverVector(Slot.Settings.LateralAxis),
-				static_cast<Chaos::FSolverReal>(WarmStart)
-			);
-		}
-		Slot.AccumulatedLateral = WarmStart;
+				static_cast<Chaos::FSolverReal>(WarmStart));
+		if (bWarmStartApplied) { Slot.AccumulatedLateral = WarmStart; }
 	}
 }
 
@@ -1958,7 +1979,11 @@ void FCirrovaWheelFrictionConstraints::ApplySingle(int32 ConstraintIndex)
 		static_cast<Chaos::FSolverReal>(Slot.MaxBrakeAngularImpulse),
 		Chaos::FSolverReal(0)
 	);
-	const Chaos::FSolverReal WheelRadius = static_cast<Chaos::FSolverReal>(Slot.Settings.WheelRadiusCm);
+	const float RawWheelRadius = Slot.Settings.WheelRadiusCm;
+	const Chaos::FSolverReal WheelRadius =
+		FMath::IsFinite(RawWheelRadius) && RawWheelRadius > 0.0f
+			? static_cast<Chaos::FSolverReal>(RawWheelRadius)
+			: Chaos::FSolverReal(0);
 	// 轮端惯量（kg·cm²），由 GatherInput 消元项反解；无效时制动行退化。
 	const Chaos::FSolverReal WheelInertia =
 		Slot.WheelInverseMass > Chaos::FSolverReal(0)
@@ -2242,8 +2267,11 @@ void FCirrovaWheelFrictionConstraints::ApplyGroup(int32 GroupIndex)
 			Slot.AccumulatedLongitudinal = static_cast<float>(AccumulatedLongitudinal);
 
 			// 轮胎反作用角冲量：轮端 ΔL_i = −λ_i·R_i，折算到组参考为 ratio_i 倍。
+			const float RawWheelRadius = Slot.Settings.WheelRadiusCm;
 			const Chaos::FSolverReal WheelRadius =
-				static_cast<Chaos::FSolverReal>(Slot.Settings.WheelRadiusCm);
+				FMath::IsFinite(RawWheelRadius) && RawWheelRadius > 0.0f
+					? static_cast<Chaos::FSolverReal>(RawWheelRadius)
+					: Chaos::FSolverReal(0);
 			const Chaos::FSolverReal Ratio =
 				static_cast<Chaos::FSolverReal>(WheelFrictionSanitizeGroupRatio(Slot.Settings.GroupRatio));
 			const Chaos::FSolverReal TireAngular = -AccumulatedLongitudinal * WheelRadius;

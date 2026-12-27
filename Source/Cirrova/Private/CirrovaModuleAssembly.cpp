@@ -158,8 +158,9 @@ bool FCirrovaModuleAssembly::CompileAndPublish(
 				std::vector<CirrovaContainer::FPortDescriptor>{SourceDescriptor}
 			));
 		const CirrovaContainer::FNodeId Node = Graph.AddNode(SourceUnit);
+		if (!Node.IsValid()) { return INDEX_NONE; }
 		const CirrovaContainer::FPortId Port = Graph.GetNodePort(Node, 0);
-		if (!Node.IsValid() || !Port.IsValid()) { return INDEX_NONE; }
+		if (!Port.IsValid()) { return INDEX_NONE; }
 		const int32 Channel = Next->TriggerSourcePorts.Add(Port);
 		NextInputs.Levels.Add(Level);
 		if (!Name.IsNone()) { NextInputs.ByName.Add(Name, Channel); }
@@ -292,8 +293,12 @@ bool FCirrovaModuleAssembly::CompileAndPublish(
 				ToCoreModes(TypeDescriptor->Modes)
 			));
 		const CirrovaContainer::FNodeId Node = Graph.AddNode(ExternalModule);
+		if (!Node.IsValid())
+		{
+			return Fail(TEXT("无法建立效应器节点。"));
+		}
 		const CirrovaContainer::FPortId InputPort = Graph.GetNodePort(Node, 0);
-		if (!Node.IsValid() || !InputPort.IsValid())
+		if (!InputPort.IsValid())
 		{
 			return Fail(TEXT("无法建立效应器节点。"));
 		}

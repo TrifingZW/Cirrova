@@ -87,9 +87,10 @@ void FCirrovaDrivetrainRuntime::Configure(const FCirrovaDrivetrainConfig& InConf
 	Config.FinalDriveRatio = FMath::IsFinite(Config.FinalDriveRatio) && Config.FinalDriveRatio > 0.0f
 		? Config.FinalDriveRatio
 		: 1.0f;
-	Config.MotorMaxOmega = FMath::IsFinite(Config.MotorMaxRPM) && Config.MotorMaxRPM > 0.0f
+	const float MotorMaxOmega = FMath::IsFinite(Config.MotorMaxRPM) && Config.MotorMaxRPM > 0.0f
 		? Config.MotorMaxRPM * 2.0f * DrivetrainPi / 60.0f
 		: 0.0f;
+	Config.MotorMaxOmega = FMath::IsFinite(MotorMaxOmega) && MotorMaxOmega > 0.0f ? MotorMaxOmega : 0.0f;
 	Config.TransmissionEfficiency = FMath::IsFinite(Config.TransmissionEfficiency)
 		? FMath::Clamp(Config.TransmissionEfficiency, 0.0001f, 1.0f)
 		: 1.0f;
@@ -103,10 +104,20 @@ void FCirrovaDrivetrainRuntime::Configure(const FCirrovaDrivetrainConfig& InConf
 	Config.ShiftLatencyTime = (FMath::IsFinite(Config.ShiftLatencyTime) && Config.ShiftLatencyTime > 0.0f)
 		? Config.ShiftLatencyTime
 		: 0.0f;
+	Config.TransmissionType = Config.TransmissionType != 0 ? 1 : 0;
 	Config.AutoStartThrottleThreshold = FMath::Max(FiniteOr(Config.AutoStartThrottleThreshold, 0.0f), 0.0f);
 	Config.AutoReverseSpeedThreshold = FMath::Max(FiniteOr(Config.AutoReverseSpeedThreshold, 0.0f), 0.0f);
-	Config.EngineMaxTorque = FiniteOr(Config.EngineMaxTorque, 0.0f);
-	Config.MotorMaxTorque = FiniteOr(Config.MotorMaxTorque, 0.0f);
+	Config.EngineMaxTorque = FMath::Max(FiniteOr(Config.EngineMaxTorque, 0.0f), 0.0f);
+	Config.MotorMaxTorque = FMath::Max(FiniteOr(Config.MotorMaxTorque, 0.0f), 0.0f);
+	Config.EngineMaxOmega = FMath::Max(FiniteOr(Config.EngineMaxOmega, 0.0f), 0.0f);
+	Config.EngineInertia = FMath::Max(FiniteOr(Config.EngineInertia, 0.0f), 0.0f);
+	Config.EngineIdleOmega = FMath::Max(FiniteOr(Config.EngineIdleOmega, 0.0f), 0.0f);
+	Config.EngineIdleTorque = FMath::Max(FiniteOr(Config.EngineIdleTorque, 0.0f), 0.0f);
+	Config.IdleCreepTorqueRatio = FMath::Max(FiniteOr(Config.IdleCreepTorqueRatio, 0.0f), 0.0f);
+	Config.RevUpRateRadPerSec2 = FMath::Max(FiniteOr(Config.RevUpRateRadPerSec2, 0.0f), 0.0f);
+	Config.RevDownRateRadPerSec2 = FMath::Max(FiniteOr(Config.RevDownRateRadPerSec2, 0.0f), 0.0f);
+	Config.RevLimitSoftBand = FMath::Clamp(FiniteOr(Config.RevLimitSoftBand, 0.0f), 0.0f, 0.5f);
+	Config.OverRevBrakeScale = FMath::Max(FiniteOr(Config.OverRevBrakeScale, 0.0f), 0.0f);
 	Config.ShiftUpSlipGateThreshold = (FMath::IsFinite(Config.ShiftUpSlipGateThreshold)
 		&& Config.ShiftUpSlipGateThreshold >= 0.0f)
 		? Config.ShiftUpSlipGateThreshold
@@ -193,10 +204,10 @@ float FCirrovaDrivetrainRuntime::EffectiveGearRatio(const int32 Gear) const
 		}
 		return 0.0f;
 	}
-	const int32 Index = -Gear - 1;
-	if (!Config.ReverseRatios.empty() && Index >= 0 && Index < static_cast<int32>(Config.ReverseRatios.size()))
+	const int64 ReverseIndex = -static_cast<int64>(Gear) - 1;
+	if (ReverseIndex >= 0 && ReverseIndex < static_cast<int64>(Config.ReverseRatios.size()))
 	{
-		const float Ratio = Config.ReverseRatios[static_cast<size_t>(Index)];
+		const float Ratio = Config.ReverseRatios[static_cast<size_t>(ReverseIndex)];
 		if (FMath::IsFinite(Ratio) && Ratio > 0.0f)
 		{
 			const float Effective = -Ratio * FinalDrive;
@@ -455,7 +466,7 @@ void FCirrovaDrivetrainRuntime::UpdateState(
 							{
 								NewTarget = State.CurrentGear + 1;
 							}
-							else if (State.CurrentGear < 0 && State.CurrentGear > -ReverseCount)
+							else if (State.CurrentGear < -1)
 							{
 								NewTarget = State.CurrentGear + 1;
 							}
@@ -479,21 +490,11 @@ void FCirrovaDrivetrainRuntime::UpdateState(
 								}
 							}
 						}
-						else if (RPM <= State.ChangeDownRPM && FMath::Abs(State.CurrentGear) > 1)
+						else if (RPM <= State.ChangeDownRPM
+							&& (State.CurrentGear > 1
+								|| (State.CurrentGear < 0 && State.CurrentGear > -ReverseCount)))
 						{
-							int32 NewTarget = State.CurrentGear;
-							if (State.CurrentGear > 1)
-							{
-								NewTarget = State.CurrentGear - 1;
-							}
-							else if (State.CurrentGear < -1)
-							{
-								NewTarget = FMath::Clamp(State.CurrentGear + 1, -ReverseCount, -1);
-							}
-							if (NewTarget != State.CurrentGear)
-							{
-								StartShift(NewTarget, true);
-							}
+							StartShift(State.CurrentGear - 1, true);
 						}
 					}
 				}
@@ -623,10 +624,12 @@ float FCirrovaDrivetrainRuntime::EvaluateUnitTorque(const float ThrottleSignal, 
 	const float Drive = Throttle * FMath::Max(Config.EngineMaxTorque, 0.0f) * Scale;
 
 	float Idle = 0.0f;
-	if (Config.EngineIdleOmega > 0.0f && Config.EngineIdleTorque > 0.0f && SafeOmega < Config.EngineIdleOmega)
+	const float IdleOmega = FMath::Max(FiniteOr(Config.EngineIdleOmega, 0.0f), 0.0f);
+	const float IdleTorque = FMath::Max(FiniteOr(Config.EngineIdleTorque, 0.0f), 0.0f);
+	if (IdleOmega > 0.0f && IdleTorque > 0.0f && SafeOmega < IdleOmega)
 	{
-		const float IdleBand = FMath::Max(Config.EngineIdleOmega * 0.2f, 1.0e-6f);
-		Idle = Config.EngineIdleTorque * FMath::Clamp((Config.EngineIdleOmega - SafeOmega) / IdleBand, 0.0f, 1.0f);
+		const float IdleBand = FMath::Max(IdleOmega * 0.2f, 1.0e-6f);
+		Idle = IdleTorque * FMath::Clamp((IdleOmega - SafeOmega) / IdleBand, 0.0f, 1.0f);
 	}
 	const float Result = FMath::Max(Drive, Idle);
 	return FMath::IsFinite(Result) ? Result : 0.0f;

@@ -34,7 +34,7 @@ struct FCirrovaHookShaftTorqueCommand
 	float TorqueNm = 0.0f;
 };
 
-/** 阶段钩子专用轴扭矩命令缓冲（固定预算 64；非法值/越界索引由运行时清洗）。 */
+/** 阶段钩子专用轴扭矩命令缓冲（默认预算 64，可经 SetBudget 调整）。 */
 class FCirrovaVehicleStepHookShaftCommands
 {
 public:
@@ -48,7 +48,7 @@ public:
 	/** 清空本步命令（保留预算）。 */
 	void Reset() { Commands.Reset(); }
 
-	/** 追加轴扭矩命令；非有限扭矩或越界索引被忽略，超过预算时丢弃。 */
+	/** 追加轴扭矩命令；非有限扭矩或负索引被忽略，超过预算时丢弃；过大的索引由运行时按轴端口表清洗。 */
 	bool AddShaftTorque(const int32 ShaftPortIndex, const float TorqueNm)
 	{
 		if (ShaftPortIndex < 0 || !FMath::IsFinite(TorqueNm)) { return false; }

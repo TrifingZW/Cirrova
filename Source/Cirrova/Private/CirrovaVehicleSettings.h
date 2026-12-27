@@ -30,7 +30,7 @@ struct FCirrovaSettingsRecordHeader
 /** 逐轮解析后的不可变设置（纯 POD，不依赖 UObject/世界）。 */
 struct FCirrovaResolvedWheelSettings
 {
-	/** 活跃轮序索引（0 起，与 WheelConfigs 启用顺序对应）。 */
+	/** 轮序索引（0 起，与 Wheels 数组顺序一致）。 */
 	int32 Index = INDEX_NONE;
 	/** 对应 WheelConfigs 的配置索引。 */
 	int32 ConfigIndex = INDEX_NONE;

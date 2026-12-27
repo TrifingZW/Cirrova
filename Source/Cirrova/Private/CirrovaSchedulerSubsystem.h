@@ -31,7 +31,6 @@ class CIRROVA_API UCirrovaSchedulerSubsystem : public UWorldSubsystem
 		bool bHasLatestOutput = false;
 		bool bHasPreviousOutput = false;
 		int32 LastBridgeSerializationRejected = 0;
-		int32 LastBridgeApplyFailed = 0;
 	};
 
 	// 已注册载具（仅游戏线程访问）。
@@ -153,7 +152,6 @@ private:
 		bool bAllowRegisteredComponent
 	) const;
 
-	UCirrovaVehicleComponent* FindComponent(int32 Id) const;
 	FRegisteredVehicle* FindEntry(int32 Id);
 
 #pragma endregion
