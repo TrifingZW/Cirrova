@@ -128,13 +128,13 @@
 - **Game Development 构建（最终代码）**：`Build.bat CirrovaExample Win64 Development -Project=... -WaitMutex -NoHotReloadFromIDE` → `Result: Succeeded`（`CirrovaExample.exe` 链接成功）。
 - **Game Shipping 构建（最终代码）**：`Build.bat CirrovaExample Win64 Shipping -Project=... -WaitMutex -NoHotReloadFromIDE` → `Result: Succeeded`（`CirrovaExample-Win64-Shipping.exe` 链接成功；H3 调试绘制在 Shipping 下关闭）。
 - **全量自动化（最终代码）**：`MSYS_NO_PATHCONV=1 UnrealEditor-Cmd.exe ...CirrovaExample.uproject /Engine/Maps/Templates/OpenWorld -game -nullrhi -nosplash -unattended -NoSound -ExecCmds="t.MaxFPS 60" -CirrovaTest=ALL -CirrovaTestExit=1 -CirrovaTestOut=Saved/CirrovaTests/round4_all` → `EXIT=0`，`all_passed=true`，共 **110 项**（既有 78 个场景 + 新增 `T83-T113` 31 个场景 + `CORE`）；`CORE` 自检 **5312 项通过**（含新增的网络命名通道/履带比 prepared-control 映射与重演隔离断言）。
-- **T63 稳定性**：最新全量运行通过（`removed_events=1, carried_angle=4.9439082, final_speed=0.6017678`）；夹具采用状态驱动轮询，不依赖绝对帧号。
+- **T63 稳定性**：最新全量运行通过（`removed_events=1, carried_angle=4.9447026, final_speed=0.6042175`）；夹具采用状态驱动轮询，不依赖绝对帧号。
 - **私有头包含边界检查**：
   - 命令：`grep -rn '^#include "Chaos/\|#include <Chaos/\|#include "Runtime/Experimental/Chaos' Source | grep -v -E "CirrovaPhysicsAdapter\.(h|cpp)|CirrovaWheelFrictionConstraints\.(h|cpp)|CirrovaVehicleStabilityConstraints\.(h|cpp)"`
   - 结果：无匹配；全部 **39 条** Chaos 私有头包含仅分布在允许的 `Private/CirrovaPhysicsAdapter.h/.cpp`、`Private/CirrovaWheelFrictionConstraints.h/.cpp`、`Private/CirrovaVehicleStabilityConstraints.h/.cpp`。
 - **T110 压力/性能指标（最终代码，`-CirrovaTest=T110`，固定 60 Hz，`sim_time_s=1.2167`）**：
-  - 64 车（`-CirrovaStressVehicles=64`）：`all_passed=true`；`average_step_ms=0.658017`，`peak_step_ms=1.637299`，`active_wheel_constraints=256`，`total_full_probes=13888`，`total_predictions=4544`（LOD 间隔 1 对照 `interval1_full_probes=9216` / `interval2_full_probes=4672` / `interval2_predictions=4544`），`grounded_vehicles=64`，`finite_vehicles=64`，`state_hash=1300817399`，`memory_used_mb=1789.53`。
-  - 225 车（`-CirrovaStressVehicles=225`）：`all_passed=true`；`average_step_ms=1.996729`，`peak_step_ms=3.326502`，`active_wheel_constraints=900`，`total_full_probes=48896`，`total_predictions=15904`，`grounded_vehicles=225`，`finite_vehicles=225`，`state_hash=3835033309`，`memory_used_mb=1838.31`。
+  - 64 车（`-CirrovaStressVehicles=64`）：`all_passed=true`；`average_step_ms=0.655218`，`peak_step_ms=1.229901`，`active_wheel_constraints=256`，`total_full_probes=13888`，`total_predictions=4544`（LOD 间隔 1 对照 `interval1_full_probes=9216` / `interval2_full_probes=4672` / `interval2_predictions=4544`），`grounded_vehicles=64`，`finite_vehicles=64`，`state_hash=100361737`，`memory_used_mb=1799.27`。
+  - 225 车（`-CirrovaStressVehicles=225`）：`all_passed=true`；`average_step_ms=2.047836`，`peak_step_ms=3.818598`，`active_wheel_constraints=900`，`total_full_probes=48896`，`total_predictions=15904`，`grounded_vehicles=225`，`finite_vehicles=225`，`state_hash=3785438967`，`memory_used_mb=1842.07`。
 - **说明**：T15 制动力比容差为 **35%**（`CirrovaTestScenarioBraking.cpp` 使用 `Expected * 0.35f`，覆盖后轴偏置下非线性载荷转移与滑移影响）；T68/T106/T109 的跨时刻快照对比仅比较旧稳定记录（轮胎/稳定性/1D 行的步内求解冲量由 T103 确定性重演对比覆盖）；T103 重演结果：位置误差 0.0079 cm、速度误差 0.00067 m/s、RPM 误差 0.15、轮 ω 误差 0.0023 rad/s、重演前后稳定记录最大差 0.0159、新记录最大差 1.601（容差 1.0 + 2% 相对）；稳态恢复后新记录持久字段差 0，未出现物理线程应用失败或序列化拒绝。
 - **网络命名通道映射验证**：`CORE` 新增断言覆盖带 `LeftTrackRatio`/`RightTrackRatio` 及通用通道/状态的控制快照经 prepared control 得到相同履带比与排序通道；无通道快照覆盖当帧 GT 通道（不沿用本地履带比）；非有限/越界值与未知通道哈希按中性/忽略规则清洗。全量测试通过。
 
@@ -149,6 +149,7 @@
 - **J6**：`FCirrovaPhysicsAdapter` 边界（粒子/位姿/速度/惯量/力与冲量/求解器信息/重力/重演/接触查询含凸包圆柱/原生悬挂/约束容器注册/生命周期；线程局部句柄缓存无每步堆分配），运行态与测试仅经 adapter 访问 Chaos；H3 调试绘制（RPM/倾角/悬挂/稳定性/履带/降级指示，统一 `#if !UE_BUILD_SHIPPING`，不影响物理）、H4 诊断计数（LOD、两体、组、隐式、降级、倾角、策略、持久状态恢复/拒绝）；测试 T88/T89/T90/T100/T103/T112 升级为真实行为断言（粒子有效质量与解析刚度、几何补偿压缩差、力点三模式与非法配置拒绝、真凸包/版本隔离/坡角门控、状态记录覆盖与确定性重演、阶段钩子顺序/上下文/命令效果/复位与卸载清理）。
 - **收尾修复与审查**：网络控制快照 `Channels`/`States` 通过 `CirrovaBuildPreparedNetworkChannels`/`CirrovaApplyPreparedNetworkControl` 映射到物理线程有效输入（含履带左右比推导、内置输入名称回退、有限性/范围清洗、按名称排序；无通道快照清空当帧通道），CORE 增补映射/重演隔离断言；拓扑重建在注销旧状态前增加注册预检 `CanRegisterVehicle`，避免可预见失败丢失旧运行态。另完成全部源码的编码规范与正确性审查（边界防御、状态原子性、生命周期、性能与注释规范清理）。
 - **二次全量审查修复**：修正轮胎/摩擦模型极值浮点溢出与轮端/履带半径清洗、轮端冲量与 warm-start 失败保护、速度比限滑端口物理角速度、空间悬挂单元参数清洗、单调/换挡状态机边界与倒挡齿比索引、设置二进制/JSON 规范化哈希与字段校验、网络记录/桥幂等性、组件逐轮辅助开关与显式履带比注入、轴/轮稳定标识冲突校验、LOD 相位取模、复位暂态清理、网络预控制通道上限/去重/类型清洗，以及测试夹具空指针/越界/错误求值与报告一致性；模块持久状态加载返回值现纳入失败判定。
+- **补充全量审查修复**：`FSimulator::Step` 校验步长并传播 1D 求解失败；修正引擎摩擦自定义策略分支边界与公开注释契约；设置向量转换 float 范围校验与传动 RPM/换挡阈值溢出保护、悬挂缩放有限检查、轮胎两体冲量原子校验、调度器预检 `IsValid`、网络输入 `BuildData` 协议复位；车辆模块持久状态加载提前到运行态提交前、网络时间戳/挡位序列溢出保护、复位暂态清理补齐、休眠换挡门控使用待处理脉冲、逐轮 TCS 回退修正；测试修正 T57/T74/T75/T76/T78/T84/T18 夹具与断言、CSV 字段转义与命令行解析一致性。
 - **验证代码**：`CirrovaContainerSelfTests` 现有 11 组自检扩展持久状态往返/拒绝/键匹配用例；新增 `CirrovaTestScenarioJolt.cpp`、`CirrovaTestScenarioJoltExtended.cpp`、`CirrovaTestScenarioJoltSupport.h`；测试夹具扩展新配置字段默认保旧。
 
 ### 8.3 未验证项（显式保留，不计作通过）
