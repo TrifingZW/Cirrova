@@ -22,27 +22,27 @@ Cirrova began as the Unreal Engine 5 implementation of liminal. This repository 
 
 Cirrova rests on a design axiom: **a single set of simulation rules should drive vehicles its authors never imagined.** Animation Blueprints offer a way to reconcile two demands: the same logic must work across different forms and still drive each part precisely. Cirrova's **Typed Role Contract** separates a part's logical identity from its concrete representation. A role names a responsibility. Its type specifies the capabilities required to fulfill it and the results it exposes. Reusing vehicle logic therefore requires compatible contracts, not identical assemblies.
 
-A role defines a part's responsibilities. A shaft-driven propeller illustrates the three dimensions Cirrova uses to describe how that part contributes to the vehicle's behavior:
+A module is the basic unit of vehicle design and reuse. Cirrova describes its role in the vehicle along four dimensions: **topology defines relationships, physical execution implements the laws of motion, gameplay behavior gives them meaning, and presentation outputs shape what players perceive.** Consider a shaft-driven water pump:
 
-| **Topology** | **Physical execution** | **Presentation outputs** |
-| :--- | :--- | :--- |
-| What is the part coupled to? | What physical effects result from that coupling? | Which results can the presentation layer read? |
-| The propeller connects to the drivetrain through its shaft port. | The propeller produces thrust based on shaft speed and can feed a resisting torque back to the shaft. | Blade animation, sound and instruments can all read the same shaft speed. |
+| **Topology** | **Physical execution** | **Gameplay behavior** | **Presentation outputs** |
+| :--- | :--- | :--- | :--- |
+| What does it connect to? | What physical mechanism governs it? | What does it do, and when? | What does the player see and hear? |
+| The pump shaft connects to the drivetrain and the outlet feeds a tank. | The pump draws shaft power. Its operating conditions determine flow and load torque. | Store the water actually pumped and let players draw drinking water. | The pump shaft spins, the sound follows the flow rate, and a gauge shows the volume in the tank. |
 
-Producing thrust is the propeller's role as an **effector**. An **executor** implements that behavior at runtime. Rewiring the ports lets the same executor switch from shaft drive to signal drive, removing the load on the shaft. Changing presentation bindings has no such effect: no matter how many targets read shaft speed, none adds a load.
+These dimensions can be combined as needed. They are not four successive stages. An **effector** is an execution class for modules that act on the physical system. An **executor** is the runtime object that implements a module's physical behavior. **Gameplay behavior** determines when to invoke existing capabilities and how to use their results. The physical model determines the load the pump places on the shaft. Whether players use the water for drinking or firefighting is a gameplay rule that can change without altering the pump model.
 
 A stable contract leaves room for behavior to vary with the assembly, inputs and environment. Assemblies share the rules of interaction, while the behavior of the whole vehicle **emerges** from local interactions and shared constraints. For developers, the benefit is **locality of change**, Cirrova's measure of API ergonomics: as long as the contract holds, replacing an assembly requires no rewrite of the logic, and restructuring the internal graph requires no changes to existing bindings.
 
 ## Use cases
 
 - If you just want to build a conventional vehicle, you should use Cirrova instead of ChaosVehicles. Cirrova simulates vehicle dynamics through constraints directly in the native Chaos solver for a more tactile driving experience. It also gives you a cleaner, simpler way to configure your vehicle.
-- If you want to build a vehicle from modular parts, you have even more reason to use Cirrova. Compared with ChaosModularVehicle, Cirrova gives you more freedom to combine modules and lets you add as many new module types as you like.
+- If you want to build a vehicle from modular parts, you have even more reason to use Cirrova. Compared with ChaosModularVehicle, Cirrova gives you more freedom to combine modules and lets you add as many new module types as you like. You can combine physical mechanisms, gameplay behaviors and presentation rules in a single module. A water pump, for example, can draw power from a shaft and fill a tank with drinking water. The flow rate drives the sound of running water, while the volume in the tank drives the gauge.
 - If you want to go beyond modular assembly and freely define how the modules connect, Cirrova is your only choice. Cirrova describes vehicle topology with a **programmable, fine-grained, typed multi-domain port graph**, giving you control over connections between modules down to individual ports.
 - If you’re a thinker looking for a more modern vehicle system with a deeper design philosophy, you should still choose Cirrova. Cirrova follows a design axiom: **a single set of simulation rules should drive vehicles its authors never imagined.** Its approach to API ergonomics also aligns with **emergentism**.
 
 ## Cirrova in practice
 
-**The Actor Blueprint defines the assembly. The Vehicle Blueprint defines its behavior.** In an ordinary Actor Blueprint, assemble the vehicle from mesh components, add `UCirrovaVehicleComponent`, assign a Vehicle Blueprint and bind its roles. The Vehicle Blueprint contains the port graph, control logic and reusable presentation rules. Each Actor supplies its own mounting geometry and bindings.
+**The Actor Blueprint defines the assembly. The Vehicle Blueprint defines its behavior.** In an ordinary Actor Blueprint, assemble the vehicle from mesh components, add `UCirrovaVehicleComponent`, assign a Vehicle Blueprint and bind its roles. The Vehicle Blueprint contains the port graph, control logic, gameplay behaviors and reusable presentation rules. Each Actor supplies its own mounting geometry and bindings.
 
 Consider two four-wheel vehicles with rear-mounted propellers. Both share one Vehicle Blueprint:
 
@@ -113,6 +113,29 @@ Shaft drive · Rotational1D
 
 With only `Trigger` connected, the propeller produces constant thrust when triggered and places no load on the shaft. With only `Shaft` connected, thrust varies with shaft speed and the propeller can feed a resisting torque back to that same shaft. **Reading speed transfers information. Applying a resisting torque draws power from the rotating shaft.**
 
+### Distinguish mechanical coupling from observation
+
+A shaft can drive a water pump and a generator while supplying speed readings to an overspeed guard and a tachometer. The first pair draws power through mechanical coupling. The second pair uses **observation**, a read-only data dependency.
+
+```text
+                              Driveshaft
+                                   │
+               ┌───────────────────┴───────────────────┐
+               ▼                                       ▼
+      Mechanical coupling                    Read-only observation
+               │                                       │
+       ┌───────┴───────┐                       ┌───────┴───────┐
+       ▼               ▼                       ▼               ▼
+  Water pump       Generator            Overspeed guard   Tachometer
+       │               │                       │               │
+       ▼               ▼                       ▼               ▼
+  Shaft load      Shaft load               Gameplay      Presentation
+```
+
+When the pump and wheels share a power source, running the pump uses some of the available torque. On a steep climb, the player can disengage the pump to leave more torque for the wheels. Adding another tachometer has no effect on torque distribution.
+
+**Observation implies no physical action. Actions must be explicit.** An overspeed guard can request braking based on a speed reading, but reading the speed and requesting the brake are separate operations. The binding also determines which shaft to observe. With the clutch disengaged, engine speed is no substitute for the speed of a shaft downstream of the clutch.
+
 ### Distinguish thrust from shaft load
 
 Both modes use the `FPropellerModule` executor. In signal drive, the module acts solely as an effector. In shaft drive, it also participates in the 1D drivetrain solve. The executor computes thrust and load torque on the physics thread and submits both through a single command buffer. The runtime routes each command to its destination.
@@ -141,9 +164,76 @@ Both modes use the `FPropellerModule` executor. In signal drive, the module acts
 
 The command buffer is the common interface for physical actions by modules. The graph has no general force output port. Tire friction and brake lockup must be solved together, whereas propeller thrust can be computed independently and applied as an external force. The propeller model computes thrust and load separately. With a zero load coefficient, it can produce thrust without drawing shaft power.
 
-### Map simulation results to presentation
+### Compose gameplay behaviors
 
-The physics thread publishes a read-only snapshot after the solve. On the game thread, the Cirrova component reads results by role and applies presentation rules defined in Blueprint or C++. **Physics commands request actions. Simulation outputs describe results.** Reading a thrust value does not apply the force again.
+**Defining a physical mechanism and invoking an existing physics capability are different levels of extension.** A new contact constraint must participate in the solve. Making an overheated engine explode only requires a gameplay rule that decides when to detonate and calls existing damage and radial impulse APIs.
+
+**Behavior composition** lets developers add, remove or replace gameplay behaviors independently on the same module. For example, replacing an engine's overheat protection policy requires no changes to its fuel consumption rules or its physics executor.
+
+Authors can implement gameplay behaviors in Blueprint or C++ as instanced `UObject` strategies. The vehicle component manages their lifetimes. On the game thread, behaviors respond to control signals, player interactions, timers and simulation results. They can call existing game functions and components without occupying a place in the scene tree.
+
+```text
+                                Engine
+                                   │
+               ┌───────────────────┴───────────────────┐
+               ▼                                       ▼
+       Physics executor                       Gameplay behaviors
+               │                                       │
+               │                          ┌────────────┼────────────┐
+               ▼                          ▼            ▼            ▼
+        Engine dynamics               Fuel use      Overheat   Detonation
+                                                   protection
+```
+
+For example, a project supplies an engine temperature reading. The gauge and steam effect can read it directly. A gameplay behavior decides whether to detonate based on how long the engine has been hot, any cooling measures and the protection system.
+
+```text
+                          Engine temperature
+                                   │
+                  ┌────────────────┴────────────────┐
+                  ▼                                 ▼
+     Gameplay: check conditions       Presentation: gauge and steam
+                  │ Conditions met
+                  ▼
+              Detonate
+                  │
+      ┌───────────┼───────────────┬─────────────────┐
+      ▼           ▼               ▼                 ▼
+ Part damage  Area damage  Radial impulse   Detonation event
+                              request               │
+                                                    ▼
+                                         Fire, sound and rumble
+```
+
+Crossing the temperature threshold does not mean the engine exploded. Explosion effects respond to the detonation event rather than testing the temperature again. Removing every presentation target leaves the damage and impulse requests intact.
+
+### Map simulation and gameplay results to presentation
+
+**Physics commands request actions. Simulation outputs describe results.** The physics thread publishes a read-only snapshot after the solve. On the game thread, gameplay behaviors and presentation rules can read the same results by role. Presentation rules can also consume data and events from gameplay behaviors.
+
+| Concept | Responsibility | Water pump example |
+| :--- | :--- | :--- |
+| **Simulation outputs** | Expose results computed by the physical model. | Pump speed, flow rate and volume pumped this step. |
+| **Gameplay outputs** | Expose data and events produced by gameplay rules. | Volume stored and the tank-full event. |
+| **Presentation bindings** | Map either kind of output to targets the player can perceive. | Shaft animation, running water sounds and the level gauge. |
+
+```text
+            One pump model computes both flow and shaft load
+                                   │
+          ┌────────────────────────┼────────────────────────┐
+          ▼                        ▼                        ▼
+     Pump speed                Flow rate             Volume pumped
+          │                        │                        │
+          │                        │                        ▼
+          │                        │  Draw request ──▶ Water tank
+          │                        │                        │ Stored volume
+          ▼                        ▼                        ▼
+     Shaft spin             Running water sound        Water level
+```
+
+The tank credits the volume actually pumped and deducts the volume players draw. When the pump stops, the sound stops but the gauge still shows the remaining water. Hiding the gauge does not change how much water a player can take.
+
+The same mapping applies to wheels, propellers and engines. One simulation output can drive several presentation targets:
 
 ```text
                      Physics thread: simulation results
@@ -163,6 +253,17 @@ Blade spin       Pitch   Engine audio   Tachometer   Exhaust FX      Rumble
 ```
 
 The hauler can omit the driveshaft animation and use the same throttle value for both exhaust outlets. To change the appearance of the blades, replace the visual binding. To move the point of thrust, adjust the mount pose. To change what powers the propeller, rewire the ports.
+
+### Use, program and extend
+
+| **Use** | **Program** | **Extend** |
+| :--- | :--- | :--- |
+| Select modules, configure parameters, connect ports and bind roles. | Combine existing capabilities in Blueprint or C++ to define gameplay behaviors and presentation rules. | Implement physics executors, constraints, physical domains or solvers in native C++. |
+| No code required. | No knowledge of Chaos internals required. | Direct access to the underlying simulation mechanisms. |
+
+All three levels share the same contracts. As long as those contracts remain compatible, authors can move from configuring modules to extending the physics without replacing existing assemblies or bindings.
+
+**Developers give modules their behaviors. The runtime provides the mechanisms to execute them.**
 
 ## Features
 
