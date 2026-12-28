@@ -993,7 +993,7 @@ namespace
 			RateSetup.bEnableAerodynamics = false;
 			RateSetup.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
 			{
-				Vehicle.SteeringTypeOverride = ECirrovaSteeringTypeOverride::SingleAngle;
+				Vehicle.SteeringType = ECirrovaSteeringGeometryType::SingleAngle;
 				Vehicle.SteeringRiseRateDegPerSec = 60.0f;
 				Vehicle.SteeringFallRateDegPerSec = 180.0f;
 				Vehicle.MaxSteeringAngle = 30.0f;
@@ -1006,7 +1006,7 @@ namespace
 			{
 				Vehicle.SteeringRiseRateDegPerSec = 600.0f;
 				Vehicle.SteeringFallRateDegPerSec = 600.0f;
-				Vehicle.SteeringTypeOverride = ECirrovaSteeringTypeOverride::AngleRatio;
+				Vehicle.SteeringType = ECirrovaSteeringGeometryType::AngleRatio;
 				Vehicle.SteeringAngleRatio = 0.5f;
 				Vehicle.MaxSteeringAngle = 30.0f;
 			};
@@ -1515,8 +1515,6 @@ namespace
 			Setup.bEnableAerodynamics = false;
 			Setup.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
 			{
-				Vehicle.bApplyWheelForceToGroundBody = true;
-				Vehicle.GroundForceScale = 1.0f;
 			};
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f), Setup);
 			ACirrovaTestVehicle* TestVehicle = Harness.GetVehicle(0);

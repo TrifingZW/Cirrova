@@ -277,7 +277,6 @@ namespace
 				Setup.ActiveProbeInterval = 2;
 				Setup.InactiveProbeInterval = 2;
 				Setup.PredictionMaxAgeSteps = 2;
-				Setup.SimulationVersion = 2;
 				FTransform SpawnTransform = FTransform::Identity;
 				if (Index == 0)
 				{
@@ -475,7 +474,7 @@ namespace
 #pragma endregion
 
 #pragma region T87 PitchRollSolverConstraint
-	/** 俯仰/侧倾求解约束激活与版本回退验证。 */
+	/** 俯仰/侧倾求解约束激活与未启用时不受限验证。 */
 	class FJoltT87Scenario final : public FScenarioBase
 	{
 	public:
@@ -490,8 +489,7 @@ namespace
 			{
 				FCirrovaTestVehicleSetup Setup;
 				Setup.bEnableAerodynamics = false;
-				Setup.MaxPitchRollAngle = 15.0f;
-				Setup.SimulationVersion = Index == 0 ? 2 : 1;
+				Setup.MaxPitchRollAngle = Index == 0 ? 10.0f : 0.0f;
 				ACirrovaTestVehicle* Vehicle = Harness.SpawnVehicle(
 					Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, (Index - 0.5f) * 12.0f),
 					Setup);
@@ -503,7 +501,7 @@ namespace
 					Chassis->WakeRigidBody();
 				}
 				Vehicle->SetInputs(0.0f, 0.0f, 0.0f, 0);
-				Harness.SetVehicleLabel(Index, Index == 0 ? TEXT("v2_constraint") : TEXT("v1_fallback"));
+				Harness.SetVehicleLabel(Index, Index == 0 ? TEXT("constraint_enabled") : TEXT("constraint_disabled"));
 			}
 		}
 
@@ -525,10 +523,10 @@ namespace
 
 			FCirrovaVehicleTelemetry T0;
 			FCirrovaVehicleTelemetry T1;
-			CheckLatestAndTelemetry(Harness, 0, TEXT("v2"), &T0);
-			CheckLatestAndTelemetry(Harness, 1, TEXT("v1"), &T1);
-			AddCheck(T0.bStabilityConstraintActive, TEXT("版本 2 稳定性约束未激活"));
-			AddCheck(!T1.bStabilityConstraintActive, TEXT("版本 1 不应启用稳定性约束"));
+			CheckLatestAndTelemetry(Harness, 0, TEXT("constraint_enabled"), &T0);
+			CheckLatestAndTelemetry(Harness, 1, TEXT("constraint_disabled"), &T1);
+			AddCheck(T0.bStabilityConstraintActive, TEXT("稳定性约束未激活"));
+			AddCheck(!T1.bStabilityConstraintActive, TEXT("最大倾角为 0 时不应启用稳定性约束"));
 			for (int32 Index = 0; Index < 2; ++Index)
 			{
 				const TArray<FCirrovaTestVehicleSample>& Samples = Harness.GetSamples(Index);
@@ -536,10 +534,18 @@ namespace
 				const FVehicleStat Stat = ComputeVehicleStat(Samples, LaunchTime, Samples.Last().Time, FVector::UpVector);
 				AddCheck(Stat.bAllFinite, FString::Printf(TEXT("v%d 采样非有限"), Index));
 				AddMetric(VehicleMetricName(Index, TEXT("max_tilt_deg")), Stat.MaxTiltDegrees);
-				AddCheck(Stat.MaxTiltDegrees < 22.0f,
-					FString::Printf(TEXT("v%d 倾角未受限：%.1f 度"), Index, Stat.MaxTiltDegrees));
+				if (Index == 0)
+				{
+					AddCheck(Stat.MaxTiltDegrees < 16.0f,
+						FString::Printf(TEXT("约束启用时倾角未受限：%.1f 度"), Stat.MaxTiltDegrees));
+				}
+				else
+				{
+					AddCheck(Stat.MaxTiltDegrees > 18.0f,
+						FString::Printf(TEXT("约束禁用时倾角被意外限制：%.1f 度"), Stat.MaxTiltDegrees));
+				}
 			}
-			Complete(TEXT("版本 2 稳定性约束激活、版本 1 回退且倾角受控"));
+			Complete(TEXT("稳定性约束激活受限、最大倾角为 0 时不限制"));
 		}
 
 	private:
@@ -571,7 +577,6 @@ namespace
 
 			FCirrovaTestVehicleSetup FreqSetup;
 			FreqSetup.bEnableAerodynamics = false;
-			FreqSetup.SimulationVersion = 2;
 			FreqSetup.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
 			{
 				for (FCirrovaWheelConfig& Config : Vehicle.WheelConfigs)
@@ -586,7 +591,6 @@ namespace
 
 			FCirrovaTestVehicleSetup MassNormSetup;
 			MassNormSetup.bEnableAerodynamics = false;
-			MassNormSetup.SimulationVersion = 2;
 			MassNormSetup.CustomizeComponent = [StiffnessPerMass, DampingPerMass](UCirrovaVehicleComponent& Vehicle)
 			{
 				for (FCirrovaWheelConfig& Config : Vehicle.WheelConfigs)
@@ -781,30 +785,29 @@ namespace
 			Harness.SpawnGround(SlopeGround);
 			SlopeNormal = SlopeGround.GetRotation().GetAxisZ();
 
-			for (int32 Index = 0; Index < 3; ++Index)
+			for (int32 Index = 0; Index < 2; ++Index)
 			{
 				FCirrovaTestVehicleSetup Setup;
 				Setup.bEnableAerodynamics = false;
-				Setup.SimulationVersion = Index == 0 ? 1 : 2;
-				if (Index == 2)
+				if (Index == 1)
 				{
 					Setup.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
 					{
 						for (FCirrovaWheelConfig& Config : Vehicle.WheelConfigs)
 						{
-							Config.bUseGeometryCompensation = ECirrovaInheritBool::Disabled;
+							Config.bUseGeometryCompensation = false;
 						}
 					};
 				}
 				ACirrovaTestVehicle* Vehicle = Harness.SpawnVehicle(
-					Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, (Index - 1) * 12.0f),
+					Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, (Index - 0.5f) * 12.0f),
 					Setup);
 				if (Vehicle) { Vehicle->SetInputs(0.0f, 0.0f, 0.0f, 0); }
-				Harness.SetVehicleLabel(Index, FString::Printf(TEXT("geom_%d"), Index));
+				Harness.SetVehicleLabel(Index, Index == 0 ? TEXT("geom_default") : TEXT("geom_disabled"));
 			}
 
 			// 坡面对照：用前后轮半径差制造持续静态俯仰角，使悬挂轴与坡面法线形成真实夹角。
-			// 两车配置完全相同，仅 v4 显式关闭几何补偿，用于检验 1/cosAlpha 刚度补偿的实际输出。
+			// 两车配置完全相同，仅后者显式关闭几何补偿，用于检验 1/cosAlpha 刚度补偿的实际输出。
 			const float TiltTrackHalfCm = 55.0f;
 			const float TiltWheelBaseHalfCm = 120.0f;
 			const float FrontRadiusCm = 15.0f;
@@ -853,12 +856,11 @@ namespace
 			const FQuat TiltedRotation = GroundRotation * LocalTilt;
 			const float SpawnHeightCm = ChassisCenterHeightM * 100.0f;
 
-			for (int32 Index = 3; Index < 5; ++Index)
+			for (int32 Index = 2; Index < 4; ++Index)
 			{
-				const bool bEnableGeometryCompensation = Index == 3;
+				const bool bEnableGeometryCompensation = Index == 2;
 				FCirrovaTestVehicleSetup TiltSetup;
 				TiltSetup.bEnableAerodynamics = false;
-				TiltSetup.SimulationVersion = 2;
 				TiltSetup.ChassisExtentCm = FVector(120.0f, 60.0f, 15.0f);
 				TiltSetup.CustomizeComponent = [ApplyTiltedWheels, bEnableGeometryCompensation](
 					UCirrovaVehicleComponent& Vehicle)
@@ -868,18 +870,18 @@ namespace
 					{
 						for (FCirrovaWheelConfig& Config : Vehicle.WheelConfigs)
 						{
-							Config.bUseGeometryCompensation = ECirrovaInheritBool::Disabled;
+							Config.bUseGeometryCompensation = false;
 						}
 					}
 				};
-				const float AlongSlopeCm = Index == 3 ? -1200.0f : 1200.0f;
+				const float AlongSlopeCm = Index == 2 ? -1200.0f : 1200.0f;
 				const FVector SpawnLocation = GroundTopCenter
 					+ GroundRotation.RotateVector(FVector(AlongSlopeCm, 0.0f, SpawnHeightCm));
 				ACirrovaTestVehicle* SlopeVehicle = Harness.SpawnVehicle(
 					FTransform(TiltedRotation, SpawnLocation), TiltSetup);
 				if (SlopeVehicle) { SlopeVehicle->SetInputs(0.0f, 0.0f, 0.0f, 0); }
 				Harness.SetVehicleLabel(Index,
-					Index == 3 ? TEXT("geom_slope_tilted_v2") : TEXT("geom_slope_tilted_v2_disabled"));
+					Index == 2 ? TEXT("geom_slope_tilted_enabled") : TEXT("geom_slope_tilted_disabled"));
 			}
 		}
 
@@ -887,7 +889,7 @@ namespace
 		{
 			if (Elapsed < 2.2f) { return; }
 			float SlopeCompression[2] = {0.0f, 0.0f};
-			for (int32 Index = 0; Index < 5; ++Index)
+			for (int32 Index = 0; Index < 4; ++Index)
 			{
 				const FString Label = FString::Printf(TEXT("v%d"), Index);
 				CheckLatestAndTelemetry(Harness, Index, Label);
@@ -903,7 +905,7 @@ namespace
 				AddCheck(bValidSettings,
 					FString::Printf(TEXT("%s 解析设置无效：%s"), *Label, *Error));
 				const FString Json = Component->GetResolvedSettingsJson();
-				const bool bExpectedGeometry = Index == 1 || Index == 3;
+				const bool bExpectedGeometry = Index == 0 || Index == 2;
 				AddCheck(Json.Contains(bExpectedGeometry ? TEXT("\"useGeometryCompensation\":true")
 					: TEXT("\"useGeometryCompensation\":false")),
 					FString::Printf(TEXT("%s 几何补偿解析值与预期不符"), *Label));
@@ -935,14 +937,14 @@ namespace
 				const FCirrovaTestVehicleSample* Latest = Harness.GetLatest(Index);
 				if (Latest && !Samples.IsEmpty())
 				{
-					const FVector PlaneNormal = Index >= 3 ? SlopeNormal : FVector::UpVector;
+					const FVector PlaneNormal = Index >= 2 ? SlopeNormal : FVector::UpVector;
 					const FVehicleStat Stat = ComputeVehicleStat(Samples, 0.3, Latest->Time, PlaneNormal);
 					AddCheck(Stat.bAllFinite, Label + TEXT(" 采样非有限"));
 					AddCheck(Stat.MeanSumLoad > 100.0f,
 						FString::Printf(TEXT("%s 总轮载异常 %.1f N"), *Label, Stat.MeanSumLoad));
 					AddMetric(VehicleMetricName(Index, TEXT("mean_load")), Stat.MeanSumLoad);
 					AddMetric(VehicleMetricName(Index, TEXT("max_tilt_deg")), Stat.MaxTiltDegrees);
-					if (Index >= 3)
+					if (Index >= 2)
 					{
 						AddCheck(Stat.MaxTiltDegrees > 8.0f && Stat.MaxTiltDegrees < 40.0f,
 							FString::Printf(TEXT("%s 静态俯仰角异常 %.2f deg"), *Label, Stat.MaxTiltDegrees));
@@ -957,8 +959,8 @@ namespace
 							Sum += WheelStat.MeanCompression;
 							++Count;
 						}
-						SlopeCompression[Index - 3] = Count > 0 ? Sum / static_cast<float>(Count) : 0.0f;
-						AddMetric(VehicleMetricName(Index, TEXT("mean_compression_m")), SlopeCompression[Index - 3]);
+						SlopeCompression[Index - 2] = Count > 0 ? Sum / static_cast<float>(Count) : 0.0f;
+						AddMetric(VehicleMetricName(Index, TEXT("mean_compression_m")), SlopeCompression[Index - 2]);
 					}
 				}
 			}
@@ -967,7 +969,7 @@ namespace
 			AddCheck(SlopeCompression[1] - SlopeCompression[0] > 0.002f,
 				FString::Printf(TEXT("坡面几何补偿关闭应产生更大压缩：开 %.4f m / 关 %.4f m"),
 					SlopeCompression[0], SlopeCompression[1]));
-			Complete(TEXT("悬挂几何补偿解析输出、真实夹角下刚度压缩差异与静态/坡面稳定验证通过"));
+			Complete(TEXT("悬挂几何补偿默认开启/显式关闭的解析输出、真实夹角下刚度压缩差异与静态/坡面稳定验证通过"));
 		}
 
 	private:
@@ -1193,7 +1195,7 @@ namespace
 #pragma endregion
 
 #pragma region T91 AntiRollBarInSolver
-	/** 防倾杆力在求解器中生效与版本对照验证。 */
+	/** 防倾杆力在求解器中生效验证。 */
 	class FJoltT91Scenario final : public FScenarioBase
 	{
 	public:
@@ -1204,31 +1206,27 @@ namespace
 		{
 			const FTransform Ground = Harness.MakeFlatGround(Harness.GetTestOrigin(), 300.0f);
 			Harness.SpawnGround(Ground);
-			for (int32 Index = 0; Index < 2; ++Index)
+			FCirrovaTestVehicleSetup Setup;
+			Setup.bEnableAerodynamics = false;
+			Setup.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
 			{
-				FCirrovaTestVehicleSetup Setup;
-				Setup.bEnableAerodynamics = false;
-				Setup.SimulationVersion = Index == 0 ? 2 : 1;
-				Setup.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
-				{
-					Vehicle.AntiRollBars.Reset();
-					FCirrovaAntiRollBarConfig Front;
-					Front.WheelA = 0;
-					Front.WheelB = 1;
-					Front.Stiffness = 15000.0f;
-					Vehicle.AntiRollBars.Add(Front);
-					FCirrovaAntiRollBarConfig Rear;
-					Rear.WheelA = 2;
-					Rear.WheelB = 3;
-					Rear.Stiffness = 15000.0f;
-					Vehicle.AntiRollBars.Add(Rear);
-				};
-				ACirrovaTestVehicle* Vehicle = Harness.SpawnVehicle(
-					Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, (Index - 0.5f) * 12.0f),
-					Setup);
-				if (Vehicle) { Vehicle->SetInputs(0.25f, 0.0f, 0.0f, 1); }
-				Harness.SetVehicleLabel(Index, Index == 0 ? TEXT("antiroll_v2") : TEXT("antiroll_v1"));
-			}
+				Vehicle.AntiRollBars.Reset();
+				FCirrovaAntiRollBarConfig Front;
+				Front.WheelA = 0;
+				Front.WheelB = 1;
+				Front.Stiffness = 15000.0f;
+				Vehicle.AntiRollBars.Add(Front);
+				FCirrovaAntiRollBarConfig Rear;
+				Rear.WheelA = 2;
+				Rear.WheelB = 3;
+				Rear.Stiffness = 15000.0f;
+				Vehicle.AntiRollBars.Add(Rear);
+			};
+			ACirrovaTestVehicle* Vehicle = Harness.SpawnVehicle(
+				Harness.MakeVehicleOnGround(Ground, 0.02f),
+				Setup);
+			if (Vehicle) { Vehicle->SetInputs(0.25f, 0.0f, 0.0f, 1); }
+			Harness.SetVehicleLabel(0, TEXT("antiroll"));
 		}
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override
@@ -1237,39 +1235,33 @@ namespace
 			{
 				bLaunched = true;
 				LaunchTime = Elapsed;
-				for (int32 Index = 0; Index < 2; ++Index)
+				if (UPrimitiveComponent* Chassis = Harness.GetVehicle(0) ? Harness.GetVehicle(0)->GetChassis() : nullptr)
 				{
-					if (UPrimitiveComponent* Chassis = Harness.GetVehicle(Index) ? Harness.GetVehicle(Index)->GetChassis() : nullptr)
-					{
-						Chassis->SetPhysicsAngularVelocityInDegrees(FVector(100.0f, 0.0f, 0.0f));
-					}
+					Chassis->SetPhysicsAngularVelocityInDegrees(FVector(100.0f, 0.0f, 0.0f));
 				}
 			}
 			if (Elapsed < 1.5f) { return; }
-			for (int32 Index = 0; Index < 2; ++Index)
+			const FString Label = TEXT("antiroll");
+			CheckLatestAndTelemetry(Harness, 0, Label);
+			AddCheck(LatestContactCount(Harness, 0) >= 2, Label + TEXT(" 车轮未接地"));
+			float MaxAbsAntiRoll = 0.0f;
+			for (const FCirrovaTestVehicleSample& Sample : Harness.GetSamples(0))
 			{
-				const FString Label = FString::Printf(TEXT("v%d"), Index);
-				CheckLatestAndTelemetry(Harness, Index, Label);
-				AddCheck(LatestContactCount(Harness, Index) >= 2, Label + TEXT(" 车轮未接地"));
-				float MaxAbsAntiRoll = 0.0f;
-				for (const FCirrovaTestVehicleSample& Sample : Harness.GetSamples(Index))
+				if (Sample.Time < LaunchTime) { continue; }
+				for (const FCirrovaWheelState& Wheel : Sample.Wheels)
 				{
-					if (Sample.Time < LaunchTime) { continue; }
-					for (const FCirrovaWheelState& Wheel : Sample.Wheels)
-					{
-						MaxAbsAntiRoll = FMath::Max(MaxAbsAntiRoll, FMath::Abs(Wheel.AntiRollForce));
-					}
-				}
-				AddMetric(VehicleMetricName(Index, TEXT("max_abs_antiroll_n")), MaxAbsAntiRoll);
-				AddCheck(std::isfinite(MaxAbsAntiRoll) && MaxAbsAntiRoll > 0.01f,
-					FString::Printf(TEXT("%s 防倾杆力未观测到或非有限：%.3f"), *Label, MaxAbsAntiRoll));
-				if (UCirrovaVehicleComponent* Component = GetTestComponent(Harness, Index))
-				{
-					FString Error;
-					AddCheck(Component->ValidateResolvedSettings(Error), Label + TEXT(" 解析设置无效"));
+					MaxAbsAntiRoll = FMath::Max(MaxAbsAntiRoll, FMath::Abs(Wheel.AntiRollForce));
 				}
 			}
-			Complete(TEXT("版本 2/1 防倾杆力有限且侧倾工况下生效验证通过"));
+			AddMetric(VehicleMetricName(0, TEXT("max_abs_antiroll_n")), MaxAbsAntiRoll);
+			AddCheck(std::isfinite(MaxAbsAntiRoll) && MaxAbsAntiRoll > 0.01f,
+				FString::Printf(TEXT("%s 防倾杆力未观测到或非有限：%.3f"), *Label, MaxAbsAntiRoll));
+			if (UCirrovaVehicleComponent* Component = GetTestComponent(Harness, 0))
+			{
+				FString Error;
+				AddCheck(Component->ValidateResolvedSettings(Error), Label + TEXT(" 解析设置无效"));
+			}
+			Complete(TEXT("防倾杆力有限且侧倾工况下生效验证通过"));
 		}
 
 	private:
@@ -1407,7 +1399,7 @@ namespace
 			const FTransform Ground = Harness.MakeFlatGround(Harness.GetTestOrigin(), 250.0f);
 			Harness.SpawnGround(Ground, 0.25f, 0.25f);
 			const ECirrovaFrictionCombinePolicy Policies[6] = {
-				ECirrovaFrictionCombinePolicy::LegacySqrt,
+				ECirrovaFrictionCombinePolicy::TireTimesGroundRoot,
 				ECirrovaFrictionCombinePolicy::SqrtProduct,
 				ECirrovaFrictionCombinePolicy::Multiply,
 				ECirrovaFrictionCombinePolicy::Minimum,
@@ -1567,7 +1559,7 @@ namespace
 #pragma endregion
 
 #pragma region T95 TwoBodyTireConstraintDynamicGround
-	/** 两体轮胎约束推动动态地面与版本 1 对照验证。 */
+	/** 两体轮胎约束推动动态地面与静态地面稳定验证。 */
 	class FJoltT95Scenario final : public FScenarioBase
 	{
 	public:
@@ -1579,75 +1571,76 @@ namespace
 			const FVector Origin = Harness.GetTestOrigin();
 			const FTransform Ground = Harness.MakeFlatGround(Origin, 400.0f);
 			Harness.SpawnGround(Ground);
-			const FVector HalfExtent(400.0f, 300.0f, 25.0f);
-			for (int32 Index = 0; Index < 3; ++Index)
-			{
-				// 箱体禁用重力后由载具重量推动自由下落；抬高到 1.0s 检查时刻仍未触地。
-				const FVector BoxCenter = Origin + FVector(3000.0f, (Index - 1) * 9000.0f, 150.0f);
-				ACirrovaTestDynamicBox* Box = Harness.SpawnDynamicBox(
-					FTransform(FQuat::Identity, BoxCenter), HalfExtent, 5000.0f, 1.0f, 1.0f);
-				Boxes[Index] = Box;
-				if (Box && Box->GetCollision())
-				{
-					Box->GetCollision()->SetEnableGravity(false);
-					Box->GetCollision()->SetPhysicsLinearVelocity(FVector::ZeroVector);
-					Box->GetCollision()->SetPhysicsAngularVelocityInDegrees(FVector::ZeroVector);
-				}
-				BoxStarts[Index] = Box ? Box->GetActorLocation() : BoxCenter;
 
-				FCirrovaTestVehicleSetup Setup;
-				Setup.bEnableAerodynamics = false;
-				Setup.SimulationVersion = Index == 1 ? 1 : 2;
-				if (Index == 2)
-				{
-					Setup.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
-					{
-						Vehicle.bApplyWheelForceToGroundBody = true;
-					};
-				}
-				ACirrovaTestVehicle* Vehicle = Harness.SpawnVehicle(
-					Harness.MakeVehicleOnGround(MakeBoxTopGround(BoxCenter, HalfExtent), 0.02f),
-					Setup);
-				if (Vehicle) { Vehicle->SetInputs(0.7f, 0.0f, 0.0f, 1); }
-				Harness.SetVehicleLabel(Index, Index == 0 ? TEXT("two_body_v2")
-					: (Index == 1 ? TEXT("single_body_v1") : TEXT("two_body_explicit_ground_force")));
+			// 箱体禁用重力后由载具重量推动自由下落；抬高到 1.0s 检查时刻仍未触地。
+			const FVector HalfExtent(400.0f, 300.0f, 25.0f);
+			const FVector BoxCenter = Origin + FVector(3000.0f, 0.0f, 150.0f);
+			DynamicBox = Harness.SpawnDynamicBox(
+				FTransform(FQuat::Identity, BoxCenter), HalfExtent, 5000.0f, 1.0f, 1.0f);
+			if (DynamicBox.IsValid() && DynamicBox->GetCollision())
+			{
+				DynamicBox->GetCollision()->SetEnableGravity(false);
+				DynamicBox->GetCollision()->SetPhysicsLinearVelocity(FVector::ZeroVector);
+				DynamicBox->GetCollision()->SetPhysicsAngularVelocityInDegrees(FVector::ZeroVector);
 			}
+			BoxStart = DynamicBox.IsValid() ? DynamicBox->GetActorLocation() : BoxCenter;
+
+			FCirrovaTestVehicleSetup DynamicSetup;
+			DynamicSetup.bEnableAerodynamics = false;
+			ACirrovaTestVehicle* DynamicVehicle = Harness.SpawnVehicle(
+				Harness.MakeVehicleOnGround(MakeBoxTopGround(BoxCenter, HalfExtent), 0.02f),
+				DynamicSetup);
+			if (DynamicVehicle) { DynamicVehicle->SetInputs(0.7f, 0.0f, 0.0f, 1); }
+			Harness.SetVehicleLabel(0, TEXT("two_body_dynamic_ground"));
+
+			FCirrovaTestVehicleSetup StaticSetup;
+			StaticSetup.bEnableAerodynamics = false;
+			ACirrovaTestVehicle* StaticVehicle = Harness.SpawnVehicle(
+				Harness.MakeVehicleOnGround(Ground, 0.02f),
+				StaticSetup);
+			if (StaticVehicle) { StaticVehicle->SetInputs(0.7f, 0.0f, 0.0f, 1); }
+			Harness.SetVehicleLabel(1, TEXT("two_body_static_ground"));
 		}
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override
 		{
 			if (Elapsed < 1.0f) { return; }
-			float Displacements[3] = {0.0f, 0.0f, 0.0f};
-			for (int32 Index = 0; Index < 3; ++Index)
+			for (int32 Index = 0; Index < 2; ++Index)
 			{
-				const FString Label = FString::Printf(TEXT("v%d"), Index);
+				const FString Label = Index == 0 ? TEXT("dynamic_ground") : TEXT("static_ground");
 				CheckLatestAndTelemetry(Harness, Index, Label);
-				AddCheck(LatestContactCount(Harness, Index) >= 2, Label + TEXT(" 未接触箱体"));
+				AddCheck(LatestContactCount(Harness, Index) >= 2, Label + TEXT(" 未保持接触地面"));
 				AddCheck(LatestSpeedMps(Harness, Index) > 0.1f, Label + TEXT(" 未驱动"));
-				if (Boxes[Index].IsValid())
+				if (Index == 1)
 				{
-					const FVector Delta = Boxes[Index]->GetActorLocation() - BoxStarts[Index];
-					Displacements[Index] = static_cast<float>(FVector(Delta.X, Delta.Y, 0.0).Size() * 0.01);
+					const TArray<FCirrovaTestVehicleSample>& Samples = Harness.GetSamples(Index);
+					if (!Samples.IsEmpty())
+					{
+						const FVehicleStat Stat = ComputeVehicleStat(Samples, 0.3, Samples.Last().Time, FVector::UpVector);
+						AddCheck(Stat.bAllFinite, Label + TEXT(" 采样非有限"));
+						AddMetric(VehicleMetricName(Index, TEXT("max_tilt_deg")), Stat.MaxTiltDegrees);
+						AddCheck(Stat.MaxTiltDegrees < 15.0f,
+							FString::Printf(TEXT("%s 静态地面行驶姿态异常 %.2f 度"), *Label, Stat.MaxTiltDegrees));
+					}
 				}
-				AddMetric(VehicleMetricName(Index, TEXT("box_displacement_m")), Displacements[Index]);
-				AddCheck(std::isfinite(Displacements[Index]), Label + TEXT(" 箱体位移非有限"));
 			}
-			AddCheck(Displacements[0] > 0.01f,
-				FString::Printf(TEXT("版本 2 两体约束未推动动态地面：%.4f m"), Displacements[0]));
-			// 版本 1 悬挂约束仍可能以微小俯仰分量轻推箱体，但应显著小于两体轮胎水平反力。
-			AddCheck(Displacements[1] < Displacements[0] * 0.5f + 0.005f,
-				FString::Printf(TEXT("版本 1 无轮胎地面反力却大幅移动箱体：%.4f m（v2 %.4f m）"),
-					Displacements[1], Displacements[0]));
-			AddCheck(Displacements[2] > 0.01f,
-				FString::Printf(TEXT("显式地面力标志下两体约束未推动箱体：%.4f m"), Displacements[2]));
-			AddCheck(Displacements[2] < Displacements[0] * 2.5f + 0.05f,
-				TEXT("两体约束与显式地面反力疑似重复施加"));
-			Complete(TEXT("两体轮胎约束推动动态地面、版本 1 无影响且无双重反力验证通过"));
+
+			float Displacement = 0.0f;
+			if (DynamicBox.IsValid())
+			{
+				const FVector Delta = DynamicBox->GetActorLocation() - BoxStart;
+				Displacement = static_cast<float>(FVector(Delta.X, Delta.Y, 0.0).Size() * 0.01);
+			}
+			AddMetric(TEXT("dynamic_box_displacement_m"), Displacement);
+			AddCheck(std::isfinite(Displacement), TEXT("动态地面箱体位移非有限"));
+			AddCheck(Displacement > 0.01f,
+				FString::Printf(TEXT("两体轮胎约束未推动动态地面：%.4f m"), Displacement));
+			Complete(TEXT("两体轮胎约束推动动态地面且静态地面行驶稳定验证通过"));
 		}
 
 	private:
-		TWeakObjectPtr<ACirrovaTestDynamicBox> Boxes[3];
-		FVector BoxStarts[3] = {FVector::ZeroVector, FVector::ZeroVector, FVector::ZeroVector};
+		TWeakObjectPtr<ACirrovaTestDynamicBox> DynamicBox;
+		FVector BoxStart = FVector::ZeroVector;
 	};
 #pragma endregion
 
@@ -1667,12 +1660,15 @@ namespace
 			{
 				FCirrovaTestVehicleSetup Setup;
 				Setup.bEnableAerodynamics = false;
-				Setup.SimulationVersion = Index == 0 ? 2 : 1;
+				Setup.CustomizeComponent = [Index](UCirrovaVehicleComponent& Vehicle)
+				{
+					Vehicle.bUseImplicitIslandSolve = Index == 0;
+				};
 				ACirrovaTestVehicle* Vehicle = Harness.SpawnVehicle(
 					Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, (Index - 0.5f) * 12.0f),
 					Setup);
 				if (Vehicle) { Vehicle->SetInputs(0.8f, 0.0f, 0.0f, 1); }
-				Harness.SetVehicleLabel(Index, Index == 0 ? TEXT("implicit_v2") : TEXT("pgs_v1"));
+				Harness.SetVehicleLabel(Index, Index == 0 ? TEXT("implicit") : TEXT("pgs"));
 			}
 		}
 
@@ -1681,6 +1677,12 @@ namespace
 			if (Elapsed < 1.2f) { return; }
 			CheckLatestAndTelemetry(Harness, 0, TEXT("implicit"));
 			CheckLatestAndTelemetry(Harness, 1, TEXT("pgs"));
+			UCirrovaVehicleComponent* ImplicitComponent = GetTestComponent(Harness, 0);
+			UCirrovaVehicleComponent* PgsComponent = GetTestComponent(Harness, 1);
+			AddCheck(ImplicitComponent && ImplicitComponent->bUseImplicitIslandSolve,
+				TEXT("隐式求解开关丢失"));
+			AddCheck(PgsComponent && !PgsComponent->bUseImplicitIslandSolve,
+				TEXT("PGS 对照开关未被置为关闭"));
 			const float Speed0 = LatestSpeedMps(Harness, 0);
 			const float Speed1 = LatestSpeedMps(Harness, 1);
 			AddMetric(TEXT("implicit_speed_mps"), Speed0);
@@ -1691,7 +1693,7 @@ namespace
 				FString::Printf(TEXT("隐式与 PGS 速度偏差过大 %.3f vs %.3f"), Speed0, Speed1));
 			AddCheck(LatestContactCount(Harness, 0) >= 3, TEXT("隐式载具未接地"));
 			AddCheck(LatestContactCount(Harness, 1) >= 3, TEXT("PGS 载具未接地"));
-			Complete(TEXT("1D 隐式岛开关与 version1 PGS 加速响应接近且有限"));
+			Complete(TEXT("1D 隐式岛开关与 PGS 加速响应接近且有限"));
 		}
 	};
 #pragma endregion
@@ -1721,7 +1723,7 @@ namespace
 					Vehicle.bUseClutch = true;
 					Vehicle.ClutchMaxTorque = 500.0f;
 					Vehicle.ClutchStrength = 1.0f;
-					Vehicle.bUseShiftGates = ECirrovaInheritBool::Disabled;
+					Vehicle.bUseShiftGates = false;
 				};
 				ACirrovaTestVehicle* Vehicle = Harness.SpawnVehicle(
 					Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, (Index - 0.5f) * 12.0f),
@@ -1809,7 +1811,6 @@ namespace
 			{
 				FCirrovaTestVehicleSetup Setup;
 				Setup.bEnableAerodynamics = false;
-				Setup.SimulationVersion = 2;
 				Setup.CustomizeComponent = [Index](UCirrovaVehicleComponent& Vehicle)
 				{
 					Vehicle.Axles.SetNum(2);
@@ -1873,22 +1874,22 @@ namespace
 		{
 			const FTransform Ground = Harness.MakeFlatGround(Harness.GetTestOrigin(), 250.0f);
 			Harness.SpawnGround(Ground);
-			for (int32 Index = 0; Index < 2; ++Index)
+			for (int32 Index = 0; Index < 3; ++Index)
 			{
 				FCirrovaTestVehicleSetup Setup;
 				Setup.bEnableAerodynamics = false;
-				Setup.SimulationVersion = 2;
-				Setup.bAllowPhysicsSleep = Index == 0;
+				Setup.bAllowPhysicsSleep = Index != 2;
 				Setup.CustomizeComponent = [Index](UCirrovaVehicleComponent& Vehicle)
 				{
-					Vehicle.bUseSleepGating = ECirrovaInheritBool::Enabled;
-					Vehicle.bAllowPhysicsSleep = Index == 0;
+					Vehicle.bUseSleepGating = Index != 1;
+					Vehicle.bAllowPhysicsSleep = Index != 2;
 				};
 				ACirrovaTestVehicle* Vehicle = Harness.SpawnVehicle(
-					Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, (Index - 0.5f) * 12.0f),
+					Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, (Index - 1) * 12.0f),
 					Setup);
 				if (Vehicle) { Vehicle->SetInputs(0.0f, 0.0f, 0.0f, 0); }
-				Harness.SetVehicleLabel(Index, Index == 0 ? TEXT("sleep_allowed") : TEXT("sleep_disabled"));
+				Harness.SetVehicleLabel(Index, Index == 0 ? TEXT("sleep_gating_on")
+					: (Index == 1 ? TEXT("sleep_gating_off") : TEXT("sleep_disabled")));
 			}
 		}
 
@@ -1897,7 +1898,7 @@ namespace
 			if (!bCheckedRest && Elapsed >= 1.0f)
 			{
 				bCheckedRest = true;
-				for (int32 Index = 0; Index < 2; ++Index)
+				for (int32 Index = 0; Index < 3; ++Index)
 				{
 					const FString Label = FString::Printf(TEXT("v%d"), Index);
 					FCirrovaVehicleTelemetry Telemetry;
@@ -1905,16 +1906,16 @@ namespace
 					AddCheck(LatestSpeedMps(Harness, Index) < 0.25f, Label + TEXT(" 静止速度过大"));
 					if (UCirrovaVehicleComponent* Component = GetTestComponent(Harness, Index))
 					{
-						AddCheck(Component->bAllowPhysicsSleep == (Index == 0),
+						AddCheck(Component->bAllowPhysicsSleep == (Index != 2),
 							Label + TEXT(" bAllowPhysicsSleep 被意外覆盖"));
-						AddCheck(Component->bUseSleepGating == ECirrovaInheritBool::Enabled,
+						AddCheck(Component->bUseSleepGating == (Index != 1),
 							Label + TEXT(" sleep gating 开关丢失"));
 						FString Error;
 						AddCheck(Component->ValidateResolvedSettings(Error), Label + TEXT(" 解析设置无效"));
 					}
 					AddMetric(VehicleMetricName(Index, TEXT("rest_speed_mps")), LatestSpeedMps(Harness, Index));
 				}
-				for (int32 Index = 0; Index < 2; ++Index)
+				for (int32 Index = 0; Index < 3; ++Index)
 				{
 					if (ACirrovaTestVehicle* Vehicle = Harness.GetVehicle(Index))
 					{
@@ -1923,14 +1924,14 @@ namespace
 				}
 			}
 			if (Elapsed < 1.8f) { return; }
-			for (int32 Index = 0; Index < 2; ++Index)
+			for (int32 Index = 0; Index < 3; ++Index)
 			{
 				const FString Label = FString::Printf(TEXT("v%d"), Index);
 				CheckLatestAndTelemetry(Harness, Index, Label);
 				AddCheck(LatestSpeedMps(Harness, Index) > 0.1f, Label + TEXT(" 唤醒/油门后未移动"));
 				AddMetric(VehicleMetricName(Index, TEXT("wake_speed_mps")), LatestSpeedMps(Harness, Index));
 			}
-			Complete(TEXT("休眠门控静止/唤醒响应与 bAllowPhysicsSleep 保持验证通过"));
+			Complete(TEXT("休眠门控开关对照、静止/唤醒响应与 bAllowPhysicsSleep 保持验证通过"));
 		}
 
 	private:
@@ -1939,7 +1940,7 @@ namespace
 #pragma endregion
 
 	#pragma region T100 ProbeCylinderConvexAndSlope
-	/** 圆柱真凸包探针、版本隔离与坡角门控验证。 */
+	/** 圆柱真凸包探针与坡角门控验证。 */
 	class FJoltT100Scenario final : public FScenarioBase
 	{
 	public:
@@ -1958,7 +1959,6 @@ namespace
 
 			FCirrovaTestVehicleSetup FlatSetup;
 			FlatSetup.bEnableAerodynamics = false;
-			FlatSetup.SimulationVersion = 2;
 			FlatSetup.ProbeMode = ECirrovaWheelProbeMode::Cylinder;
 			FlatSetup.MaxSlopeAngleDeg = 45.0f;
 			FlatSetup.CylinderConvexRadiusFraction = 0.25f;
@@ -1971,38 +1971,26 @@ namespace
 				}
 			};
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, -14.0f), FlatSetup);
-			Harness.SetVehicleLabel(0, TEXT("cylinder_v2_flat"));
+			Harness.SetVehicleLabel(0, TEXT("cylinder_flat"));
 
 			FCirrovaTestVehicleSetup SlopeSetup = FlatSetup;
 			SlopeSetup.MaxSlopeAngleDeg = 60.0f;
 			SlopeSetup.CylinderConvexRadiusFraction = 0.15f;
 			SlopeSetup.CylinderConvexSides = 20;
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(SlopeGround, 0.02f), SlopeSetup);
-			Harness.SetVehicleLabel(1, TEXT("cylinder_v2_slope"));
-
-			// 版本 1 对照：旧三射线圆柱包络不应被标记为近似或降级。
-			FCirrovaTestVehicleSetup V1Setup;
-			V1Setup.bEnableAerodynamics = false;
-			V1Setup.SimulationVersion = 1;
-			V1Setup.ProbeMode = ECirrovaWheelProbeMode::Cylinder;
-			V1Setup.MaxSlopeAngleDeg = 80.0f;
-			V1Setup.CylinderConvexRadiusFraction = 0.1f;
-			V1Setup.CylinderConvexSides = 12;
-			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, 18.0f), V1Setup);
-			Harness.SetVehicleLabel(2, TEXT("cylinder_v1_flat_control"));
+			Harness.SetVehicleLabel(1, TEXT("cylinder_slope"));
 
 			// 坡角门控对照：8° 坡面上限制 2°，所有车轮接触都应被拒绝。
 			FCirrovaTestVehicleSetup GateSetup;
 			GateSetup.bEnableAerodynamics = false;
-			GateSetup.SimulationVersion = 2;
 			GateSetup.ProbeMode = ECirrovaWheelProbeMode::Cylinder;
 			GateSetup.MaxSlopeAngleDeg = 2.0f;
 			GateSetup.CylinderConvexRadiusFraction = 0.1f;
 			GateSetup.CylinderConvexSides = 16;
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(GateSlopeGround, 0.02f), GateSetup);
-			Harness.SetVehicleLabel(3, TEXT("cylinder_v2_slope_gated"));
+			Harness.SetVehicleLabel(2, TEXT("cylinder_slope_gated"));
 
-			for (int32 Index = 0; Index < 4; ++Index)
+			for (int32 Index = 0; Index < 3; ++Index)
 			{
 				if (ACirrovaTestVehicle* Vehicle = Harness.GetVehicle(Index))
 				{
@@ -2014,10 +2002,10 @@ namespace
 		void OnTick(FCirrovaTestHarness& Harness, float) override
 		{
 			if (Elapsed < 1.5f) { return; }
-			const int32 ExpectedSides[4] = {16, 20, 12, 16};
-			const float ExpectedRadiusFraction[4] = {0.25f, 0.15f, 0.1f, 0.1f};
-			const float ExpectedMaxSlopeDeg[4] = {45.0f, 60.0f, 80.0f, 2.0f};
-			for (int32 Index = 0; Index < 4; ++Index)
+			const int32 ExpectedSides[3] = {16, 20, 16};
+			const float ExpectedRadiusFraction[3] = {0.25f, 0.15f, 0.1f};
+			const float ExpectedMaxSlopeDeg[3] = {45.0f, 60.0f, 2.0f};
+			for (int32 Index = 0; Index < 3; ++Index)
 			{
 				const FString Label = FString::Printf(TEXT("v%d"), Index);
 				FCirrovaVehicleTelemetry Telemetry;
@@ -2053,7 +2041,7 @@ namespace
 					AddCheck(Json.Contains(Index == 0 ? TEXT("\"maxSlopeAngleDeg\":45") : TEXT("\"maxSlopeAngleDeg\":60")),
 						Label + TEXT(" 未保留全局最大坡角"));
 				}
-				else if (Index == 3)
+				else if (Index == 2)
 				{
 					AddCheck(Component->GetResolvedSettingsJson().Contains(TEXT("\"maxSlopeAngleDeg\":2")),
 						Label + TEXT(" 未保留门控坡角 2°"));
@@ -2073,7 +2061,7 @@ namespace
 
 				const int32 ContactCount = LatestContactCount(Harness, Index);
 				AddMetric(VehicleMetricName(Index, TEXT("contact_count")), ContactCount);
-				if (Index == 3)
+				if (Index == 2)
 				{
 					AddCheck(ContactCount == 0,
 						FString::Printf(TEXT("%s 超坡角车辆仍有 %d 个车轮接地"), *Label, ContactCount));
@@ -2084,7 +2072,7 @@ namespace
 						FString::Printf(TEXT("%s 未正常接地（%d）"), *Label, ContactCount));
 				}
 			}
-			Complete(TEXT("圆柱真凸包无降级输出、版本隔离与坡角门控行为验证通过"));
+			Complete(TEXT("圆柱真凸包无降级输出与坡角门控行为验证通过"));
 		}
 	};
 #pragma endregion

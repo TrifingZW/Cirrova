@@ -38,6 +38,8 @@ namespace
 			for (int32 Index = 0; Index < 4; ++Index)
 			{
 				FCirrovaTestVehicleSetup Setup;
+				// 本场景验证悬挂模型本身，固定射线探针以避免接触几何策略变化干扰对照。
+				Setup.ProbeMode = ECirrovaWheelProbeMode::Ray;
 				Setup.bUseBaselineSuspension = Cases[Index].bBaseline;
 				Setup.bUseProgressiveSuspension = Cases[Index].bProgressive;
 				ACirrovaTestVehicle* Vehicle = Harness.SpawnVehicle(

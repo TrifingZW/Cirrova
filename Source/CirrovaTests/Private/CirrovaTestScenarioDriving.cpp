@@ -61,7 +61,9 @@ namespace
 			for (int32 Index = 0; Index < 3; ++Index)
 			{
 				FCirrovaTestVehicleSetup Setup;
-				Setup.bEnableAckermannSteering = Index != 1;
+				Setup.SteeringType = Index == 1
+					? ECirrovaSteeringGeometryType::SingleAngle
+					: ECirrovaSteeringGeometryType::Ackermann;
 				Setup.bEnableTorqueVectoring = Index == 2;
 				Setup.TorqueVectoringStrength = 600.0f;
 				ACirrovaTestVehicle* Vehicle = Harness.SpawnVehicle(

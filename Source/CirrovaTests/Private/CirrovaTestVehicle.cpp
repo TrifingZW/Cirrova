@@ -81,14 +81,13 @@ void ACirrovaTestVehicle::PostInitializeComponents()
 	if (MaxBrakeTorqueOverride >= 0.0f) { Vehicle->MaxBrakeTorque = MaxBrakeTorqueOverride; }
 	Vehicle->bForceSuspensionFallback = bForceSuspensionFallback;
 	Vehicle->MaxPitchRollAngle = MaxPitchRollAngle;
-	Vehicle->bEnableAckermannSteering = bEnableAckermannSteering;
+	Vehicle->SteeringType = SteeringType;
 	Vehicle->SteeringRateLimit = SteeringRateLimit;
 	Vehicle->MaxHandbrakeTorque = MaxHandbrakeTorque;
 	Vehicle->bUseEngineBrakingCurve = bUseEngineBrakingCurve;
 	Vehicle->bEnableTorqueVectoring = bEnableTorqueVectoring;
 	Vehicle->TorqueVectoringStrength = TorqueVectoringStrength;
 	Vehicle->Modules = Modules;
-	Vehicle->SimulationVersion = SimulationVersion;
 	Vehicle->ActiveProbeInterval = ActiveProbeInterval;
 	Vehicle->InactiveProbeInterval = InactiveProbeInterval;
 	Vehicle->PredictionMaxAgeSteps = PredictionMaxAgeSteps;
@@ -97,8 +96,6 @@ void ACirrovaTestVehicle::PostInitializeComponents()
 	Vehicle->CylinderConvexSides = CylinderConvexSides;
 	Vehicle->bOverrideGravity = bOverrideGravity;
 	Vehicle->GravityOverrideMps2 = GravityOverrideMps2;
-	Vehicle->bApplyWheelForceToGroundBody = bApplyWheelForceToGroundBody;
-	Vehicle->GroundForceScale = GroundForceScale;
 	Vehicle->bTrackedVehicle = bTrackedVehicle;
 	Vehicle->Tracks = Tracks;
 	Vehicle->LeanAssist = LeanAssist;
@@ -165,7 +162,7 @@ void ACirrovaTestVehicle::Configure(const FCirrovaTestVehicleSetup& InSetup)
 	MaxBrakeTorqueOverride = InSetup.MaxBrakeTorqueOverride;
 	bForceSuspensionFallback = InSetup.bForceSuspensionFallback;
 	MaxPitchRollAngle = InSetup.MaxPitchRollAngle;
-	bEnableAckermannSteering = InSetup.bEnableAckermannSteering;
+	SteeringType = InSetup.SteeringType;
 	SteeringRateLimit = InSetup.SteeringRateLimit;
 	MaxHandbrakeTorque = InSetup.MaxHandbrakeTorque;
 	bUseEngineBrakingCurve = InSetup.bUseEngineBrakingCurve;
@@ -173,7 +170,6 @@ void ACirrovaTestVehicle::Configure(const FCirrovaTestVehicleSetup& InSetup)
 	TorqueVectoringStrength = InSetup.TorqueVectoringStrength;
 	bUseClusterUnionRoot = InSetup.bUseClusterUnionRoot;
 	Modules = InSetup.Modules;
-	SimulationVersion = InSetup.SimulationVersion;
 	ActiveProbeInterval = InSetup.ActiveProbeInterval;
 	InactiveProbeInterval = InSetup.InactiveProbeInterval;
 	PredictionMaxAgeSteps = InSetup.PredictionMaxAgeSteps;
@@ -183,8 +179,6 @@ void ACirrovaTestVehicle::Configure(const FCirrovaTestVehicleSetup& InSetup)
 	bOverrideGravity = InSetup.bOverrideGravity;
 	GravityOverrideMps2 = InSetup.GravityOverrideMps2;
 	bAllowPhysicsSleep = InSetup.bAllowPhysicsSleep;
-	bApplyWheelForceToGroundBody = InSetup.bApplyWheelForceToGroundBody;
-	GroundForceScale = InSetup.GroundForceScale;
 	bTrackedVehicle = InSetup.bTrackedVehicle;
 	Tracks = InSetup.Tracks;
 	LeanAssist = InSetup.LeanAssist;

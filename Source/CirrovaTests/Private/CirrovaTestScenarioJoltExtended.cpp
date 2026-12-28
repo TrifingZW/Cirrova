@@ -232,11 +232,10 @@ namespace
 			Harness.SpawnGround(Ground);
 			FCirrovaTestVehicleSetup Setup;
 			Setup.bEnableAerodynamics = false;
-			Setup.SimulationVersion = 2;
 			Setup.MaxPitchRollAngle = 15.0f;
 			Setup.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
 			{
-				Vehicle.bUseTwoBodyTireConstraint = ECirrovaInheritBool::Enabled;
+				Vehicle.bUseTwoBodyTireConstraint = true;
 			};
 			ACirrovaTestVehicle* Vehicle = Harness.SpawnVehicle(
 				Harness.MakeVehicleOnGround(Ground, 0.02f), Setup);
@@ -933,7 +932,6 @@ namespace
 			{
 				FCirrovaTestVehicleSetup Setup;
 				Setup.bEnableAerodynamics = false;
-				Setup.SimulationVersion = 2;
 				Setup.LeanAssist.bEnabled = Index == 0;
 				Setup.LeanAssist.bEnableLeanController = true;
 				Setup.LeanAssist.MaxLeanAngleDeg = 30.0f;
@@ -998,7 +996,6 @@ namespace
 			{
 				FCirrovaTestVehicleSetup Setup;
 				Setup.bEnableAerodynamics = false;
-				Setup.SimulationVersion = 2;
 				Setup.LeanAssist.bEnabled = true;
 				Setup.LeanAssist.bEnableLeanController = false;
 				Setup.LeanAssist.MaxLeanAngleDeg = 45.0f;
@@ -1079,7 +1076,6 @@ namespace
 			Harness.SpawnGround(Ground);
 			FCirrovaTestVehicleSetup Setup;
 			Setup.bEnableAerodynamics = false;
-			Setup.SimulationVersion = 2;
 			Setup.LeanAssist.bEnabled = true;
 			Setup.LeanAssist.bEnableLeanController = true;
 			Setup.LeanAssist.MaxLeanAngleDeg = 45.0f;
@@ -1407,7 +1403,7 @@ namespace
 #pragma endregion
 
 #pragma region T111 SettingsRoundTripAndMigration
-	/** 设置记录二进制/JSON 往返、版本差异与非法输入拒绝验证。 */
+	/** 设置记录二进制/JSON 往返、现代默认值与非法输入拒绝验证。 */
 	class FJoltT111Scenario final : public FScenarioBase
 	{
 	public:
@@ -1435,25 +1431,36 @@ namespace
 			const bool bValidSettings = Component->ValidateResolvedSettings(Error);
 			AddCheck(bValidSettings,
 				FString::Printf(TEXT("默认解析设置校验失败：%s"), *Error));
-			TArray<uint8> BinaryV1;
-			FString JsonV1;
-			uint64 HashV1 = 0;
-			const bool bExportV1 = Component->ExportSettingsRecord(BinaryV1, JsonV1, HashV1, Error);
-			AddCheck(bExportV1, FString::Printf(TEXT("v1 导出设置记录失败：%s"), *Error));
-			AddCheck(BinaryV1.Num() > 0 && !JsonV1.IsEmpty() && HashV1 != 0, TEXT("v1 设置记录为空"));
-			FString DecodedJsonV1;
-			uint64 DecodedHashV1 = 0;
+			TArray<uint8> BinaryDefault;
+			FString JsonDefault;
+			uint64 HashDefault = 0;
+			const bool bExportDefault = Component->ExportSettingsRecord(BinaryDefault, JsonDefault, HashDefault, Error);
+			AddCheck(bExportDefault, FString::Printf(TEXT("默认导出设置记录失败：%s"), *Error));
+			AddCheck(BinaryDefault.Num() > 0 && !JsonDefault.IsEmpty() && HashDefault != 0,
+				TEXT("默认设置记录为空"));
+			FString DecodedJsonDefault;
+			uint64 DecodedHashDefault = 0;
 			FString DecodeError;
-			const bool bDecodeV1 = UCirrovaVehicleComponent::DecodeSettingsRecord(
-				BinaryV1, DecodedJsonV1, DecodedHashV1, DecodeError);
-			AddCheck(bDecodeV1, FString::Printf(TEXT("v1 解码失败：%s"), *DecodeError));
-			AddCheck(DecodedHashV1 == HashV1, TEXT("v1 解码哈希不一致"));
-			AddCheck(DecodedJsonV1 == JsonV1, TEXT("v1 解码 JSON 不一致"));
-			AddCheck(Component->GetResolvedSettingsHash() == HashV1, TEXT("v1 组件哈希不一致"));
-			AddCheck(Component->GetResolvedSettingsJson() == JsonV1, TEXT("v1 组件 JSON 不一致"));
-			AddCheck(JsonV1.Contains(TEXT("\"simulationVersion\":1")), TEXT("v1 JSON 缺少版本字段"));
-			AddCheck(JsonV1.Contains(TEXT("\"useGeometryCompensation\":false")),
-				TEXT("版本 1 默认几何补偿应为关闭"));
+			const bool bDecodeDefault = UCirrovaVehicleComponent::DecodeSettingsRecord(
+				BinaryDefault, DecodedJsonDefault, DecodedHashDefault, DecodeError);
+			AddCheck(bDecodeDefault, FString::Printf(TEXT("默认解码失败：%s"), *DecodeError));
+			AddCheck(DecodedHashDefault == HashDefault, TEXT("默认解码哈希不一致"));
+			AddCheck(DecodedJsonDefault == JsonDefault, TEXT("默认解码 JSON 不一致"));
+			AddCheck(Component->GetResolvedSettingsHash() == HashDefault, TEXT("默认组件哈希不一致"));
+			AddCheck(Component->GetResolvedSettingsJson() == JsonDefault, TEXT("默认组件 JSON 不一致"));
+			AddCheck(JsonDefault.Contains(TEXT("\"schemaVersion\":8")), TEXT("默认 JSON schemaVersion 不是 8"));
+			AddCheck(!JsonDefault.Contains(TEXT("\"simulationVersion\"")),
+				TEXT("默认 JSON 不应包含 simulationVersion"));
+			AddCheck(JsonDefault.Contains(TEXT("\"useGeometryCompensation\":true")),
+				TEXT("默认几何补偿应为开启"));
+			AddCheck(JsonDefault.Contains(TEXT("\"useTwoBodyTireConstraint\":true")),
+				TEXT("默认两体轮胎约束应为开启"));
+			AddCheck(JsonDefault.Contains(TEXT("\"useSleepGating\":true")),
+				TEXT("默认休眠门控应为开启"));
+			AddCheck(JsonDefault.Contains(TEXT("\"useImplicitIslandSolve\":true")),
+				TEXT("默认隐式岛求解应为开启"));
+			AddCheck(JsonDefault.Contains(TEXT("\"useShiftGates\":true")),
+				TEXT("默认自动升挡门控应为开启"));
 
 			if (!Component->WheelConfigs.IsValidIndex(0))
 			{
@@ -1461,59 +1468,59 @@ namespace
 				Complete(TEXT(""));
 				return;
 			}
-			Component->SimulationVersion = 2;
+			Component->bUseTwoBodyTireConstraint = false;
 			Component->WheelConfigs[0].SpringMode = ECirrovaSuspensionSpringMode::FrequencyAndDamping;
 			Component->WheelConfigs[0].SuspensionFrequencyHz = 2.0f;
 			Component->WheelConfigs[0].SuspensionDampingRatio = 0.7f;
-			TArray<uint8> BinaryV2;
-			FString JsonV2;
-			uint64 HashV2 = 0;
+			Component->WheelConfigs[0].bUseGeometryCompensation = false;
+			TArray<uint8> BinaryChanged;
+			FString JsonChanged;
+			uint64 HashChanged = 0;
 			Error.Reset();
-			const bool bExportV2 = Component->ExportSettingsRecord(BinaryV2, JsonV2, HashV2, Error);
-			AddCheck(bExportV2, FString::Printf(TEXT("v2 导出设置记录失败：%s"), *Error));
-			AddCheck(HashV2 != HashV1, TEXT("版本 2/弹簧模式变更未改变内容哈希"));
-			FString DecodedJsonV2;
-			uint64 DecodedHashV2 = 0;
+			const bool bExportChanged = Component->ExportSettingsRecord(BinaryChanged, JsonChanged, HashChanged, Error);
+			AddCheck(bExportChanged, FString::Printf(TEXT("变更导出设置记录失败：%s"), *Error));
+			AddCheck(HashChanged != HashDefault, TEXT("布尔/弹簧模式变更未改变内容哈希"));
+			FString DecodedJsonChanged;
+			uint64 DecodedHashChanged = 0;
 			DecodeError.Reset();
-			const bool bDecodeV2 = UCirrovaVehicleComponent::DecodeSettingsRecord(
-				BinaryV2, DecodedJsonV2, DecodedHashV2, DecodeError);
-			AddCheck(bDecodeV2 && DecodedHashV2 == HashV2 && DecodedJsonV2 == JsonV2,
-				TEXT("v2 设置记录解码往返不一致"));
-			AddCheck(JsonV2.Contains(TEXT("\"simulationVersion\":2")), TEXT("v2 JSON 缺少版本字段"));
-			AddCheck(JsonV2.Contains(TEXT("\"useGeometryCompensation\":true")),
-				TEXT("版本 2 默认几何补偿应为开启"));
-			AddCheck(JsonV2.Contains(TEXT("\"springMode\":1")), TEXT("频率模式字段未写入记录"));
+			const bool bDecodeChanged = UCirrovaVehicleComponent::DecodeSettingsRecord(
+				BinaryChanged, DecodedJsonChanged, DecodedHashChanged, DecodeError);
+			AddCheck(bDecodeChanged && DecodedHashChanged == HashChanged && DecodedJsonChanged == JsonChanged,
+				TEXT("变更设置记录解码往返不一致"));
+			AddCheck(JsonChanged.Contains(TEXT("\"schemaVersion\":8")), TEXT("变更 JSON schemaVersion 不是 8"));
+			AddCheck(!JsonChanged.Contains(TEXT("\"simulationVersion\"")),
+				TEXT("变更 JSON 不应包含 simulationVersion"));
+			AddCheck(JsonChanged.Contains(TEXT("\"useGeometryCompensation\":false")),
+				TEXT("显式关闭几何补偿未写入记录"));
+			AddCheck(JsonChanged.Contains(TEXT("\"useTwoBodyTireConstraint\":false")),
+				TEXT("关闭两体轮胎约束未写入记录"));
+			AddCheck(JsonChanged.Contains(TEXT("\"springMode\":1")), TEXT("频率模式字段未写入记录"));
 
-			Component->SimulationVersion = 3;
+			Component->WheelConfigs[0].SuspensionFrequencyHz = 0.0f;
 			FString InvalidError;
 			AddCheck(!Component->ValidateResolvedSettings(InvalidError) && !InvalidError.IsEmpty(),
-				TEXT("非法 SimulationVersion 未被拒绝"));
+				TEXT("非法频率参数未被拒绝"));
 			TArray<uint8> BadBinary;
 			FString BadJson;
 			uint64 BadHash = 0;
 			FString BadError;
 			AddCheck(!Component->ExportSettingsRecord(BadBinary, BadJson, BadHash, BadError)
 				&& !BadError.IsEmpty(), TEXT("非法配置导出未被拒绝"));
-			Component->SimulationVersion = 2;
-			Component->WheelConfigs[0].SuspensionFrequencyHz = 0.0f;
-			InvalidError.Reset();
-			AddCheck(!Component->ValidateResolvedSettings(InvalidError) && !InvalidError.IsEmpty(),
-				TEXT("非法频率参数未被拒绝"));
 			Component->WheelConfigs[0].SuspensionFrequencyHz = 2.0f;
 
-			TArray<uint8> Corrupt = BinaryV2;
+			TArray<uint8> Corrupt = BinaryChanged;
 			if (Corrupt.Num() > 0) { Corrupt[0] ^= 0xFF; }
 			FString CorruptError;
-			AddCheck(!UCirrovaVehicleComponent::DecodeSettingsRecord(Corrupt, DecodedJsonV2, DecodedHashV2, CorruptError),
+			AddCheck(!UCirrovaVehicleComponent::DecodeSettingsRecord(Corrupt, DecodedJsonChanged, DecodedHashChanged, CorruptError),
 				TEXT("损坏设置记录未被拒绝"));
 			TArray<uint8> EmptyBinary;
 			DecodeError.Reset();
-			AddCheck(!UCirrovaVehicleComponent::DecodeSettingsRecord(EmptyBinary, DecodedJsonV2, DecodedHashV2, DecodeError),
+			AddCheck(!UCirrovaVehicleComponent::DecodeSettingsRecord(EmptyBinary, DecodedJsonChanged, DecodedHashChanged, DecodeError),
 				TEXT("空设置记录未被拒绝"));
-			AddMetric(TEXT("settings_v1_bytes"), BinaryV1.Num());
-			AddMetric(TEXT("settings_v2_bytes"), BinaryV2.Num());
-			AddMetric(TEXT("settings_v1_hash"), static_cast<double>(HashV1 & 0xFFFFFFFFULL));
-			Complete(TEXT("设置记录二进制/JSON 往返、版本差异与非法输入拒绝验证通过"));
+			AddMetric(TEXT("settings_default_bytes"), BinaryDefault.Num());
+			AddMetric(TEXT("settings_changed_bytes"), BinaryChanged.Num());
+			AddMetric(TEXT("settings_default_hash"), static_cast<double>(HashDefault & 0xFFFFFFFFULL));
+			Complete(TEXT("设置记录二进制/JSON 往返、现代默认值与非法输入拒绝验证通过"));
 		}
 
 	private:
@@ -1773,7 +1780,6 @@ namespace
 			Harness.SpawnGround(Ground);
 			FCirrovaTestVehicleSetup Setup;
 			Setup.bEnableAerodynamics = false;
-			Setup.SimulationVersion = 2;
 			for (int32 Index = 0; Index < 2; ++Index)
 			{
 				ACirrovaTestVehicle* Vehicle = Harness.SpawnVehicle(

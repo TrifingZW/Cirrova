@@ -1942,15 +1942,15 @@ static void TestFrictionCombine()
 			&& Out.StaticScale >= 0.0f && Out.StaticScale <= 2.0f;
 	};
 
-	// LegacySqrt 旧公式
-	FCirrovaFrictionCombineOutput Legacy = CombineFriction(ECirrovaFrictionCombine::LegacySqrt, In);
+	// TireTimesGroundRoot 公式
+	FCirrovaFrictionCombineOutput Legacy = CombineFriction(ECirrovaFrictionCombine::TireTimesGroundRoot, In);
 	CHECK_NEAR(Legacy.LongitudinalCoefficient, 1.2f, 1e-6);
 	CHECK_NEAR(Legacy.LateralCoefficient, 1.2f, 1e-6);
 	CHECK_NEAR(Legacy.StaticScale, 1.0f, 1e-6);
 
 	FCirrovaFrictionCombineInput HardGround = In;
 	HardGround.GroundFriction = 4.0f;
-	const FCirrovaFrictionCombineOutput HardOut = CombineFriction(ECirrovaFrictionCombine::LegacySqrt, HardGround);
+	const FCirrovaFrictionCombineOutput HardOut = CombineFriction(ECirrovaFrictionCombine::TireTimesGroundRoot, HardGround);
 	const float SqrtTwo = static_cast<float>(std::sqrt(2.0));
 	CHECK_NEAR(HardOut.LongitudinalCoefficient, 1.2f * SqrtTwo, 1e-5);
 	CHECK_NEAR(HardOut.LateralCoefficient, 1.2f * SqrtTwo, 1e-5);
@@ -1959,53 +1959,53 @@ static void TestFrictionCombine()
 	FCirrovaFrictionCombineInput ZeroGround = In;
 	ZeroGround.GroundFriction = 0.0f;
 	ZeroGround.StaticScale = 1.5f;
-	const FCirrovaFrictionCombineOutput ZeroOut = CombineFriction(ECirrovaFrictionCombine::LegacySqrt, ZeroGround);
+	const FCirrovaFrictionCombineOutput ZeroOut = CombineFriction(ECirrovaFrictionCombine::TireTimesGroundRoot, ZeroGround);
 	CHECK_NEAR(ZeroOut.LongitudinalCoefficient, 0.0f, 1e-6);
 	CHECK_NEAR(ZeroOut.LateralCoefficient, 0.0f, 1e-6);
 	CHECK_NEAR(ZeroOut.StaticScale, 1.5f, 1e-6);
 
 	FCirrovaFrictionCombineInput NegativeGround = In;
 	NegativeGround.GroundFriction = -2.0f;
-	const FCirrovaFrictionCombineOutput NegativeOut = CombineFriction(ECirrovaFrictionCombine::LegacySqrt, NegativeGround);
+	const FCirrovaFrictionCombineOutput NegativeOut = CombineFriction(ECirrovaFrictionCombine::TireTimesGroundRoot, NegativeGround);
 	CHECK_NEAR(NegativeOut.LongitudinalCoefficient, 1.2f, 1e-6);
 	CHECK_NEAR(NegativeOut.LateralCoefficient, 1.2f, 1e-6);
 	CHECK_NEAR(NegativeOut.StaticScale, 1.0f, 1e-6);
 
 	FCirrovaFrictionCombineInput InfiniteGround = In;
 	InfiniteGround.GroundFriction = std::numeric_limits<float>::infinity();
-	const FCirrovaFrictionCombineOutput InfiniteOut = CombineFriction(ECirrovaFrictionCombine::LegacySqrt, InfiniteGround);
+	const FCirrovaFrictionCombineOutput InfiniteOut = CombineFriction(ECirrovaFrictionCombine::TireTimesGroundRoot, InfiniteGround);
 	CHECK_NEAR(InfiniteOut.LongitudinalCoefficient, 1.2f, 1e-6);
 	CHECK_NEAR(InfiniteOut.StaticScale, 1.0f, 1e-6);
 
 	FCirrovaFrictionCombineInput StaticHigh = In;
 	StaticHigh.GroundStaticFriction = 4.0f;
 	StaticHigh.StaticScale = 1.25f;
-	const FCirrovaFrictionCombineOutput StaticHighOut = CombineFriction(ECirrovaFrictionCombine::LegacySqrt, StaticHigh);
+	const FCirrovaFrictionCombineOutput StaticHighOut = CombineFriction(ECirrovaFrictionCombine::TireTimesGroundRoot, StaticHigh);
 	CHECK_NEAR(StaticHighOut.StaticScale, 1.25f * SqrtTwo, 1e-5);
 
 	FCirrovaFrictionCombineInput StaticLow = In;
 	StaticLow.GroundStaticFriction = 0.25f;
-	const FCirrovaFrictionCombineOutput StaticLowOut = CombineFriction(ECirrovaFrictionCombine::LegacySqrt, StaticLow);
+	const FCirrovaFrictionCombineOutput StaticLowOut = CombineFriction(ECirrovaFrictionCombine::TireTimesGroundRoot, StaticLow);
 	CHECK_NEAR(StaticLowOut.StaticScale, 1.0f, 1e-6);
 
 	FCirrovaFrictionCombineInput BadTire = In;
 	BadTire.TireLongitudinalCoefficient = std::nanf("");
 	BadTire.TireLateralCoefficient = -1.0f;
-	const FCirrovaFrictionCombineOutput BadTireOut = CombineFriction(ECirrovaFrictionCombine::LegacySqrt, BadTire);
+	const FCirrovaFrictionCombineOutput BadTireOut = CombineFriction(ECirrovaFrictionCombine::TireTimesGroundRoot, BadTire);
 	CHECK(BadTireOut.LongitudinalCoefficient == 0.0f);
 	CHECK(BadTireOut.LateralCoefficient == 0.0f);
 	CHECK_NEAR(BadTireOut.StaticScale, 1.0f, 1e-6);
 
 	FCirrovaFrictionCombineInput BadStatic = In;
 	BadStatic.StaticScale = -5.0f;
-	CHECK_NEAR(CombineFriction(ECirrovaFrictionCombine::LegacySqrt, BadStatic).StaticScale, 1.0f, 1e-6);
+	CHECK_NEAR(CombineFriction(ECirrovaFrictionCombine::TireTimesGroundRoot, BadStatic).StaticScale, 1.0f, 1e-6);
 	BadStatic.StaticScale = std::nanf("");
-	CHECK_NEAR(CombineFriction(ECirrovaFrictionCombine::LegacySqrt, BadStatic).StaticScale, 1.0f, 1e-6);
+	CHECK_NEAR(CombineFriction(ECirrovaFrictionCombine::TireTimesGroundRoot, BadStatic).StaticScale, 1.0f, 1e-6);
 
 	FCirrovaFrictionCombineInput HugeTire = In;
 	HugeTire.TireLongitudinalCoefficient = 5.0f;
 	HugeTire.TireLateralCoefficient = 4.0f;
-	const FCirrovaFrictionCombineOutput HugeTireOut = CombineFriction(ECirrovaFrictionCombine::LegacySqrt, HugeTire);
+	const FCirrovaFrictionCombineOutput HugeTireOut = CombineFriction(ECirrovaFrictionCombine::TireTimesGroundRoot, HugeTire);
 	CHECK_NEAR(HugeTireOut.LongitudinalCoefficient, 2.0f, 1e-6);
 	CHECK_NEAR(HugeTireOut.LateralCoefficient, 2.0f, 1e-6);
 
@@ -2094,7 +2094,7 @@ static void TestFrictionCombine()
 	CHECK_NEAR(CustomOut.LateralCoefficient, 0.6f, 1e-6);
 	CHECK_NEAR(CustomOut.StaticScale, 1.5f, 1e-6);
 
-	const FCirrovaFrictionCombineOutput LegacyRef = CombineFriction(ECirrovaFrictionCombine::LegacySqrt, In);
+	const FCirrovaFrictionCombineOutput LegacyRef = CombineFriction(ECirrovaFrictionCombine::TireTimesGroundRoot, In);
 	const FCirrovaFrictionCombineOutput CustomNullOut = CombineFriction(ECirrovaFrictionCombine::Custom, In, nullptr);
 	CHECK(CustomNullOut.LongitudinalCoefficient == LegacyRef.LongitudinalCoefficient);
 	CHECK(CustomNullOut.LateralCoefficient == LegacyRef.LateralCoefficient);
@@ -2112,7 +2112,7 @@ static void TestFrictionCombine()
 	FCirrovaFrictionCombineInput LegacyHigh = In;
 	LegacyHigh.GroundStaticFriction = 4.0f;
 	LegacyHigh.StaticScale = 1.1f;
-	const FCirrovaFrictionCombineOutput LegacyHighOut = CombineFriction(ECirrovaFrictionCombine::LegacySqrt, LegacyHigh);
+	const FCirrovaFrictionCombineOutput LegacyHighOut = CombineFriction(ECirrovaFrictionCombine::TireTimesGroundRoot, LegacyHigh);
 	FFrictionCombineTestPolicy AllBad;
 	AllBad.Output.LongitudinalCoefficient = std::nanf("");
 	AllBad.Output.LateralCoefficient = std::numeric_limits<float>::infinity();
@@ -2139,7 +2139,7 @@ static void TestFrictionCombine()
 
 	// 所有枚举输出有限且位于 [0, 2]
 	const ECirrovaFrictionCombine Modes[] = {
-		ECirrovaFrictionCombine::LegacySqrt,
+		ECirrovaFrictionCombine::TireTimesGroundRoot,
 		ECirrovaFrictionCombine::SqrtProduct,
 		ECirrovaFrictionCombine::Multiply,
 		ECirrovaFrictionCombine::Minimum,
