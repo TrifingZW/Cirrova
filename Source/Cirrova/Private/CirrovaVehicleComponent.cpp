@@ -650,6 +650,7 @@ void UCirrovaVehicleComponent::BeginPlay()
 	Super::BeginPlay();
 	bBeginPlayCalled = true;
 	bEndedPlay = false;
+	bInitializationFailed = false;
 
 	ChassisPrimitive = Cast<UPrimitiveComponent>(GetOwner() ? GetOwner()->GetRootComponent() : nullptr);
 
@@ -3674,7 +3675,6 @@ bool UCirrovaVehicleComponent::BuildRuntime(
 			return A.RPM < B.RPM;
 		}
 	);
-	Runtime.WheelProbeMode = WheelProbeMode;
 	Runtime.bAllowPhysicsSleep = bAllowPhysicsSleep;
 	Runtime.bForceSuspensionFallback = bForceSuspensionFallback;
 	Runtime.TireRelaxationLength = TireRelaxationLength;
@@ -4817,15 +4817,6 @@ bool UCirrovaVehicleComponent::ReadSpatialLinks(
 
 		Wheel.bHandbrakeEnabled = Runtime.HandbrakeEnabledPerWheel.IsValidIndex(Index)
 			&& Runtime.HandbrakeEnabledPerWheel[Index] != 0;
-		Wheel.MaxBrakeTorqueCapacity = Runtime.MaxBrakeTorquePerWheel.IsValidIndex(Index)
-			? Runtime.MaxBrakeTorquePerWheel[Index]
-			: 0.0f;
-		Wheel.HandbrakeTorqueCapacity = Runtime.HandbrakeTorquePerWheel.IsValidIndex(Index)
-			? Runtime.HandbrakeTorquePerWheel[Index]
-			: 0.0f;
-		Wheel.AutoHandbrakeTorqueCapacity = Runtime.AutoHandbrakeTorquePerWheel.IsValidIndex(Index)
-			? Runtime.AutoHandbrakeTorquePerWheel[Index]
-			: 0.0f;
 		Wheel.bAutoHandbrakeEnabled = Runtime.AutoHandbrakeEnabledPerWheel.IsValidIndex(Index)
 			&& Runtime.AutoHandbrakeEnabledPerWheel[Index] != 0;
 		Wheel.bABSEnabled = Runtime.ABSEnabledPerWheel.IsValidIndex(Index)
@@ -5843,8 +5834,12 @@ bool UCirrovaVehicleComponent::TryApplyParts(const TArray<FCirrovaPartSnapshot>&
 
 	if (Parts.IsEmpty())
 	{
-		// 空快照：已有拓扑时清空（载具解体）；本就没有拓扑时幂等无操作。
-		if (WheelConfigs.IsEmpty()) { return true; }
+		// 空快照：已有拓扑时清空（载具解体）；本就没有拓扑时幂等标记为已解体。
+		if (WheelConfigs.IsEmpty() && !bPhysicsStateActive)
+		{
+			bDisassembled = true;
+			return true;
+		}
 		if (bPhysicsStateActive) { TeardownPhysics(true); }
 		WheelConfigs.Reset();
 		WheelEnabled.Reset();
@@ -6418,15 +6413,29 @@ bool UCirrovaVehicleComponent::ResolveBindingTarget(
 	bOutIsWheel = false;
 	OutIndexOrStableId = INDEX_NONE;
 	if (TargetKey.IsNone()) { return false; }
+	const auto ParseStableId = [](const FString& Text, int32& OutId) -> bool
+	{
+		if (Text.IsEmpty() || Text.Len() > 10) { return false; }
+		int64 Value = 0;
+		for (int32 Index = 0; Index < Text.Len(); ++Index)
+		{
+			const TCHAR Ch = Text[Index];
+			if (Ch < '0' || Ch > '9') { return false; }
+			Value = Value * 10 + static_cast<int64>(Ch - '0');
+			if (Value > MAX_int32) { return false; }
+		}
+		OutId = static_cast<int32>(Value);
+		return true;
+	};
 	const FString Key = TargetKey.ToString();
 	if (Key.StartsWith(TEXT("Wheel."), ESearchCase::IgnoreCase))
 	{
-		const FString Remainder = Key.RightChop(6);
-		const int64 Id = FCString::Atoi64(*Remainder);
+		int32 Id = 0;
+		if (!ParseStableId(Key.RightChop(6), Id)) { return false; }
 		int32 WheelIndex = FindWheelIndexByStableId(Id);
-		if (WheelIndex == INDEX_NONE && Id >= 0 && Id < WheelConfigs.Num())
+		if (WheelIndex == INDEX_NONE && Id < WheelConfigs.Num())
 		{
-			WheelIndex = FindWheelIndexByStableId(ResolveConfiguredWheelStableId(static_cast<int32>(Id)));
+			WheelIndex = FindWheelIndexByStableId(ResolveConfiguredWheelStableId(Id));
 		}
 		if (WheelIndex == INDEX_NONE) { return false; }
 		bOutIsWheel = true;
@@ -6435,9 +6444,9 @@ bool UCirrovaVehicleComponent::ResolveBindingTarget(
 	}
 	if (Key.StartsWith(TEXT("Module."), ESearchCase::IgnoreCase))
 	{
-		const FString Remainder = Key.RightChop(7);
-		const int64 Id = FCString::Atoi64(*Remainder);
-		OutIndexOrStableId = static_cast<int32>(Id);
+		int32 Id = 0;
+		if (!ParseStableId(Key.RightChop(7), Id)) { return false; }
+		OutIndexOrStableId = Id;
 		return true;
 	}
 	return false;
@@ -6577,11 +6586,6 @@ void UCirrovaVehicleComponent::ApplyCollisionSuppression()
 		}
 		State.AppliedCollisionEnabled = Match->Mode;
 		State.AppliedResponses = Match->Responses;
-		State.RefCount = 0;
-		for (const FDesiredSuppression& Entry : Desired)
-		{
-			if (Entry.Component.Get() == Primitive) { ++State.RefCount; }
-		}
 		if (!State.bSuppressed)
 		{
 			State.bOriginalSimulatePhysics = Primitive->IsSimulatingPhysics();
@@ -6607,11 +6611,6 @@ void UCirrovaVehicleComponent::ApplyCollisionSuppression()
 		State.OriginalResponses = Primitive->GetCollisionResponseToChannels();
 		State.AppliedCollisionEnabled = Entry.Mode;
 		State.AppliedResponses = Entry.Responses;
-		State.RefCount = 0;
-		for (const FDesiredSuppression& Other : Desired)
-		{
-			if (Other.Component.Get() == Primitive) { ++State.RefCount; }
-		}
 		State.bSuppressed = true;
 		ApplySuppression(*Primitive, State);
 		SuppressedComponents.Add(State);
@@ -6663,8 +6662,17 @@ void UCirrovaVehicleComponent::ReapplySuppressionIfNeeded()
 		}
 		if (!State.bSuppressed) { continue; }
 		const bool bCollisionMatches = Primitive->GetCollisionEnabled() == State.AppliedCollisionEnabled;
-		const bool bResponseMatches =
-			Primitive->GetCollisionResponseToChannel(ECC_Pawn) == State.AppliedResponses.GetResponse(ECC_Pawn);
+		bool bResponseMatches = true;
+		for (int32 Channel = 0; Channel < static_cast<int32>(ECC_MAX); ++Channel)
+		{
+			const ECollisionChannel CollisionChannel = static_cast<ECollisionChannel>(Channel);
+			if (Primitive->GetCollisionResponseToChannel(CollisionChannel)
+				!= State.AppliedResponses.GetResponse(CollisionChannel))
+			{
+				bResponseMatches = false;
+				break;
+			}
+		}
 		if (bCollisionMatches && bResponseMatches && !Primitive->IsSimulatingPhysics())
 		{
 			continue;

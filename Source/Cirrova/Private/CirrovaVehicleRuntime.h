@@ -279,9 +279,6 @@ struct FCirrovaWheelRuntime
 	CirrovaEngine::ECirrovaSteeringType SteeringType = CirrovaEngine::ECirrovaSteeringType::SingleAngle;
 
 	// 制动/辅助逐轮配置。
-	float MaxBrakeTorqueCapacity = 0.0f;
-	float HandbrakeTorqueCapacity = 0.0f;
-	float AutoHandbrakeTorqueCapacity = 0.0f;
 	bool bHandbrakeEnabled = false;
 	bool bAutoHandbrakeEnabled = false;
 	bool bABSEnabled = false;
@@ -410,7 +407,7 @@ struct FCirrovaWheelRuntime
 	// 地面代理是否可被原生悬挂约束使用（引擎只接受单粒子代理）。
 	bool bGroundSupportsConstraint = false;
 
-	// 重演地面缓存：正常帧缓存静态地面平面与摩掖，重演帧平面求交复用。
+	// 重演地面缓存：正常帧缓存静态地面平面与摩擦，重演帧平面求交复用。
 	bool bResimGroundCacheValid = false;
 	int32 ResimGroundCacheAge = 0;
 	FVector ResimGroundPoint = FVector::ZeroVector;
@@ -684,7 +681,7 @@ struct FCirrovaVehicleRuntime
 	FVector RecordedGravityOverrideMps2 = FVector(0.0f, 0.0f, -9.8f);
 	FVector RecordedEffectiveWorldUp = FVector(0.0f, 0.0f, 1.0f);
 
-	// 全局探针参数（仅记录/预留）。
+	// 全局圆柱探针凸包参数。
 	float CylinderConvexRadiusFraction = 0.1f;
 	int32 CylinderConvexSides = 12;
 	/** 圆柱探针降级为双球近似的累计次数。 */
@@ -791,9 +788,6 @@ struct FCirrovaVehicleRuntime
 
 	// 防翻滚：车身 up 与世界 up 最大夹角的余弦；< 0 禁用。
 	float MaxPitchRollCos = -1.0f;
-
-	// 车轮接触检测探针形态。
-	ECirrovaWheelProbeMode WheelProbeMode = ECirrovaWheelProbeMode::Cylinder;
 
 	// 轮胎纵/侧向松弛长度（m）；0 关闭。
 	float TireRelaxationLength = 0.3f;

@@ -259,7 +259,7 @@ namespace
 	static TAutoConsoleVariable<float> CVarCirrovaFrictionOverride(
 		TEXT("Cirrova.Debug.FrictionOverride"),
 		0.0f,
-		TEXT(">0 = 覆盖地面摩掖系数（用于调试）。"),
+		TEXT(">0 = 覆盖地面摩擦系数（用于调试）。"),
 		ECVF_Default
 	);
 
@@ -523,7 +523,7 @@ namespace
 					&& Runtime.DrivenWheels[Index];
 				const bool bTcsParticipates = Runtime.TCSEnabledPerWheel.IsValidIndex(Index)
 					? Runtime.TCSEnabledPerWheel[Index] != 0
-					: true;
+					: Runtime.bEnableTCS;
 				if (bDriven && bTcsParticipates && Wheel.bInContact
 					&& Wheel.SlipRatio > Runtime.TCSSlipThreshold)
 				{
@@ -4578,6 +4578,18 @@ namespace
 		}
 		if (!bOk) { return false; }
 
+		// 模块持久状态先于运行态写入加载，失败时不半更新运行态。
+		for (int32 Index = 0; Index < ModuleRecords.Num(); ++Index)
+		{
+			if (!ModuleRecords[Index] || !ModuleExecutors[Index]) { continue; }
+			if (!ModuleExecutors[Index]->LoadPersistentState(
+				ModuleRecords[Index]->Values,
+				ModuleRecords[Index]->FieldCount))
+			{
+				return false;
+			}
+		}
+
 		// 统计未映射/跳过的记录数供诊断（不视为失败）。
 		int32 Recognized = 0;
 		if (GearboxRecord) { ++Recognized; }
@@ -4816,16 +4828,6 @@ namespace
 				Wheel.LeanSampleLateralImpulseNs = 0.0f;
 			}
 		}
-		for (int32 Index = 0; Index < ModuleRecords.Num(); ++Index)
-		{
-			if (!ModuleRecords[Index] || !ModuleExecutors[Index]) { continue; }
-			if (!ModuleExecutors[Index]->LoadPersistentState(
-				ModuleRecords[Index]->Values,
-				ModuleRecords[Index]->FieldCount))
-			{
-				return false;
-			}
-		}
 		// 约束/1D 行持久状态在绑定完成后由 PreSimulate 消费。
 		Runtime.PendingConstraintState = MoveTemp(ParsedPending);
 		return true;
@@ -4978,10 +4980,16 @@ namespace
 		Out.bLocalControl = bLocallyControlled && !bResimulating;
 		Out.bResimulating = bResimulating;
 		Out.TimeDilation = Runtime.TimeDilation;
-		Out.InputTimestamp = ++Runtime.NetworkInputTimestampCounter;
+		Runtime.NetworkInputTimestampCounter = Runtime.NetworkInputTimestampCounter >= MAX_int32
+			? 1
+			: Runtime.NetworkInputTimestampCounter + 1;
+		Out.InputTimestamp = Runtime.NetworkInputTimestampCounter;
+		const uint32 NextGearSerial = Runtime.LastGearSerial == TNumericLimits<uint32>::Max()
+			? 1u
+			: Runtime.LastGearSerial + 1u;
 		Out.GearSerial = (bResimulating || Out.Gear == Runtime.LastGearInput)
 			? Runtime.LastGearSerial
-			: Runtime.LastGearSerial + 1;
+			: NextGearSerial;
 		CirrovaBuildPreparedNetworkChannels(Source, Out);
 		Out.bUseNetworkInput = true;
 		Out.bValid = true;
@@ -5004,6 +5012,7 @@ namespace
 		Runtime.bLastChassisLocationValid = false;
 		Runtime.LastEngineNetTorque = 0.0f;
 		Runtime.LastEngineRPM = 0.0f;
+		Runtime.LastClutchSlip = 0.0f;
 		Runtime.bLastOverRev = false;
 		Runtime.bLastCreepActive = false;
 		Runtime.bLastTorqueRateLimited = false;
@@ -5025,6 +5034,12 @@ namespace
 		Runtime.SkippedNoContactCount = 0;
 		Runtime.PredictionInvalidatedCount = 0;
 		Runtime.CylinderProbeFallbackCount = 0;
+		Runtime.TirePolicyRejectedCount = 0;
+		Runtime.ResimGroundCacheHits = 0;
+		Runtime.ResimGroundCacheMisses = 0;
+		Runtime.ResimGroundDynamicInvalidations = 0;
+		Runtime.bHasLastShiftGateEngineRPM = false;
+		Runtime.LastShiftGateEngineRPM = 0.0f;
 		Runtime.PendingConstraintState.Reset();
 		Runtime.PersistentStateRestoredCount = 0;
 		Runtime.PersistentStateRejectedCount = 0;
@@ -6830,14 +6845,13 @@ namespace
 		if (Runtime.bTrackedVehicle)
 		{
 			EngineOmega = Runtime.TrackedEngineOmega;
-			Output.EngineOmega = FMath::IsFinite(EngineOmega) ? EngineOmega : 0.0f;
 		}
-		else if (Runtime.EngineShaftPort.IsValid() && Graph.Simulator
-			&& Graph.Simulator->ReadOmega(Runtime.EngineShaftPort, EngineOmega))
+		else if (!Runtime.EngineShaftPort.IsValid() || !Graph.Simulator
+			|| !Graph.Simulator->ReadOmega(Runtime.EngineShaftPort, EngineOmega))
 		{
-			Output.EngineOmega = FMath::IsFinite(EngineOmega) ? EngineOmega : 0.0f;
+			EngineOmega = 0.0f;
 		}
-		Output.EngineOmega = FMath::IsFinite(Output.EngineOmega) ? Output.EngineOmega : 0.0f;
+		Output.EngineOmega = FMath::IsFinite(EngineOmega) ? EngineOmega : 0.0f;
 		Output.EngineRPM = FMath::IsFinite(Output.EngineOmega)
 			? FMath::Abs(Output.EngineOmega) * 60.0f / static_cast<float>(2.0 * PI)
 			: 0.0f;
@@ -7124,15 +7138,15 @@ void FCirrovaAsyncCallback::OnPreSimulate_Internal()
 	PendingStabilityConstraints = nullptr;
 	PendingDeltaTime = 0.0f;
 
+	// 输出统一在 PostSolve 产出；此处清空避免求解未收尾时残留上一物理步数据。
+	FCirrovaAsyncOutput& Output = GetProducerOutputData_Internal();
+	Output.Reset();
+
 	const FCirrovaAsyncInput* Input = GetConsumerInput_Internal();
 	if (!Input) { return; }
 
 	const float DeltaTime = GetDeltaTime_Internal();
 	if (!FMath::IsFinite(DeltaTime) || DeltaTime <= 0.0f) { return; }
-
-	// 输出统一在 PostSolve 产出；此处清空避免求解未收尾时残留上一物理步数据。
-	FCirrovaAsyncOutput& Output = GetProducerOutputData_Internal();
-	Output.Reset();
 
 	PendingWheelConstraints = Input->WheelConstraints;
 	PendingStabilityConstraints = Input->StabilityConstraints;
@@ -7199,6 +7213,11 @@ void FCirrovaAsyncCallback::OnPreSimulate_Internal()
 			Runtime->bApplyGearInputThisStep = false;
 			Runtime->bGearStateAppliedThisStep = false;
 		}
+
+		// 脉冲在本步 UpdateDrivetrainState 内消费清零，休眠门控需使用消费前的待处理状态。
+		const bool bPendingShiftAtStepStart = Runtime->bPendingChangeUp
+			|| Runtime->bPendingChangeDown
+			|| Runtime->bPendingNeutralReset;
 
 		if (WheelConstraints) { WheelConstraints->MarkOwnerActive(VehicleInput.VehicleId); }
 		bool bWantStabilityConstraint = false;
@@ -7305,8 +7324,7 @@ void FCirrovaAsyncCallback::OnPreSimulate_Internal()
 			SleepInput.ShiftTimer = Runtime->DrivetrainOutput.ShiftTimer;
 			SleepInput.ClutchReleaseTimer = Runtime->DrivetrainOutput.ClutchReleaseTimer;
 			SleepInput.LatencyTimer = Runtime->DrivetrainOutput.LatencyTimer;
-			SleepInput.bShiftPending = Runtime->bPendingChangeUp || Runtime->bPendingChangeDown
-				|| Runtime->bPendingNeutralReset;
+			SleepInput.bShiftPending = bPendingShiftAtStepStart;
 			float WheelOmegaMax = 0.0f;
 			for (const FCirrovaWheelRuntime& Wheel : Runtime->Wheels)
 			{

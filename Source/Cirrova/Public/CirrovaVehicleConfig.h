@@ -15,7 +15,7 @@ enum class ECirrovaTransmissionType : uint8
 	Automatic UMETA(DisplayName = "自动")
 };
 
-/** 三态继承布尔：Inherit 使用全局配置，False/True 显式覆盖。 */
+/** 三态继承布尔：Inherit 使用全局配置，Disabled/Enabled 显式覆盖。 */
 UENUM(BlueprintType)
 enum class ECirrovaInheritBool : uint8
 {
@@ -588,7 +588,7 @@ struct CIRROVA_API FCirrovaWheelSlotConfig
 	)
 	ECirrovaInheritBool bSteeringTypeInherit = ECirrovaInheritBool::Inherit;
 
-	// 槽位显式转向几何类型（仅 bSteeringTypeInherit=Disabled 时使用）。
+	// 槽位显式转向几何类型（bSteeringTypeInherit 非 Inherit 时使用）。
 	UPROPERTY(
 		EditAnywhere,
 		BlueprintReadOnly,

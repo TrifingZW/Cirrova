@@ -117,10 +117,17 @@ struct CIRROVA_API FCirrovaChannelValue
 			BoolValue = BoolValue || NewValue.BoolValue;
 			break;
 		case ECirrovaChannelType::Int:
-			IntValue = FMath::RoundToInt(
-				(static_cast<float>(IntValue) + static_cast<float>(NewValue.IntValue)) * Scale
+		{
+			const double Combined = (static_cast<double>(IntValue) + static_cast<double>(NewValue.IntValue))
+				* static_cast<double>(Scale);
+			const double Clamped = FMath::Clamp(
+				FMath::RoundToDouble(Combined),
+				static_cast<double>(MIN_int32),
+				static_cast<double>(MAX_int32)
 			);
+			IntValue = static_cast<int32>(Clamped);
 			break;
+		}
 		case ECirrovaChannelType::Float:
 			FloatValue = (FloatValue + NewValue.FloatValue) * Scale;
 			if (!FMath::IsFinite(FloatValue)) { FloatValue = 0.0f; }
@@ -169,7 +176,9 @@ namespace CirrovaInput
 		if (!FMath::IsFinite(Value)) { return 0.0f; }
 		if (Steps <= 0) { return Value; }
 		const float Scale = static_cast<float>(Steps);
-		return FMath::Clamp(FMath::RoundToFloat(Value * Scale) / Scale, -1.0f, 1.0f);
+		const float Scaled = Value * Scale;
+		if (!FMath::IsFinite(Scaled)) { return Value > 0.0f ? 1.0f : -1.0f; }
+		return FMath::Clamp(FMath::RoundToFloat(Scaled) / Scale, -1.0f, 1.0f);
 	}
 }
 

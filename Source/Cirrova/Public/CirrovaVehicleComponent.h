@@ -2728,7 +2728,6 @@ private:
 		bool bOriginalSimulatePhysics = false;
 		ECollisionEnabled::Type AppliedCollisionEnabled = ECollisionEnabled::QueryOnly;
 		FCollisionResponseContainer AppliedResponses{};
-		int32 RefCount = 0;
 		bool bSuppressed = false;
 	};
 
