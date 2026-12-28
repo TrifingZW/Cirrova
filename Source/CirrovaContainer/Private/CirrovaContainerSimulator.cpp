@@ -111,9 +111,14 @@ namespace CirrovaContainer
 
 	bool FSimulator::Step(const float DeltaTime, FCompileError* OutError)
 	{
+		if (!std::isfinite(DeltaTime) || DeltaTime <= 0.0f)
+		{
+			if (OutError != nullptr) { *OutError = FCompileError{}; }
+			return false;
+		}
 		if (!SyncSignals(OutError)) { return false; }
 		std::vector<FCirrovaSolverPersistentRow> Rows;
-		if (Detail::Step1D(
+		if (!Detail::Step1D(
 			GraphValue,
 			CompiledValue,
 			PayloadValue,
@@ -121,8 +126,9 @@ namespace CirrovaContainer
 			bImplicitIslandSolve,
 			&Rows))
 		{
-			PersistentRowSnapshot = std::move(Rows);
+			return false;
 		}
+		PersistentRowSnapshot = std::move(Rows);
 		return true;
 	}
 

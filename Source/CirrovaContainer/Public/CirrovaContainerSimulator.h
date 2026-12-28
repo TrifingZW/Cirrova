@@ -113,7 +113,7 @@ namespace CirrovaContainer
 		/** 拓扑变更时先重编译，再同步控制信号；不推进 1D 动力流。 */
 		bool SyncSignals(FCompileError* OutError = nullptr);
 
-		/** 同步控制信号并推进一个物理帧。 */
+		/** 同步控制信号并推进一个物理帧；DeltaTime 非有限或非正值时返回 false 且不修改状态。 */
 		bool Step(float DeltaTime, FCompileError* OutError = nullptr);
 
 		/** 查询旋转端口折算到该端口的等效转动惯量（kg·m²）。 */
