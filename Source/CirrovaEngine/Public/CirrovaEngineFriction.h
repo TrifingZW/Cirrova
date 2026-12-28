@@ -57,7 +57,8 @@ namespace CirrovaEngine
 
 	/**
 	 * 按策略合成摩擦系数。
-	 * - 输入先清洗：地面动态/静态系数为有限非负（上限 2，非法回退 1），轮胎系数非有限按 0；
+	 * - 输入先清洗：地面动态系数为有限非负（上限 2，非法回退 1）；地面静态系数非法回退清洗后的地面动态系数（上限 2）；
+	 *   轮胎系数非有限或负值按 0，StaticScale 非法回退 1；
 	 * - LegacySqrt：纵向 = TireLong·sqrt(Ground)，横向 = TireLat·sqrt(Ground)，
 	 * StaticScale = StaticScale·sqrt(GroundStatic/Ground)（Ground≈0 时静态比回退 1），
 	 * 与既有 MakeTireModel/ComputeLateralFrictionCoefficient 数值一致；

@@ -89,7 +89,8 @@ namespace CirrovaEngine
 	 * - bEnablePivot=true 时，满足 |车速| < PivotSpeedThresholdMps、无制动、
 	 * 全转向（|Steering| >= 0.999）且油门非零时：
 	 * Steering>0 左转 → 左内侧 = PivotRatio、右外侧 = 1；Steering<0 对称；
-	 * - 非有限输入清洗（Steering→0、Brake→1、Speed→0、PivotRatio→-1），输出恒在 [-1,1]。
+	 * - 非有限输入清洗（Steering→0、Throttle→0、Brake→1、Speed→0、PivotSpeedThreshold 非法→1、PivotRatio→-1），
+	 *   Brake 与 Steering/PivotRatio 钳制到各自有效范围，输出恒在 [-1,1]。
 	 */
 	CIRROVAENGINE_API void ComputeDefaultTrackRatios(
 		float Steering,

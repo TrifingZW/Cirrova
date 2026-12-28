@@ -60,7 +60,8 @@ namespace CirrovaEngine
 	 * - Cd = (0.05 + ((AoA_folded + Control)/(Stall + |Control|))²) * DragMultiplier；
 	 * - F_local = ForceAxis * (q*Area*Cl*Gate) + Airflow * (q*Area*Cd*Gate)，q = 0.5*rho*V²；
 	 * - Wing 中心偏移（m）= 基准 cm 偏移 * ChordM * 0.01。
-	 * 非有限输入/参数、零面积/零密度/零速或非法失速角返回零力与 bApplied=false（仍输出控制角）。
+	 * 非有限参数或参与计算的输入（bAlwaysActive 开启时不校验 TriggerLevel）、零面积/零密度/零速或非法失速角
+	 * 返回零力与 bApplied=false（仍输出控制角）。
 	 */
 	CIRROVAENGINE_API FAerofoilResult EvaluateAerofoil(
 		const FAerofoilParams& Params,
@@ -129,7 +130,8 @@ namespace CirrovaEngine
 	/**
 	 * 底盘本地阻力：Drag = -normalize(V) * 0.5*rho*|V|²*Cd*Area，
 	 * X/Y 分量分别乘 XAxisMultiplier/YAxisMultiplier，Z 不缩放。
-	 * 速度 <= MinSpeedMps、参数非有限/非正（密度、Cd、面积）或倍率非有限时返回零力。
+	 * 速度 <= MinSpeedMps、参数非有限/非正（密度、Cd、面积）或倍率非有限时返回零力；
+	 * MinSpeedMps 非有限或非正值按 0 处理，负倍率按 0 处理。
 	 */
 	CIRROVAENGINE_API FChassisDragResult ComputeChassisDragLocal(
 		const float LocalVelocityMps[3],

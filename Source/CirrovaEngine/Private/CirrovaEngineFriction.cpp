@@ -109,12 +109,6 @@ namespace CirrovaEngine
 	)
 	{
 		const FCirrovaFrictionCombineInput Sanitized = FrictionSanitizeInput(Input);
-		const double GroundFriction = Sanitized.GroundFriction;
-		const double GroundStatic = std::max(GroundFriction, static_cast<double>(Sanitized.GroundStaticFriction));
-		const double TireLong = Sanitized.TireLongitudinalCoefficient;
-		const double TireLat = Sanitized.TireLateralCoefficient;
-		const double StaticRatio = FrictionComputeStaticRatio(GroundFriction, GroundStatic);
-		const double StaticScale = static_cast<double>(Sanitized.StaticScale) * StaticRatio;
 
 		if (Mode == ECirrovaFrictionCombine::Custom)
 		{
@@ -137,6 +131,13 @@ namespace CirrovaEngine
 					: static_cast<double>(Legacy.StaticScale)
 			);
 		}
+
+		const double GroundFriction = Sanitized.GroundFriction;
+		const double GroundStatic = std::max(GroundFriction, static_cast<double>(Sanitized.GroundStaticFriction));
+		const double TireLong = Sanitized.TireLongitudinalCoefficient;
+		const double TireLat = Sanitized.TireLateralCoefficient;
+		const double StaticRatio = FrictionComputeStaticRatio(GroundFriction, GroundStatic);
+		const double StaticScale = static_cast<double>(Sanitized.StaticScale) * StaticRatio;
 
 		double LongCoefficient = 0.0;
 		double LatCoefficient = 0.0;

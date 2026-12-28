@@ -13,7 +13,7 @@ namespace CirrovaEngine
 {
 	/**
 	 * 采样轮胎 μ 曲线：X 为绝对值（滑移率或侧偏角 deg），Y 视为 μ 并钳制 [0,2]。
-	 * 曲线为空指针/空曲线/X 非有限时返回 FallbackMu（不做上限钳制以保持旧系数行为）。
+	 * 曲线为空指针/空曲线/X 非有限时返回 FallbackMu（非有限或负值回退 0，不做上限钳制以保持旧系数行为）。
 	 */
 	CIRROVAENGINE_API float EvaluateTireFrictionCurve(
 		const FCirrovaCurve1D* Curve,

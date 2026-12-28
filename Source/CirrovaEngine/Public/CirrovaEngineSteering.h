@@ -55,7 +55,8 @@ namespace CirrovaEngine
 	 * - AngleRatio：Reference * WheelMountY > 0 为内轮，内轮按 clamp(AngleRatio,0.01,1) 放大；
 	 * - Ackermann：Sign * atan((MountX - RearX) / (WheelBase/|tan(Ref)| - Sign*MountY))；
 	 *   退化/非有限时回退 SingleAngle；
-	 * 最终结果钳制 ±MaxWheelAngleRad；非有限输入返回 0。
+	 * 最终结果钳制 ±MaxWheelAngleRad；ReferenceAngleRad/MaxWheelAngleRad 非有限或最大角 <=0 返回 0，
+	 * 局部几何字段非有限时按退化处理（默认齿比或 SingleAngle 回退）。
 	 */
 	CIRROVAENGINE_API float ComputeWheelSteeringTargetRad(const FCirrovaSteeringGeometryInput& Input);
 
@@ -75,7 +76,8 @@ namespace CirrovaEngine
 	 * 将 |ReferenceAngleRad| / MaxReferenceAngleRad（参考满舵角）视为需求侧向加速度占
 	 * MaxLateralAccelerationMps2 的比例，由运动学关系 a_y = v²·tan(δ)/L 反解允许的最大转角
 	 * atan(L·a_y/v²)，取原参考角与该上限的较小幅值。
-	 * 低速时上限超过原参考角（保留机械满舵）；可用侧向加速度<=0、参考满舵角/车速/轴距非正或非有限时原样返回参考角。
+	 * 低速时上限超过原参考角（保留机械满舵）；可用侧向加速度<=0、参考满舵角/车速/轴距过小（<=1e-4，车速平方<=1e-6）
+	 * 或非有限时原样返回参考角。
 	 */
 	inline float LimitSteeringByLateralAcceleration(
 		const float ReferenceAngleRad,
@@ -121,7 +123,7 @@ namespace CirrovaEngine
 	 * - 回正：SelfAligningGainDegPerNs > 0 且上一步侧向力有限时，按
 	 *   deg2rad(Gain * |F_y| * dt) 削减当前角幅值且不跨零；
 	 * - 速率：|Target| > |Current| 使用 RiseRateRadPerSec，否则 FallRateRadPerSec；
-	 *   速率为 0/非有限时瞬时置目标；
+	 *   速率 <=0 或非有限时瞬时置目标；
 	 * - 结果钳制 ±MaxWheelAngleRad；dt 非有限或 <= 0 时返回清洗后的 Current。
 	 */
 	CIRROVAENGINE_API float StepSteeringAngleRad(
