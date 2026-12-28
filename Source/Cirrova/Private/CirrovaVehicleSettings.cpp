@@ -22,7 +22,7 @@ struct FCirrovaSettingsAccess
 namespace
 {
 	constexpr uint32 CirrovaSettingsMagicValue = 0x52494346u; // 'FCIR'（小端字节 46 43 49 52）
-	constexpr uint16 CirrovaSettingsSchemaVersionValue = 7;
+	constexpr uint16 CirrovaSettingsSchemaVersionValue = 8;
 
 	constexpr uint16 CirrovaSettingsVehicleFieldChassisMass = 1;
 	constexpr uint16 CirrovaSettingsVehicleFieldWheelCount = 2;
@@ -86,38 +86,37 @@ namespace
 	constexpr uint16 CirrovaSettingsWheelFieldDampingRatio = 8;
 	constexpr uint16 CirrovaSettingsWheelFieldStiffnessPerMass = 9;
 	constexpr uint16 CirrovaSettingsWheelFieldDampingPerMass = 10;
-	constexpr uint16 CirrovaSettingsWheelFieldGeometrySetting = 11;
-	constexpr uint16 CirrovaSettingsWheelFieldUseGeometry = 12;
-	constexpr uint16 CirrovaSettingsWheelFieldPreloadLength = 13;
-	constexpr uint16 CirrovaSettingsWheelFieldPreloadN = 14;
-	constexpr uint16 CirrovaSettingsWheelFieldEffectiveMass = 15;
-	constexpr uint16 CirrovaSettingsWheelFieldBaseStiffness = 16;
-	constexpr uint16 CirrovaSettingsWheelFieldBaseDamping = 17;
-	constexpr uint16 CirrovaSettingsWheelFieldCompressionDamping = 18;
-	constexpr uint16 CirrovaSettingsWheelFieldReboundDamping = 19;
-	constexpr uint16 CirrovaSettingsWheelFieldBumpStopStiffness = 20;
-	constexpr uint16 CirrovaSettingsWheelFieldBumpStopStart = 21;
-	constexpr uint16 CirrovaSettingsWheelFieldWheelAngularDamping = 22;
-	constexpr uint16 CirrovaSettingsWheelFieldRestLength = 23;
-	constexpr uint16 CirrovaSettingsWheelFieldMinLength = 24;
-	constexpr uint16 CirrovaSettingsWheelFieldMaxLength = 25;
-	constexpr uint16 CirrovaSettingsWheelFieldEnabled = 26;
-	constexpr uint16 CirrovaSettingsWheelFieldSuspensionCurve = 27;
-	constexpr uint16 CirrovaSettingsWheelFieldOverrideBasis = 28;
-	constexpr uint16 CirrovaSettingsWheelFieldWheelUpLocal = 29;
-	constexpr uint16 CirrovaSettingsWheelFieldWheelForwardLocal = 30;
-	constexpr uint16 CirrovaSettingsWheelFieldSteeringAxisLocal = 31;
-	constexpr uint16 CirrovaSettingsWheelFieldProbeModeInherit = 32;
-	constexpr uint16 CirrovaSettingsWheelFieldProbeModeOverride = 33;
-	constexpr uint16 CirrovaSettingsWheelFieldEffectiveProbeMode = 34;
-	constexpr uint16 CirrovaSettingsWheelFieldMaxSlopeOverride = 35;
-	constexpr uint16 CirrovaSettingsWheelFieldMaxSlopeAngle = 36;
-	constexpr uint16 CirrovaSettingsWheelFieldMaxSlopeCos = 37;
-	constexpr uint16 CirrovaSettingsWheelFieldLongitudinalFrictionCurve = 38;
-	constexpr uint16 CirrovaSettingsWheelFieldLateralFrictionCurve = 39;
-	constexpr uint16 CirrovaSettingsWheelFieldProbeIntervalOverride = 40;
-	constexpr uint16 CirrovaSettingsWheelFieldSuspensionForcePointMode = 41;
-	constexpr uint16 CirrovaSettingsWheelFieldSuspensionForcePointLocal = 42;
+	constexpr uint16 CirrovaSettingsWheelFieldUseGeometry = 11;
+	constexpr uint16 CirrovaSettingsWheelFieldPreloadLength = 12;
+	constexpr uint16 CirrovaSettingsWheelFieldPreloadN = 13;
+	constexpr uint16 CirrovaSettingsWheelFieldEffectiveMass = 14;
+	constexpr uint16 CirrovaSettingsWheelFieldBaseStiffness = 15;
+	constexpr uint16 CirrovaSettingsWheelFieldBaseDamping = 16;
+	constexpr uint16 CirrovaSettingsWheelFieldCompressionDamping = 17;
+	constexpr uint16 CirrovaSettingsWheelFieldReboundDamping = 18;
+	constexpr uint16 CirrovaSettingsWheelFieldBumpStopStiffness = 19;
+	constexpr uint16 CirrovaSettingsWheelFieldBumpStopStart = 20;
+	constexpr uint16 CirrovaSettingsWheelFieldWheelAngularDamping = 21;
+	constexpr uint16 CirrovaSettingsWheelFieldRestLength = 22;
+	constexpr uint16 CirrovaSettingsWheelFieldMinLength = 23;
+	constexpr uint16 CirrovaSettingsWheelFieldMaxLength = 24;
+	constexpr uint16 CirrovaSettingsWheelFieldEnabled = 25;
+	constexpr uint16 CirrovaSettingsWheelFieldSuspensionCurve = 26;
+	constexpr uint16 CirrovaSettingsWheelFieldOverrideBasis = 27;
+	constexpr uint16 CirrovaSettingsWheelFieldWheelUpLocal = 28;
+	constexpr uint16 CirrovaSettingsWheelFieldWheelForwardLocal = 29;
+	constexpr uint16 CirrovaSettingsWheelFieldSteeringAxisLocal = 30;
+	constexpr uint16 CirrovaSettingsWheelFieldProbeModeInherit = 31;
+	constexpr uint16 CirrovaSettingsWheelFieldProbeModeOverride = 32;
+	constexpr uint16 CirrovaSettingsWheelFieldEffectiveProbeMode = 33;
+	constexpr uint16 CirrovaSettingsWheelFieldMaxSlopeOverride = 34;
+	constexpr uint16 CirrovaSettingsWheelFieldMaxSlopeAngle = 35;
+	constexpr uint16 CirrovaSettingsWheelFieldMaxSlopeCos = 36;
+	constexpr uint16 CirrovaSettingsWheelFieldLongitudinalFrictionCurve = 37;
+	constexpr uint16 CirrovaSettingsWheelFieldLateralFrictionCurve = 38;
+	constexpr uint16 CirrovaSettingsWheelFieldProbeIntervalOverride = 39;
+	constexpr uint16 CirrovaSettingsWheelFieldSuspensionForcePointMode = 40;
+	constexpr uint16 CirrovaSettingsWheelFieldSuspensionForcePointLocal = 41;
 
 	constexpr uint16 CirrovaSettingsAxleFieldIndex = 1;
 	constexpr uint16 CirrovaSettingsAxleFieldStableId = 2;
@@ -317,24 +316,15 @@ namespace
 		return Hash;
 	}
 
-	/** 内容哈希：覆盖 SimulationVersion 与规范化载荷字节的 FNV-1a 64。 */
-	uint64 CirrovaSettingsComputeContentHash(
-		const uint16 SimulationVersion,
-		const uint8* PayloadData,
-		const int32 PayloadSize
-	)
+	/** 内容哈希：规范化载荷字节的 FNV-1a 64。 */
+	uint64 CirrovaSettingsComputeContentHash(const uint8* PayloadData, const int32 PayloadSize)
 	{
-		const uint8 Prefix[2] = {
-			static_cast<uint8>(SimulationVersion & 0xFFu),
-			static_cast<uint8>((SimulationVersion >> 8) & 0xFFu)
-		};
-		const uint64 SeedHash = CirrovaSettingsFnv1a64(Prefix, 2);
-		return CirrovaSettingsFnv1a64(PayloadData, PayloadSize, SeedHash);
+		return CirrovaSettingsFnv1a64(PayloadData, PayloadSize);
 	}
 
-	uint64 CirrovaSettingsComputeContentHash(const uint16 SimulationVersion, const TArray<uint8>& Payload)
+	uint64 CirrovaSettingsComputeContentHash(const TArray<uint8>& Payload)
 	{
-		return CirrovaSettingsComputeContentHash(SimulationVersion, Payload.GetData(), Payload.Num());
+		return CirrovaSettingsComputeContentHash(Payload.GetData(), Payload.Num());
 	}
 
 	bool CirrovaSettingsWriteVector(
@@ -684,9 +674,6 @@ namespace
 			if (!WriteField(CirrovaSettingsWheelFieldDampingPerMass, 4)) { OutError = TEXT("写入车轮字段失败"); return false; }
 			Writer.WriteFloat(Wheel.SpringSettings.DampingPerMass);
 
-			if (!WriteField(CirrovaSettingsWheelFieldGeometrySetting, 1)) { OutError = TEXT("写入车轮字段失败"); return false; }
-			Writer.WriteU8(static_cast<uint8>(Wheel.GeometryCompensationSetting));
-
 			if (!WriteField(CirrovaSettingsWheelFieldUseGeometry, 1)) { OutError = TEXT("写入车轮字段失败"); return false; }
 			Writer.WriteU8(Wheel.bUseGeometryCompensation ? 1 : 0);
 
@@ -882,7 +869,6 @@ namespace
 
 		Json += TEXT("{\"magic\":\"FCIR\"");
 		Json += FString::Printf(TEXT(",\"schemaVersion\":%u"), static_cast<uint32>(CirrovaSettingsSchemaVersionValue));
-		Json += FString::Printf(TEXT(",\"simulationVersion\":%d"), Settings.SimulationVersion);
 		Json += FString::Printf(TEXT(",\"payloadBytes\":%u"), PayloadBytes);
 		Json += FString::Printf(TEXT(",\"layoutHash\":\"%s\""), *CirrovaSettingsFormatU64(LayoutHash));
 		Json += FString::Printf(TEXT(",\"contentHash\":\"%s\""), *CirrovaSettingsFormatU64(ContentHash));
@@ -988,8 +974,6 @@ namespace
 			Json += FString::Printf(TEXT(",\"dampingRatio\":%s"), *CirrovaSettingsFormatFloat(Wheel.SpringSettings.DampingRatio));
 			Json += FString::Printf(TEXT(",\"stiffnessPerMass\":%s"), *CirrovaSettingsFormatFloat(Wheel.SpringSettings.StiffnessPerMass));
 			Json += FString::Printf(TEXT(",\"dampingPerMass\":%s"), *CirrovaSettingsFormatFloat(Wheel.SpringSettings.DampingPerMass));
-			Json += FString::Printf(TEXT(",\"geometryCompensationSetting\":%u"),
-				static_cast<uint32>(static_cast<uint8>(Wheel.GeometryCompensationSetting)));
 			Json += FString::Printf(TEXT(",\"useGeometryCompensation\":%s"),
 				Wheel.bUseGeometryCompensation ? TEXT("true") : TEXT("false"));
 			Json += FString::Printf(TEXT(",\"suspensionPreloadLengthM\":%s"),
@@ -1426,7 +1410,6 @@ namespace
 			TEXT("dampingRatio"),
 			TEXT("stiffnessPerMass"),
 			TEXT("dampingPerMass"),
-			TEXT("geometryCompensationSetting"),
 			TEXT("useGeometryCompensation"),
 			TEXT("suspensionPreloadLengthM"),
 			TEXT("suspensionPreloadN"),
@@ -1462,7 +1445,6 @@ namespace
 		if (!CirrovaSettingsJsonCheckKeys(Object, AllowedKeys, Context, OutError)) { return false; }
 
 		int32 ModeValue = 0;
-		int32 GeometryValue = 0;
 		int32 ProbeInheritValue = 0;
 		int32 ProbeOverrideValue = 0;
 		int32 ProbeEffectiveValue = 0;
@@ -1477,7 +1459,6 @@ namespace
 			|| !CirrovaSettingsJsonGetFloat(Object, TEXT("dampingRatio"), OutWheel.SpringSettings.DampingRatio, OutError, Context)
 			|| !CirrovaSettingsJsonGetFloat(Object, TEXT("stiffnessPerMass"), OutWheel.SpringSettings.StiffnessPerMass, OutError, Context)
 			|| !CirrovaSettingsJsonGetFloat(Object, TEXT("dampingPerMass"), OutWheel.SpringSettings.DampingPerMass, OutError, Context)
-			|| !CirrovaSettingsJsonGetInt32(Object, TEXT("geometryCompensationSetting"), GeometryValue, OutError, Context)
 			|| !CirrovaSettingsJsonGetBool(Object, TEXT("useGeometryCompensation"), OutWheel.bUseGeometryCompensation, OutError, Context)
 			|| !CirrovaSettingsJsonGetFloat(Object, TEXT("suspensionPreloadLengthM"), OutWheel.SuspensionPreloadLengthM, OutError, Context)
 			|| !CirrovaSettingsJsonGetFloat(Object, TEXT("suspensionPreloadN"), OutWheel.SuspensionPreloadN, OutError, Context)
@@ -1518,11 +1499,7 @@ namespace
 			OutError = FString::Printf(TEXT("%s.springMode: 枚举值 %d 无效"), *Context, ModeValue);
 			return false;
 		}
-		if (GeometryValue < 0 || GeometryValue > 2)
-		{
-			OutError = FString::Printf(TEXT("%s.geometryCompensationSetting: 枚举值 %d 无效"), *Context, GeometryValue);
-			return false;
-		}
+
 		if (ProbeInheritValue < 0 || ProbeInheritValue > 2
 			|| ProbeOverrideValue < 0 || ProbeOverrideValue > 2
 			|| ProbeEffectiveValue < 0 || ProbeEffectiveValue > 2)
@@ -1536,7 +1513,6 @@ namespace
 			return false;
 		}
 		OutWheel.SpringSettings.Mode = static_cast<CirrovaEngine::ECirrovaSpringMode>(static_cast<uint8>(ModeValue));
-		OutWheel.GeometryCompensationSetting = static_cast<ECirrovaInheritBool>(static_cast<uint8>(GeometryValue));
 		OutWheel.ProbeModeInherit = static_cast<ECirrovaInheritBool>(static_cast<uint8>(ProbeInheritValue));
 		OutWheel.ProbeModeOverride = static_cast<ECirrovaWheelProbeMode>(static_cast<uint8>(ProbeOverrideValue));
 		OutWheel.EffectiveProbeMode = static_cast<ECirrovaWheelProbeMode>(static_cast<uint8>(ProbeEffectiveValue));
@@ -1586,9 +1562,6 @@ namespace
 		if (!ReadField(CirrovaSettingsWheelFieldDampingRatio, 4) || !SectionReader.ReadFloat(OutWheel.SpringSettings.DampingRatio)) { OutError = TEXT("读取 DampingRatio 失败"); return false; }
 		if (!ReadField(CirrovaSettingsWheelFieldStiffnessPerMass, 4) || !SectionReader.ReadFloat(OutWheel.SpringSettings.StiffnessPerMass)) { OutError = TEXT("读取 StiffnessPerMass 失败"); return false; }
 		if (!ReadField(CirrovaSettingsWheelFieldDampingPerMass, 4) || !SectionReader.ReadFloat(OutWheel.SpringSettings.DampingPerMass)) { OutError = TEXT("读取 DampingPerMass 失败"); return false; }
-
-		if (!ReadField(CirrovaSettingsWheelFieldGeometrySetting, 1) || !SectionReader.ReadU8(ValueU8)) { OutError = TEXT("读取 GeometryCompensationSetting 失败"); return false; }
-		OutWheel.GeometryCompensationSetting = static_cast<ECirrovaInheritBool>(ValueU8);
 
 		if (!ReadField(CirrovaSettingsWheelFieldUseGeometry, 1) || !SectionReader.ReadU8(ValueU8)) { OutError = TEXT("读取 bUseGeometryCompensation 失败"); return false; }
 		if (ValueU8 > 1) { OutError = TEXT("bUseGeometryCompensation 布尔值非法"); return false; }
@@ -1668,7 +1641,7 @@ const FCirrovaResolvedWheelSettings* FindResolvedWheelSettingsByConfigIndex(
 uint64 ComputeSettingsLayoutHash()
 {
 	static const char LayoutSchema[] =
-		"FCIR;schema=7;vehicle_fields=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42;track_fields=1,2,3,4,5,6,7,8;axle_fields=1,2,3,4,5,6,7,8,9,10,11;wheel_fields=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42";
+		"FCIR;schema=8;vehicle_fields=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42;track_fields=1,2,3,4,5,6,7,8;axle_fields=1,2,3,4,5,6,7,8,9,10,11;wheel_fields=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41";
 	return CirrovaSettingsFnv1a64(
 		reinterpret_cast<const uint8*>(LayoutSchema),
 		static_cast<int32>(sizeof(LayoutSchema) - 1)
@@ -1679,7 +1652,6 @@ FCirrovaResolvedVehicleSettings BuildResolvedVehicleSettings(const UCirrovaVehic
 {
 	FCirrovaResolvedVehicleSettings Resolved;
 	Resolved.SchemaVersion = CirrovaSettingsSchemaVersionValue;
-	Resolved.SimulationVersion = Vehicle.SimulationVersion;
 	Resolved.bOverrideGravity = Vehicle.bOverrideGravity;
 	Resolved.GravityOverrideMps2 = Vehicle.GravityOverrideMps2;
 	Resolved.MaxSlopeAngleDeg = Vehicle.MaxSlopeAngleDeg;
@@ -1688,16 +1660,10 @@ FCirrovaResolvedVehicleSettings BuildResolvedVehicleSettings(const UCirrovaVehic
 	Resolved.FrictionCombinePolicy = Vehicle.FrictionCombinePolicy;
 	Resolved.FrictionCombinePolicyObject = Vehicle.GetFrictionCombinePolicy();
 	Resolved.TireMaxImpulsePolicyObject = Vehicle.GetTireMaxImpulsePolicy();
-	const auto ResolveVersionInherit = [&Resolved](const ECirrovaInheritBool Value) -> bool
-	{
-		if (Value == ECirrovaInheritBool::Enabled) { return true; }
-		if (Value == ECirrovaInheritBool::Disabled) { return false; }
-		return Resolved.SimulationVersion >= 2;
-	};
-	Resolved.bUseTwoBodyTireConstraint = ResolveVersionInherit(Vehicle.bUseTwoBodyTireConstraint);
-	Resolved.bUseSleepGating = ResolveVersionInherit(Vehicle.bUseSleepGating);
-	Resolved.bUseImplicitIslandSolve = ResolveVersionInherit(Vehicle.bUseImplicitIslandSolve);
-	Resolved.bUseShiftGates = ResolveVersionInherit(Vehicle.bUseShiftGates);
+	Resolved.bUseTwoBodyTireConstraint = Vehicle.bUseTwoBodyTireConstraint;
+	Resolved.bUseSleepGating = Vehicle.bUseSleepGating;
+	Resolved.bUseImplicitIslandSolve = Vehicle.bUseImplicitIslandSolve;
+	Resolved.bUseShiftGates = Vehicle.bUseShiftGates;
 	Resolved.SleepWheelOmegaThresholdRadPerSec = Vehicle.SleepWheelOmegaThresholdRadPerSec;
 	Resolved.ClutchReleaseTime = Vehicle.ClutchReleaseTime;
 	Resolved.ShiftLatencyTime = Vehicle.ShiftLatencyTime;
@@ -1765,19 +1731,7 @@ FCirrovaResolvedVehicleSettings BuildResolvedVehicleSettings(const UCirrovaVehic
 		Wheel.SpringSettings.StiffnessPerMass = Config.SuspensionStiffnessPerMass;
 		Wheel.SpringSettings.DampingPerMass = Config.SuspensionDampingPerMass;
 
-		Wheel.GeometryCompensationSetting = Config.bUseGeometryCompensation;
-		if (Config.bUseGeometryCompensation == ECirrovaInheritBool::Enabled)
-		{
-			Wheel.bUseGeometryCompensation = true;
-		}
-		else if (Config.bUseGeometryCompensation == ECirrovaInheritBool::Disabled)
-		{
-			Wheel.bUseGeometryCompensation = false;
-		}
-		else
-		{
-			Wheel.bUseGeometryCompensation = Resolved.SimulationVersion >= 2;
-		}
+		Wheel.bUseGeometryCompensation = Config.bUseGeometryCompensation;
 
 		Wheel.SuspensionPreloadLengthM = Config.SuspensionPreloadLengthM;
 		Wheel.SuspensionPreloadN = Config.SuspensionPreload;
@@ -1874,10 +1828,7 @@ FCirrovaResolvedVehicleSettings BuildResolvedVehicleSettings(const UCirrovaVehic
 	FString PayloadError;
 	if (CirrovaSettingsEncodePayload(Resolved, Payload, PayloadError))
 	{
-		Resolved.ContentHash = CirrovaSettingsComputeContentHash(
-			static_cast<uint16>(Resolved.SimulationVersion),
-			Payload
-		);
+		Resolved.ContentHash = CirrovaSettingsComputeContentHash(Payload);
 		FString JsonError;
 		FString Json;
 		if (CirrovaSettingsEncodeJsonInternal(
@@ -1911,13 +1862,7 @@ bool ValidateResolvedSettings(const FCirrovaResolvedVehicleSettings& Settings, F
 			static_cast<uint32>(Settings.SchemaVersion)
 		));
 	}
-	if (Settings.SimulationVersion != 1 && Settings.SimulationVersion != 2)
-	{
-		AddError(FString::Printf(
-			TEXT("Vehicle.SimulationVersion: 必须为 1 或 2（当前 %d）"),
-			Settings.SimulationVersion
-		));
-	}
+
 	if (!FMath::IsFinite(Settings.ChassisMassKg) || Settings.ChassisMassKg < 0.0f)
 	{
 		AddError(TEXT("Vehicle.ChassisMassKg: 必须为非负有限值"));
@@ -2318,16 +2263,6 @@ bool ValidateResolvedSettings(const FCirrovaResolvedVehicleSettings& Settings, F
 			break;
 		}
 
-		const int32 GeometrySettingValue =
-			static_cast<int32>(static_cast<uint8>(Wheel.GeometryCompensationSetting));
-		if (GeometrySettingValue < 0 || GeometrySettingValue > 2)
-		{
-			AddError(FString::Printf(
-				TEXT("%s.GeometryCompensationSetting: 三态枚举值 %d 无效"),
-				*Prefix,
-				GeometrySettingValue
-			));
-		}
 
 		if (!FMath::IsFinite(Wheel.SuspensionPreloadLengthM) || Wheel.SuspensionPreloadLengthM < 0.0f)
 		{
@@ -2569,16 +2504,12 @@ bool EncodeSettingsRecord(
 	if (!CirrovaSettingsEncodePayload(Settings, Payload, OutError)) { return false; }
 
 	const uint64 LayoutHash = ComputeSettingsLayoutHash();
-	const uint64 ContentHash = CirrovaSettingsComputeContentHash(
-		static_cast<uint16>(Settings.SimulationVersion),
-		Payload
-	);
+	const uint64 ContentHash = CirrovaSettingsComputeContentHash(Payload);
 
 	TArray<uint8> Binary;
 	FCirrovaSettingsRecordWriter Writer(Binary);
 	Writer.WriteU32(CirrovaSettingsMagicValue);
 	Writer.WriteU16(CirrovaSettingsSchemaVersionValue);
-	Writer.WriteU16(static_cast<uint16>(Settings.SimulationVersion));
 	Writer.WriteU32(static_cast<uint32>(Payload.Num()));
 	Writer.WriteU64(LayoutHash);
 	Writer.WriteU64(ContentHash);
@@ -2618,7 +2549,7 @@ bool DecodeSettingsRecord(
 	OutHash = 0;
 	OutError.Reset();
 
-	if (InBinary.Num() < 28)
+	if (InBinary.Num() < 26)
 	{
 		OutError = TEXT("设置记录长度不足（缺少头部）");
 		return false;
@@ -2628,7 +2559,6 @@ bool DecodeSettingsRecord(
 	FCirrovaSettingsRecordHeader Header;
 	if (!Reader.ReadU32(Header.Magic)
 		|| !Reader.ReadU16(Header.SchemaVersion)
-		|| !Reader.ReadU16(Header.SimulationVersion)
 		|| !Reader.ReadU32(Header.PayloadBytes)
 		|| !Reader.ReadU64(Header.LayoutHash)
 		|| !Reader.ReadU64(Header.ContentHash))
@@ -2650,14 +2580,7 @@ bool DecodeSettingsRecord(
 		);
 		return false;
 	}
-	if (Header.SimulationVersion != 1 && Header.SimulationVersion != 2)
-	{
-		OutError = FString::Printf(
-			TEXT("设置记录 SimulationVersion %u 无效（仅支持 1 或 2）"),
-			static_cast<uint32>(Header.SimulationVersion)
-		);
-		return false;
-	}
+
 	if (Header.PayloadBytes > static_cast<uint32>(MAX_int32))
 	{
 		OutError = FString::Printf(TEXT("设置记录载荷长度 %u 超出上限"), Header.PayloadBytes);
@@ -2686,7 +2609,6 @@ bool DecodeSettingsRecord(
 
 	const uint8* PayloadData = InBinary.GetData() + Reader.Offset;
 	const uint64 ComputedHash = CirrovaSettingsComputeContentHash(
-		Header.SimulationVersion,
 		PayloadData,
 		static_cast<int32>(Header.PayloadBytes)
 	);
@@ -2702,7 +2624,6 @@ bool DecodeSettingsRecord(
 
 	FCirrovaSettingsRecordReader PayloadReader(PayloadData, static_cast<int32>(Header.PayloadBytes));
 	OutSettings.SchemaVersion = Header.SchemaVersion;
-	OutSettings.SimulationVersion = static_cast<int32>(Header.SimulationVersion);
 
 	uint32 VehicleSectionBytes = 0;
 	if (!PayloadReader.ReadU32(VehicleSectionBytes))
@@ -3056,10 +2977,7 @@ bool DecodeSettingsRecord(
 		OutError = FString::Printf(TEXT("设置记录规范化失败：%s"), *ReencodeError);
 		return false;
 	}
-	const uint64 ReencodedHash = CirrovaSettingsComputeContentHash(
-		static_cast<uint16>(OutSettings.SimulationVersion),
-		ReencodedPayload
-	);
+	const uint64 ReencodedHash = CirrovaSettingsComputeContentHash(ReencodedPayload);
 	if (ReencodedHash != Header.ContentHash)
 	{
 		OutError = FString::Printf(
@@ -3111,10 +3029,7 @@ bool EncodeSettingsJson(const FCirrovaResolvedVehicleSettings& Settings, FString
 	TArray<uint8> Payload;
 	if (!CirrovaSettingsEncodePayload(Settings, Payload, OutError)) { return false; }
 	const uint64 LayoutHash = ComputeSettingsLayoutHash();
-	const uint64 ContentHash = CirrovaSettingsComputeContentHash(
-		static_cast<uint16>(Settings.SimulationVersion),
-		Payload
-	);
+	const uint64 ContentHash = CirrovaSettingsComputeContentHash(Payload);
 	return CirrovaSettingsEncodeJsonInternal(
 		Settings,
 		static_cast<uint32>(Payload.Num()),
@@ -3147,7 +3062,6 @@ bool DecodeSettingsJson(const FString& Json, FCirrovaResolvedVehicleSettings& Ou
 	const TArray<FString> RootKeys = {
 		TEXT("magic"),
 		TEXT("schemaVersion"),
-		TEXT("simulationVersion"),
 		TEXT("payloadBytes"),
 		TEXT("layoutHash"),
 		TEXT("contentHash"),
@@ -3198,14 +3112,12 @@ bool DecodeSettingsJson(const FString& Json, FCirrovaResolvedVehicleSettings& Ou
 
 	FString Magic;
 	int32 SchemaVersion = 0;
-	int32 SimulationVersion = 0;
 	int32 PayloadBytes = 0;
 	int32 FrictionCombineValue = 0;
 	uint64 LayoutHash = 0;
 	uint64 ContentHash = 0;
 	if (!CirrovaSettingsJsonGetString(Root, TEXT("magic"), Magic, OutError, TEXT("root"))
 		|| !CirrovaSettingsJsonGetInt32(Root, TEXT("schemaVersion"), SchemaVersion, OutError, TEXT("root"))
-		|| !CirrovaSettingsJsonGetInt32(Root, TEXT("simulationVersion"), SimulationVersion, OutError, TEXT("root"))
 		|| !CirrovaSettingsJsonGetInt32(Root, TEXT("payloadBytes"), PayloadBytes, OutError, TEXT("root"))
 		|| !CirrovaSettingsJsonGetU64(Root, TEXT("layoutHash"), LayoutHash, OutError, TEXT("root"))
 		|| !CirrovaSettingsJsonGetU64(Root, TEXT("contentHash"), ContentHash, OutError, TEXT("root"))
@@ -3264,18 +3176,13 @@ bool DecodeSettingsJson(const FString& Json, FCirrovaResolvedVehicleSettings& Ou
 		OutError = FString::Printf(TEXT("root.schemaVersion: 未知 schema 版本 %d"), SchemaVersion);
 		return false;
 	}
-	if (SimulationVersion != 1 && SimulationVersion != 2)
-	{
-		OutError = FString::Printf(TEXT("root.simulationVersion: 版本 %d 无效"), SimulationVersion);
-		return false;
-	}
+
 	if (PayloadBytes < 0)
 	{
 		OutError = TEXT("root.payloadBytes: 不能为负");
 		return false;
 	}
 	OutSettings.SchemaVersion = static_cast<uint16>(SchemaVersion);
-	OutSettings.SimulationVersion = SimulationVersion;
 
 	TSharedPtr<FJsonValue> AxlesValue;
 	if (!CirrovaSettingsJsonGetValue(Root, TEXT("axles"), EJson::Array, OutError, TEXT("root"), AxlesValue))
@@ -3430,10 +3337,7 @@ bool DecodeSettingsJson(const FString& Json, FCirrovaResolvedVehicleSettings& Ou
 	TArray<uint8> Payload;
 	if (!CirrovaSettingsEncodePayload(OutSettings, Payload, OutError)) { return false; }
 	const uint64 ComputedLayoutHash = ComputeSettingsLayoutHash();
-	const uint64 ComputedContentHash = CirrovaSettingsComputeContentHash(
-		static_cast<uint16>(OutSettings.SimulationVersion),
-		Payload
-	);
+	const uint64 ComputedContentHash = CirrovaSettingsComputeContentHash(Payload);
 	if (LayoutHash != ComputedLayoutHash)
 	{
 		OutError = TEXT("root.layoutHash: 与当前布局不匹配");

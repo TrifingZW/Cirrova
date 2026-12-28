@@ -2902,10 +2902,6 @@ bool UCirrovaVehicleComponent::ValidateConfiguration(FString& OutError) const
 
 	if (WheelConfigs.IsEmpty()) { return Fail(TEXT("未配置车轮")); }
 	if (GearRatios.IsEmpty()) { return Fail(TEXT("未配置变速箱传动比")); }
-	if (SimulationVersion != 1 && SimulationVersion != 2)
-	{
-		return Fail(FString::Printf(TEXT("SimulationVersion 必须为 1 或 2（当前 %d）"), SimulationVersion));
-	}
 	if (!FMath::IsFinite(GravityOverrideMps2.X) || !FMath::IsFinite(GravityOverrideMps2.Y)
 		|| !FMath::IsFinite(GravityOverrideMps2.Z))
 	{
@@ -2935,13 +2931,6 @@ bool UCirrovaVehicleComponent::ValidateConfiguration(FString& OutError) const
 	if (static_cast<uint8>(FrictionCombinePolicy) > 6)
 	{
 		return Fail(TEXT("摩擦合成策略枚举值无效"));
-	}
-	if (static_cast<uint8>(bUseTwoBodyTireConstraint) > 2
-		|| static_cast<uint8>(bUseSleepGating) > 2
-		|| static_cast<uint8>(bUseShiftGates) > 2
-		|| static_cast<uint8>(bUseImplicitIslandSolve) > 2)
-	{
-		return Fail(TEXT("三态继承布尔枚举值无效"));
 	}
 	if (!FMath::IsFinite(TrackPivotSpeedThresholdMps) || TrackPivotSpeedThresholdMps < 0.0f
 		|| !FMath::IsFinite(TrackPivotRatio) || TrackPivotRatio < -1.0f || TrackPivotRatio > 1.0f)
@@ -3104,9 +3093,9 @@ bool UCirrovaVehicleComponent::ValidateConfiguration(FString& OutError) const
 
 	const float ChassisMass = ResolveChassisMassKg(ChassisPrimitive.Get());
 	if (!FMath::IsFinite(ChassisMass) || ChassisMass <= 0.0f) { return Fail(TEXT("底盘质量必须为正有限值")); }
-	if (static_cast<uint8>(SteeringTypeOverride) > 3)
+	if (static_cast<uint8>(SteeringType) > 2)
 	{
-		return Fail(TEXT("全局转向几何覆盖枚举值无效"));
+		return Fail(TEXT("全局转向几何类型枚举值无效"));
 	}
 
 	if (!FMath::IsFinite(EngineMaxTorque) || EngineMaxTorque < 0.0f) { return Fail(TEXT("发动机最大扭矩必须为非负有限值")); }
@@ -3244,15 +3233,6 @@ bool UCirrovaVehicleComponent::ValidateConfiguration(FString& OutError) const
 		if (SpringModeValue > 2)
 		{
 			return Fail(FString::Printf(TEXT("车轮 %d 的悬挂弹簧模式枚举值 %u 无效"), Index, static_cast<uint32>(SpringModeValue)));
-		}
-		const uint8 GeometrySettingValue = static_cast<uint8>(Config.bUseGeometryCompensation);
-		if (GeometrySettingValue > 2)
-		{
-			return Fail(FString::Printf(
-				TEXT("车轮 %d 的几何夹角补偿三态枚举值 %u 无效"),
-				Index,
-				static_cast<uint32>(GeometrySettingValue)
-			));
 		}
 		if (Config.SpringMode == ECirrovaSuspensionSpringMode::RawStiffnessDamping)
 		{
@@ -3533,7 +3513,6 @@ bool UCirrovaVehicleComponent::BuildRuntime(
 		return false;
 	}
 	Runtime.ResolvedSettings = TSharedPtr<const FCirrovaResolvedVehicleSettings>(ResolvedSettings);
-	Runtime.SimulationVersion = ResolvedSettings->SimulationVersion;
 	Runtime.CylinderConvexRadiusFraction = ResolvedSettings->CylinderConvexRadiusFraction;
 	Runtime.CylinderConvexSides = ResolvedSettings->CylinderConvexSides;
 	Runtime.FrictionCombineMode = static_cast<CirrovaEngine::ECirrovaFrictionCombine>(
@@ -3624,8 +3603,7 @@ bool UCirrovaVehicleComponent::BuildRuntime(
 	Runtime.WheelInertia = WheelInertia;
 	Runtime.bEnableABS = bEnableABS;
 	Runtime.bEnableTCS = bEnableTCS;
-	Runtime.bEnableAckermannSteering = bEnableAckermannSteering;
-	Runtime.SteeringTypeOverride = SteeringTypeOverride;
+	Runtime.SteeringType = SteeringType;
 	Runtime.SteeringAngleRatio = FMath::IsFinite(SteeringAngleRatio) ? SteeringAngleRatio : 0.7f;
 	Runtime.SteeringRiseRateRad = FMath::DegreesToRadians(FMath::Max(SteeringRiseRateDegPerSec, 0.0f));
 	Runtime.SteeringFallRateRad = FMath::DegreesToRadians(FMath::Max(SteeringFallRateDegPerSec, 0.0f));
@@ -3651,8 +3629,6 @@ bool UCirrovaVehicleComponent::BuildRuntime(
 	Runtime.bHandbrakeRearOnly = bHandbrakeRearOnly;
 	Runtime.AutoHandbrakeVelocityThresholdMps = FMath::Max(AutoHandbrakeVelocityThresholdMps, 0.0f);
 	Runtime.DefaultSurfaceFriction = FMath::Clamp(DefaultSurfaceFriction, 0.0f, 2.0f);
-	Runtime.bApplyWheelForceToGroundBody = bApplyWheelForceToGroundBody;
-	Runtime.GroundForceScale = FMath::Clamp(GroundForceScale, 0.0f, 10.0f);
 	Runtime.SuspensionBottomOutTolerance = FMath::Max(SuspensionBottomOutTolerance, 0.0f);
 	Runtime.SlipStartAngleRad = FMath::DegreesToRadians(FMath::Max(SlipStartAngleDeg, 0.0f));
 	Runtime.SlipStopAngleRad = FMath::DegreesToRadians(FMath::Max(SlipStopAngleDeg, 0.0f));
@@ -4694,16 +4670,7 @@ bool UCirrovaVehicleComponent::ReadSpatialLinks(
 		if (WheelIndex != INDEX_NONE) { WheelSeen[WheelIndex] = true; }
 	}
 
-	const ECirrovaSteeringGeometryType GlobalSteeringType =
-		SteeringTypeOverride == ECirrovaSteeringTypeOverride::UseLegacyBool
-			? (bEnableAckermannSteering
-				? ECirrovaSteeringGeometryType::Ackermann
-				: ECirrovaSteeringGeometryType::SingleAngle)
-			: (SteeringTypeOverride == ECirrovaSteeringTypeOverride::AngleRatio
-				? ECirrovaSteeringGeometryType::AngleRatio
-				: (SteeringTypeOverride == ECirrovaSteeringTypeOverride::Ackermann
-					? ECirrovaSteeringGeometryType::Ackermann
-					: ECirrovaSteeringGeometryType::SingleAngle));
+	const ECirrovaSteeringGeometryType GlobalSteeringType = SteeringType;
 
 	const auto ToEngineSteeringType = [](const ECirrovaSteeringGeometryType Type) -> CirrovaEngine::ECirrovaSteeringType
 	{
@@ -6314,10 +6281,6 @@ bool UCirrovaVehicleComponent::ValidateExtendedConfiguration(FString& OutError) 
 	if (!FMath::IsFinite(DefaultSurfaceFriction) || DefaultSurfaceFriction < 0.0f || DefaultSurfaceFriction > 2.0f)
 	{
 		return Fail(TEXT("默认表面摩擦必须在 [0, 2]"));
-	}
-	if (!FMath::IsFinite(GroundForceScale) || GroundForceScale < 0.0f || GroundForceScale > 10.0f)
-	{
-		return Fail(TEXT("地面反力缩放必须在 [0, 10]"));
 	}
 	if (!FMath::IsFinite(SuspensionBottomOutTolerance) || SuspensionBottomOutTolerance < 0.0f)
 	{

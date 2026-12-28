@@ -33,15 +33,6 @@ enum class ECirrovaSteeringGeometryType : uint8
 	Ackermann UMETA(DisplayName = "阿克曼")
 };
 
-/** 全局转向几何覆盖：UseLegacyBool 按旧 bEnableAckermannSteering 映射。 */
-UENUM(BlueprintType)
-enum class ECirrovaSteeringTypeOverride : uint8
-{
-	UseLegacyBool UMETA(DisplayName = "使用旧开关"),
-	SingleAngle UMETA(DisplayName = "单一角度"),
-	AngleRatio UMETA(DisplayName = "角度比例"),
-	Ackermann UMETA(DisplayName = "阿克曼")
-};
 
 /** 车轮滚动轴：X 表示轮前向沿底盘 X（旧行为），Y 表示沿底盘 Y（轴向交换）。 */
 UENUM(BlueprintType)
@@ -76,7 +67,7 @@ enum class ECirrovaSuspensionSpringMode : uint8
 UENUM(BlueprintType)
 enum class ECirrovaFrictionCombinePolicy : uint8
 {
-	LegacySqrt UMETA(DisplayName = "旧 sqrt 公式"),
+	TireTimesGroundRoot UMETA(DisplayName = "轮胎×sqrt(地面)"),
 	SqrtProduct UMETA(DisplayName = "系数乘积开方"),
 	Multiply UMETA(DisplayName = "系数相乘"),
 	Minimum UMETA(DisplayName = "取较小"),

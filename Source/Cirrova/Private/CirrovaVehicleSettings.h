@@ -10,15 +10,13 @@
 
 class UCirrovaVehicleComponent;
 
-/** 设置记录头部（与正文分离，供快速版本/兼容校验）。 */
+/** 设置记录头部（与正文分离，供快速结构与完整性校验）。 */
 struct FCirrovaSettingsRecordHeader
 {
 	/** 魔数 'FCIR'（小端字节序为 0x46 0x43 0x49 0x52）。 */
 	uint32 Magic = 0x52494346u;
-	/** 记录格式版本；当前仅支持 7。 */
-	uint16 SchemaVersion = 7;
-	/** 解析时使用的 SimulationVersion（1 或 2）。 */
-	uint16 SimulationVersion = 1;
+	/** 记录格式版本；当前仅支持 8。 */
+	uint16 SchemaVersion = 8;
 	/** 后续载荷字节数。 */
 	uint32 PayloadBytes = 0;
 	/** 字段布局哈希（固定 schema/字段集，不随内容变化）。 */
@@ -40,10 +38,8 @@ struct FCirrovaResolvedWheelSettings
 	bool bEnabled = true;
 	/** 解析后的弹簧设置（三模式字段）。 */
 	CirrovaEngine::FCirrovaSpringSettings SpringSettings;
-	/** 配置中的几何补偿三态原值（用于校验枚举合法性）。 */
-	ECirrovaInheritBool GeometryCompensationSetting = ECirrovaInheritBool::Inherit;
-	/** 是否启用悬挂几何夹角补偿（版本 2 默认开启）。 */
-	bool bUseGeometryCompensation = false;
+	/** 是否启用悬挂几何夹角补偿。 */
+	bool bUseGeometryCompensation = true;
 	/** 悬挂预载长度（m，≥0）。 */
 	float SuspensionPreloadLengthM = 0.0f;
 	/** 现有悬挂力预载（N，≥0）。 */
@@ -114,10 +110,8 @@ struct FCirrovaResolvedAxleSettings
 /** 整车载具解析后的不可变设置（纯 POD，共享给 PT 只读）。 */
 struct FCirrovaResolvedVehicleSettings
 {
-	/** 记录格式版本（当前 7）。 */
-	uint16 SchemaVersion = 7;
-	/** 解析使用的 SimulationVersion（1 或 2）。 */
-	int32 SimulationVersion = 1;
+	/** 记录格式版本（当前 8）。 */
+	uint16 SchemaVersion = 8;
 	/** 底盘质量（kg；组件无根物理体时为 0）。 */
 	float ChassisMassKg = 0.0f;
 	/** 逐轮设置（按 WheelConfigs 顺序）。 */
@@ -144,14 +138,14 @@ struct FCirrovaResolvedVehicleSettings
 	/** 解析轴列表。 */
 	TArray<FCirrovaResolvedAxleSettings> Axles;
 	/** 摩擦合成/轮胎策略/两体/休眠/隐式求解/传动阶段配置。 */
-	ECirrovaFrictionCombinePolicy FrictionCombinePolicy = ECirrovaFrictionCombinePolicy::LegacySqrt;
-	bool bUseTwoBodyTireConstraint = false;
-	bool bUseSleepGating = false;
+	ECirrovaFrictionCombinePolicy FrictionCombinePolicy = ECirrovaFrictionCombinePolicy::TireTimesGroundRoot;
+	bool bUseTwoBodyTireConstraint = true;
+	bool bUseSleepGating = true;
 	float SleepWheelOmegaThresholdRadPerSec = 0.174532925f;
-	bool bUseImplicitIslandSolve = false;
+	bool bUseImplicitIslandSolve = true;
 	float ClutchReleaseTime = 0.0f;
 	float ShiftLatencyTime = 0.0f;
-	bool bUseShiftGates = false;
+	bool bUseShiftGates = true;
 	float ShiftUpSlipGateThreshold = 0.1f;
 	float EngineAngularDamping = 0.0f;
 	/** 接触 LOD 调度参数（默认 1/1 保持每步完整探测）。 */
@@ -195,7 +189,7 @@ inline CirrovaEngine::FCirrovaLeanAssistSettings CirrovaLeanAssistToEngineSettin
 	return Settings;
 }
 
-/** 按配置/版本解析载具设置；不依赖世界/物理步，不修改组件。 */
+/** 按配置解析载具设置；不依赖世界/物理步，不修改组件。 */
 FCirrovaResolvedVehicleSettings BuildResolvedVehicleSettings(const UCirrovaVehicleComponent& Vehicle);
 
 /** 在解析设置中按配置索引查找逐轮设置；未找到返回 nullptr。 */

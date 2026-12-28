@@ -339,7 +339,7 @@ void UCirrovaSchedulerSubsystem::BindEvent()
 		UE_LOG(
 			LogCirrova,
 			Warning,
-			TEXT("Cirrova 调度器：求解器未暴露演化对象，稳定性约束回退旧后处理。")
+			TEXT("Cirrova 调度器：求解器未暴露演化对象，稳定性约束回退引擎能力后处理。")
 		);
 	}
 }

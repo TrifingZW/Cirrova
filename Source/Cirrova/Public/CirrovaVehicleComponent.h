@@ -892,14 +892,14 @@ struct FCirrovaWheelConfig
 	)
 	float SuspensionDampingPerMass = 0.0f;
 
-	// 悬挂几何夹角补偿三态；Inherit 在 SimulationVersion >= 2 时开启，版本 1 关闭。
+	// 是否启用悬挂几何夹角补偿。
 	UPROPERTY(
 		EditAnywhere,
 		BlueprintReadOnly,
 		Category = "Cirrova载具组件|车轮|扩展",
 		meta = (DisplayName = "几何夹角补偿")
 	)
-	ECirrovaInheritBool bUseGeometryCompensation = ECirrovaInheritBool::Inherit;
+	bool bUseGeometryCompensation = true;
 
 	// 悬挂预载长度（m，≥0）；等效额外预载力 k * PreloadLengthM，0 保持旧行为。
 	UPROPERTY(
@@ -1091,14 +1091,6 @@ public:
 	)
 	TArray<FCirrovaWheelConfig> WheelConfigs{};
 
-	// 仿真版本（仅允许 1 或 2）；1 保持旧默认行为，2 启用现代默认值（几何补偿默认开启）。
-	UPROPERTY(
-		EditAnywhere,
-		BlueprintReadOnly,
-		Category = "Cirrova载具组件|扩展",
-		meta = (DisplayName = "仿真版本", ClampMin = "1", ClampMax = "2")
-	)
-	int32 SimulationVersion = 1;
 
 	// 旧列表入口；显式图被接受后清空，文档的 Edges 才是接线依据。
 	UPROPERTY(
@@ -1379,14 +1371,14 @@ public:
 	)
 	float TCSReleaseRate = 10.0f;
 
-	// 阿克曼转向：内外前轮按转弯半径分配转角；关闭则所有可转向轮用同一目标角。
+	// 全局转向几何类型；逐轮 bSteeringTypeInherit=Inherit 时继承该值。
 	UPROPERTY(
 		EditAnywhere,
 		BlueprintReadOnly,
 		Category = "Cirrova载具组件|操控",
-		meta = (DisplayName = "阿克曼转向")
+		meta = (DisplayName = "转向类型")
 	)
-	bool bEnableAckermannSteering = true;
+	ECirrovaSteeringGeometryType SteeringType = ECirrovaSteeringGeometryType::Ackermann;
 
 	// 转向速率限制（度/秒，参考转向角的变化速率）；0 表示不限。
 	UPROPERTY(
@@ -1670,32 +1662,32 @@ public:
 	)
 	float TireRelaxationLength = 0.3f;
 
-	// 地面/轮胎摩擦系数合成策略；默认 LegacySqrt 与旧公式等价。
+	// 地面/轮胎摩擦系数合成策略。
 	UPROPERTY(
 		EditAnywhere,
 		BlueprintReadOnly,
 		Category = "Cirrova载具组件|轮胎",
 		meta = (DisplayName = "摩擦合成策略")
 	)
-	ECirrovaFrictionCombinePolicy FrictionCombinePolicy = ECirrovaFrictionCombinePolicy::LegacySqrt;
+	ECirrovaFrictionCombinePolicy FrictionCombinePolicy = ECirrovaFrictionCombinePolicy::TireTimesGroundRoot;
 
-	// 两体轮胎约束；Inherit 在 SimulationVersion>=2 开启，版本 1 保持旧单刚体。
+	// 两体轮胎约束开关。
 	UPROPERTY(
 		EditAnywhere,
 		BlueprintReadOnly,
 		Category = "Cirrova载具组件|物理",
 		meta = (DisplayName = "两体轮胎约束")
 	)
-	ECirrovaInheritBool bUseTwoBodyTireConstraint = ECirrovaInheritBool::Inherit;
+	bool bUseTwoBodyTireConstraint = true;
 
-	// 休眠门控；Inherit 在 SimulationVersion>=2 开启，版本 1 保持旧休眠行为。
+	// 休眠门控开关。
 	UPROPERTY(
 		EditAnywhere,
 		BlueprintReadOnly,
 		Category = "Cirrova载具组件|物理",
 		meta = (DisplayName = "休眠门控")
 	)
-	ECirrovaInheritBool bUseSleepGating = ECirrovaInheritBool::Inherit;
+	bool bUseSleepGating = true;
 
 	// 休眠门控轮速阈值（rad/s，默认 10°/s）。
 	UPROPERTY(
@@ -1706,14 +1698,14 @@ public:
 	)
 	float SleepWheelOmegaThresholdRadPerSec = 0.174532925f;
 
-	// 1D 岛隐式求解；Inherit 在 SimulationVersion>=2 开启，版本 1 保持 PGS。
+	// 1D 岛隐式求解开关。
 	UPROPERTY(
 		EditAnywhere,
 		BlueprintReadOnly,
 		Category = "Cirrova载具组件|物理",
 		meta = (DisplayName = "1D 隐式岛求解")
 	)
-	ECirrovaInheritBool bUseImplicitIslandSolve = ECirrovaInheritBool::Inherit;
+	bool bUseImplicitIslandSolve = true;
 
 	// 最大转向角（度）。
 	UPROPERTY(
@@ -2054,14 +2046,14 @@ public:
 	)
 	float ShiftLatencyTime = 0.0f;
 
-	// 自动升挡门控；Inherit 在 SimulationVersion>=2 开启，版本 1 关闭。
+	// 自动升挡门控开关。
 	UPROPERTY(
 		EditAnywhere,
 		BlueprintReadOnly,
 		Category = "Cirrova载具组件|动力扩展",
 		meta = (DisplayName = "自动升挡门控")
 	)
-	ECirrovaInheritBool bUseShiftGates = ECirrovaInheritBool::Inherit;
+	bool bUseShiftGates = true;
 
 	// 自动升挡门控打滑阈值（|SlipRatio|）。
 	UPROPERTY(
@@ -2163,14 +2155,6 @@ public:
 
 #pragma region 操控与辅助扩展
 
-	// 全局转向几何覆盖；默认 UseLegacyBool 保持旧 bEnableAckermannSteering 语义。
-	UPROPERTY(
-		EditAnywhere,
-		BlueprintReadOnly,
-		Category = "Cirrova载具组件|操控扩展",
-		meta = (DisplayName = "转向类型覆盖")
-	)
-	ECirrovaSteeringTypeOverride SteeringTypeOverride = ECirrovaSteeringTypeOverride::UseLegacyBool;
 
 	// 角度比例转向的内/外轮比例（[0.01,1]）。
 	UPROPERTY(
@@ -2262,23 +2246,6 @@ public:
 	)
 	TArray<TObjectPtr<AActor>> ActorsToIgnore;
 
-	// 将轮胎反力施加到动态地面刚体；默认关闭保旧行为。
-	UPROPERTY(
-		EditAnywhere,
-		BlueprintReadOnly,
-		Category = "Cirrova载具组件|物理",
-		meta = (DisplayName = "施加地面反力")
-	)
-	bool bApplyWheelForceToGroundBody = false;
-
-	// 地面反力缩放（[0,10]）。
-	UPROPERTY(
-		EditAnywhere,
-		BlueprintReadOnly,
-		Category = "Cirrova载具组件|物理",
-		meta = (DisplayName = "地面反力缩放", ClampMin = "0", ClampMax = "10")
-	)
-	float GroundForceScale = 1.0f;
 
 	// 悬挂触底判定容差（m）。
 	UPROPERTY(

@@ -970,7 +970,7 @@ namespace
 				? Wheel.EffectiveProbeMode
 				: ECirrovaWheelProbeMode::Cylinder;
 		const FVector SlopeReferenceUp =
-			Runtime.SimulationVersion >= 2 && !Runtime.EffectiveWorldUp.IsNearlyZero()
+			!Runtime.EffectiveWorldUp.IsNearlyZero()
 				? Runtime.EffectiveWorldUp
 				: ChassisUp;
 		FVector SuspensionAxis =
@@ -1183,115 +1183,76 @@ namespace
 
 			if (ProbeMode == ECirrovaWheelProbeMode::Cylinder)
 			{
-				if (Runtime.SimulationVersion >= 2)
+				// 真凸包圆柱扫掠；仅在形状参数非法/凸包构造失败时降级双球并计数。
+				const float RadiusCm = Wheel.Radius * MeterToCentimeter;
+				const float HalfHeightCm = FMath::Max(Wheel.WheelWidth, 0.01f) * 50.0f;
+				const float Fraction = FMath::IsFinite(Runtime.CylinderConvexRadiusFraction)
+					? FMath::Clamp(Runtime.CylinderConvexRadiusFraction, 0.0f, 1.0f)
+					: 0.1f;
+				FVector ProbeSpinAxis = WheelSpinAxis.GetSafeNormal();
+				if (!IsFiniteVector(ProbeSpinAxis) || ProbeSpinAxis.IsNearlyZero())
 				{
-					// 版本 2：真凸包圆柱扫掠；仅在形状参数非法/凸包构造失败时降级双球并计数。
-					const float RadiusCm = Wheel.Radius * MeterToCentimeter;
-					const float HalfHeightCm = FMath::Max(Wheel.WheelWidth, 0.01f) * 50.0f;
-					const float Fraction = FMath::IsFinite(Runtime.CylinderConvexRadiusFraction)
-						? FMath::Clamp(Runtime.CylinderConvexRadiusFraction, 0.0f, 1.0f)
-						: 0.1f;
-					FVector ProbeSpinAxis = WheelSpinAxis.GetSafeNormal();
-					if (!IsFiniteVector(ProbeSpinAxis) || ProbeSpinAxis.IsNearlyZero())
-					{
-						ProbeSpinAxis = FVector::RightVector;
-					}
-					const FVector ReferenceAxis = FMath::Abs(ProbeSpinAxis.Z) < 0.999
-						? FVector::UpVector
-						: FVector::ForwardVector;
-					FVector BasisX = FVector::CrossProduct(ReferenceAxis, ProbeSpinAxis).GetSafeNormal();
-					if (!IsFiniteVector(BasisX) || BasisX.IsNearlyZero())
-					{
-						BasisX = FVector::CrossProduct(FVector::ForwardVector, ProbeSpinAxis).GetSafeNormal();
-					}
-					const FQuat ProbeRotation = FRotationMatrix::MakeFromXZ(BasisX, ProbeSpinAxis).ToQuat();
-					const FTransform ProbeStart(ProbeRotation, MountWorld);
-					const float ProbeEndpointDistance =
-						Wheel.MaxLength * MeterToCentimeter
-						+ FMath::Max(0.0f, Wheel.Radius * MeterToCentimeter * 0.5f)
-						+ 10.0f
-						+ LookaheadCm;
-					const FVector ProbeEnd = MountWorld - SuspensionAxis * ProbeEndpointDistance;
-					bool bDegraded = false;
-					if (FCirrovaPhysicsAdapter::ConvexHullCylinderSweep(
-						BlockingObjects,
-						ProbeStart,
-						ProbeEnd,
-						RadiusCm,
-						HalfHeightCm,
-						Runtime.CylinderConvexSides,
-						Fraction,
-						false,
-						Hit,
-						bDegraded)
-						&& IsFiniteVector(Hit.WorldPosition)
-						&& IsFiniteVector(Hit.WorldNormal)
-						&& !Hit.WorldNormal.IsNearlyZero()
-						&& IsGroundContactNormal(Hit.WorldNormal, SlopeReferenceUp, Wheel.MaxSlopeCos))
-					{
-						bHit = true;
-						Wheel.bCylinderProbeApproximate = false;
-					}
-					else
-					{
-						bHit = false;
-						Hit = FCirrovaContactHit();
-						if (bDegraded)
-						{
-							++Runtime.CylinderProbeFallbackCount;
-							Wheel.bCylinderProbeApproximate = true;
-							FCirrovaContactHit FallbackHit;
-							if (CirrovaProbeCylinderDoubleSphere(
-								BlockingObjects,
-								Runtime,
-								Wheel,
-								MountWorld,
-								SuspensionAxis,
-								WheelSpinAxis,
-								SlopeReferenceUp,
-								LookaheadCm,
-								FallbackHit))
-							{
-								bHit = true;
-								Hit = FallbackHit;
-							}
-						}
-					}
+					ProbeSpinAxis = FVector::RightVector;
+				}
+				const FVector ReferenceAxis = FMath::Abs(ProbeSpinAxis.Z) < 0.999
+					? FVector::UpVector
+					: FVector::ForwardVector;
+				FVector BasisX = FVector::CrossProduct(ReferenceAxis, ProbeSpinAxis).GetSafeNormal();
+				if (!IsFiniteVector(BasisX) || BasisX.IsNearlyZero())
+				{
+					BasisX = FVector::CrossProduct(FVector::ForwardVector, ProbeSpinAxis).GetSafeNormal();
+				}
+				const FQuat ProbeRotation = FRotationMatrix::MakeFromXZ(BasisX, ProbeSpinAxis).ToQuat();
+				const FTransform ProbeStart(ProbeRotation, MountWorld);
+				const float ProbeEndpointDistance =
+					Wheel.MaxLength * MeterToCentimeter
+					+ FMath::Max(0.0f, Wheel.Radius * MeterToCentimeter * 0.5f)
+					+ 10.0f
+					+ LookaheadCm;
+				const FVector ProbeEnd = MountWorld - SuspensionAxis * ProbeEndpointDistance;
+				bool bDegraded = false;
+				if (FCirrovaPhysicsAdapter::ConvexHullCylinderSweep(
+					BlockingObjects,
+					ProbeStart,
+					ProbeEnd,
+					RadiusCm,
+					HalfHeightCm,
+					Runtime.CylinderConvexSides,
+					Fraction,
+					false,
+					Hit,
+					bDegraded)
+					&& IsFiniteVector(Hit.WorldPosition)
+					&& IsFiniteVector(Hit.WorldNormal)
+					&& !Hit.WorldNormal.IsNearlyZero()
+					&& IsGroundContactNormal(Hit.WorldNormal, SlopeReferenceUp, Wheel.MaxSlopeCos))
+				{
+					bHit = true;
+					Wheel.bCylinderProbeApproximate = false;
 				}
 				else
 				{
-					// 版本 1：保持旧 3 射线包络（行为与旧版本完全一致）。
-					const int32 EnvelopeSamples = 3;
-					const float HalfWidthCm = FMath::Max(Wheel.WheelWidth, 0.01f) * 50.0f;
-					float BestAxialDistance = TNumericLimits<float>::Max();
-					for (int32 Sample = 0; Sample < EnvelopeSamples; ++Sample)
+					bHit = false;
+					Hit = FCirrovaContactHit();
+					if (bDegraded)
 					{
-						const float Alpha = EnvelopeSamples > 1
-							? 2.0f * static_cast<float>(Sample) / static_cast<float>(EnvelopeSamples - 1) - 1.0f
-							: 0.0f;
-						const FVector SampleOrigin = MountWorld + WheelSpinAxis * (Alpha * HalfWidthCm);
-						const FVector SampleEnd = SampleOrigin - SuspensionAxis * TraceLength;
-						FCirrovaContactHit RayHit;
-						if (!FCirrovaPhysicsAdapter::LineTrace(
+						++Runtime.CylinderProbeFallbackCount;
+						Wheel.bCylinderProbeApproximate = true;
+						FCirrovaContactHit FallbackHit;
+						if (CirrovaProbeCylinderDoubleSphere(
 							BlockingObjects,
-							SampleOrigin,
-							SampleEnd,
-							false,
-							RayHit
-						)) { continue; }
-						if (!IsFiniteVector(RayHit.WorldPosition)
-							|| !IsFiniteVector(RayHit.WorldNormal)
-							|| !IsGroundContactNormal(RayHit.WorldNormal, SlopeReferenceUp, Wheel.MaxSlopeCos)) { continue; }
-
-						const float AxialDistance = FVector::DotProduct(
-							SampleOrigin - RayHit.WorldPosition,
-							SuspensionAxis
-						);
-						if (AxialDistance >= BestAxialDistance) { continue; }
-
-						BestAxialDistance = AxialDistance;
-						bHit = true;
-						Hit = RayHit;
+							Runtime,
+							Wheel,
+							MountWorld,
+							SuspensionAxis,
+							WheelSpinAxis,
+							SlopeReferenceUp,
+							LookaheadCm,
+							FallbackHit))
+						{
+							bHit = true;
+							Hit = FallbackHit;
+						}
 					}
 				}
 			}
@@ -1558,7 +1519,7 @@ namespace
 
 	/**
 	 * 按粒子真实质量/逆惯量与力臂计算单轮弹簧有效质量，并按模式刷新基础 k/c。
-	 * 版本 1 默认 Raw 模式下 ConvertSpringToStiffnessDamping 直接返回原始刚度/阻尼，结果与旧行为一致。
+	 * Raw 模式下 ConvertSpringToStiffnessDamping 直接返回原始刚度/阻尼。
 	 */
 	void CirrovaRefreshWheelSpringFromParticle(
 		const FCirrovaParticleRef Particle,
@@ -1708,7 +1669,7 @@ namespace
 
 			// 弹簧在每次位置迭代中完整施加，按迭代数折算；刚度按行程曲线与渐进限位刷新，
 			// 阻尼按压缩/回弹方向选择，保持有效刚度/阻尼与适配层模型一致。
-			// 几何补偿打开时按当前悬挂轴与接触法线夹角把基础 k/c 除以 cosAlpha；版本 1 关闭时结果与原值一致。
+			// 几何补偿打开时按当前悬挂轴与接触法线夹角把基础 k/c 除以 cosAlpha。
 			const float Compression = FMath::Max(Wheel.Compression, 0.0f);
 			const float CosAlpha = Wheel.bUseGeometryCompensation
 				? ComputeSuspensionGeometryCosAlpha(ChassisToWorld, Wheel, ChassisUp)
@@ -5714,72 +5675,6 @@ namespace
 		}
 	}
 
-	/** 将本步轮胎对地冲量的反向力施加到动态地面粒子（1 步延迟，默认关闭）。 */
-	void ApplyGroundReaction(
-		FCirrovaVehicleRuntime& Runtime,
-		FCirrovaWheelRuntime& Wheel,
-		const FCirrovaParticleRef ChassisParticle,
-		const float DeltaTime,
-		const bool bConstraintCoupling
-	)
-	{
-		Wheel.GroundReactionImpulseLongitudinal = 0.0f;
-		Wheel.GroundReactionImpulseLateral = 0.0f;
-		if (!Runtime.bApplyWheelForceToGroundBody
-			|| !Wheel.bInContact
-			|| !Wheel.GroundProxy
-			|| !FMath::IsFinite(DeltaTime)
-			|| DeltaTime <= KINDA_SMALL_NUMBER)
-		{
-			return;
-		}
-
-		const FCirrovaParticleRef GroundParticle =
-			FCirrovaPhysicsAdapter::ResolveRigidParticle(Wheel.GroundProxy);
-		if (!GroundParticle.IsValid() || GroundParticle == ChassisParticle) { return; }
-		if (FCirrovaPhysicsAdapter::GetParticleObjectState(GroundParticle) != ECirrovaObjectState::Dynamic) { return; }
-
-		float VehicleImpulseLong = Wheel.LongitudinalImpulse;
-		float VehicleImpulseLat = Wheel.LateralImpulse;
-		if (!bConstraintCoupling)
-		{
-			VehicleImpulseLong = Wheel.TireFrictionLongitudinal * DeltaTime;
-			VehicleImpulseLat = Wheel.TireFrictionLateral * DeltaTime;
-		}
-		if (!FMath::IsFinite(VehicleImpulseLong) || !FMath::IsFinite(VehicleImpulseLat)) { return; }
-
-		const float Scale = FMath::IsFinite(Runtime.GroundForceScale)
-			? FMath::Clamp(Runtime.GroundForceScale, 0.0f, 10.0f)
-			: 1.0f;
-		const float GroundImpulseLong = -VehicleImpulseLong * Scale;
-		const float GroundImpulseLat = -VehicleImpulseLat * Scale;
-		const FVector GroundImpulseN =
-			Wheel.LongitudinalAxis * GroundImpulseLong + Wheel.LateralAxis * GroundImpulseLat;
-		if (!IsFiniteVector(GroundImpulseN)) { return; }
-
-		FVector GroundForceN = GroundImpulseN / DeltaTime;
-		const float ForceMagnitude = GroundForceN.Size();
-		if (!FMath::IsFinite(ForceMagnitude)) { return; }
-		constexpr float MaxGroundForceN = 500000.0f;
-		if (ForceMagnitude > MaxGroundForceN)
-		{
-			GroundForceN *= MaxGroundForceN / ForceMagnitude;
-		}
-
-		const FVector ForceChaos = GroundForceN * MeterToCentimeter;
-		const FVector GroundCOM = FCirrovaPhysicsAdapter::GetParticleCenterOfMassWorld(GroundParticle);
-		const FVector TorqueChaos = FVector::CrossProduct(
-			Wheel.ContactPoint - GroundCOM,
-			ForceChaos
-		);
-		if (!IsFiniteVector(TorqueChaos)) { return; }
-
-		FCirrovaPhysicsAdapter::WakeParticle(GroundParticle);
-		FCirrovaPhysicsAdapter::AddParticleForce(GroundParticle, ForceChaos);
-		FCirrovaPhysicsAdapter::AddParticleTorque(GroundParticle, TorqueChaos);
-		Wheel.GroundReactionImpulseLongitudinal = GroundImpulseLong;
-		Wheel.GroundReactionImpulseLateral = GroundImpulseLat;
-	}
 
 	/** 物理步准备：接触解、悬挂载荷、轮胎约束输入与外力施加。 */
 	void PrepareVehicle(
@@ -5957,7 +5852,7 @@ namespace
 		}
 		Runtime.LastChassisLocation = ChassisLocation;
 
-		// 防翻滚：版本 1 或稳定性约束不可用时保留旧后处理（速度级清除 + 小角度回正）。
+		// 防翻滚：稳定性约束不可用/禁用时的引擎能力回退（速度级清除 + 小角度回正）。
 		if (Runtime.MaxPitchRollCos > -1.0f && !Runtime.bUseStabilityConstraint)
 		{
 			const FVector VehicleUp = ParticleRotation.GetAxisZ();
@@ -6563,10 +6458,6 @@ namespace
 						FCirrovaPhysicsAdapter::WakeParticle(Wheel.GroundParticle);
 					}
 				}
-				else
-				{
-					ApplyGroundReaction(Runtime, Wheel, Particle, DeltaTime, true);
-				}
 			}
 
 			if (Runtime.bTrackedVehicle)
@@ -6616,13 +6507,6 @@ namespace
 				{
 					Wheel.EffectiveInertia = Runtime.WheelInertia;
 				}
-			}
-		}
-		else
-		{
-			for (FCirrovaWheelRuntime& Wheel : Runtime.Wheels)
-			{
-				ApplyGroundReaction(Runtime, Wheel, Particle, DeltaTime, false);
 			}
 		}
 
@@ -7223,7 +7107,7 @@ void FCirrovaAsyncCallback::OnPreSimulate_Internal()
 		bool bWantStabilityConstraint = false;
 		if (StabilityConstraints)
 		{
-			bWantStabilityConstraint = Runtime->SimulationVersion >= 2 && Runtime->MaxPitchRollCos > -1.0f;
+			bWantStabilityConstraint = Runtime->MaxPitchRollCos > -1.0f;
 			if (bWantStabilityConstraint)
 			{
 				StabilityConstraints->MarkOwnerActive(VehicleInput.VehicleId);
@@ -7245,7 +7129,7 @@ void FCirrovaAsyncCallback::OnPreSimulate_Internal()
 			}
 			else
 			{
-				// 版本 1 或禁用：不标记活跃，由 EndFrame 释放该 owner 的旧槽位（覆盖重塑后索引丢失的情况）。
+				// 约束禁用：不标记活跃，由 EndFrame 释放该 owner 的旧槽位（覆盖重塑后索引丢失的情况）。
 				if (Runtime->StabilityConstraintIndex != INDEX_NONE)
 				{
 					StabilityConstraints->ReleaseConstraint(Runtime->StabilityConstraintIndex);

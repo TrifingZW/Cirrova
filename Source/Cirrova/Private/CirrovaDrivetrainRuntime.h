@@ -62,7 +62,7 @@ struct FCirrovaDrivetrainConfig
 	float GearHysteresisTime = 0.0f;
 	float ClutchReleaseTime = 0.0f;
 	float ShiftLatencyTime = 0.0f;
-	bool bUseShiftGates = false;
+	bool bUseShiftGates = true;
 	float ShiftUpSlipGateThreshold = 0.1f;
 	float EngineAngularDamping = 0.0f;
 	float TransmissionEfficiency = 1.0f;

@@ -85,6 +85,6 @@ private:
 	TMap<FName, uint64> AnchorPorts;
 	// 首个计划修订号基值（拓扑重建时由组件设定）。
 	uint64 InitialRevision = 0;
-	// 1D 岛隐式求解开关（版本 2 默认开启）；模块重编译/分叉后仍需生效。
+	// 1D 岛隐式求解开关；模块重编译/分叉后仍需生效。
 	bool bImplicitIslandSolveEnabled = false;
 };

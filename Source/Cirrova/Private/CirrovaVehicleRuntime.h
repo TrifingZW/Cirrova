@@ -138,7 +138,7 @@ struct FCirrovaWheelRuntime
 	float BumpStopStiffness = 0.0f;
 	float BumpStopStart = 0.0f;
 	CirrovaEngine::FCirrovaSpringSettings SpringSettings;
-	bool bUseGeometryCompensation = false;
+	bool bUseGeometryCompensation = true;
 	float SuspensionPreloadLengthM = 0.0f;
 	float WheelAngularDamping = 0.0f;
 	/** 运行态按粒子惯量计算的有效质量（kg）与基础刚度/阻尼（每步刷新）。 */
@@ -153,7 +153,7 @@ struct FCirrovaWheelRuntime
 	FVector SuspensionForcePointWorld = FVector::ZeroVector;
 	/** 该轮因 FixedBodyPoint 无法由原生悬挂约束表达而被禁用原生路径。 */
 	bool bNativeSuspensionDisabledByForcePoint = false;
-	/** 圆柱探针本步是否使用双球近似降级路径（版本 2）。 */
+	/** 圆柱探针本步是否使用双球近似降级路径。 */
 	bool bCylinderProbeApproximate = false;
 	TArray<FCirrovaSuspensionCurveRuntimePoint> SuspensionCurve;
 
@@ -471,7 +471,7 @@ inline float SelectSuspensionDamping(
  * 悬挂几何夹角余弦：cosAlpha = clamp(dot(suspensionDirectionWorld, -contactNormal), 0.1, 1.0)。
  * 运行态 Wheel.SuspensionAxis 为“轮→底盘”向上方向，而接触法线为地面指向车外（同样向上），
  * 故压缩方向 d_s = -axisWorld 时 dot(d_s, -contactNormal) == dot(axisWorld, contactNormal)；
- * 垂直接触为 1（与旧行为一致）。离地或无效回退 1。
+ * 垂直接触为 1。离地或无效回退 1。
  */
 inline float ComputeSuspensionGeometryCosAlpha(
 	const FTransform& ChassisToWorld,
@@ -665,9 +665,6 @@ struct FCirrovaVehicleRuntime
 
 	float ChassisMass = 0.0f;
 
-	// 解析的 SimulationVersion（1 旧行为，2 现代默认）。
-	int32 SimulationVersion = 1;
-
 	// 有效重力与世界 Up（每步由输入/覆盖与上一有效 Up 解析）。
 	FVector EffectiveGravityMps2 = FVector(0.0f, 0.0f, -9.8f);
 	FVector EffectiveWorldUp = FVector(0.0f, 0.0f, 1.0f);
@@ -694,14 +691,14 @@ struct FCirrovaVehicleRuntime
 	int32 StabilityConstraintIndex = INDEX_NONE;
 
 	// 摩擦合成/轮胎策略/两体/休眠/隐式求解/换挡门控状态。
-	CirrovaEngine::ECirrovaFrictionCombine FrictionCombineMode = CirrovaEngine::ECirrovaFrictionCombine::LegacySqrt;
+	CirrovaEngine::ECirrovaFrictionCombine FrictionCombineMode = CirrovaEngine::ECirrovaFrictionCombine::TireTimesGroundRoot;
 	TSharedPtr<const CirrovaEngine::ICirrovaFrictionCombinePolicy> FrictionCombinePolicy;
 	TSharedPtr<const CirrovaEngine::ICirrovaTireMaxImpulsePolicy> TireMaxImpulsePolicy;
 	int32 TirePolicyRejectedCount = 0;
-	bool bUseTwoBodyTireConstraint = false;
-	bool bUseSleepGating = false;
+	bool bUseTwoBodyTireConstraint = true;
+	bool bUseSleepGating = true;
 	float SleepWheelOmegaThresholdRadPerSec = 0.174532925f;
-	bool bUseImplicitIslandSolve = false;
+	bool bUseImplicitIslandSolve = true;
 	float LastShiftGateEngineRPM = 0.0f;
 	bool bHasLastShiftGateEngineRPM = false;
 
@@ -809,8 +806,7 @@ struct FCirrovaVehicleRuntime
 	// 参考转向角（rad；容器约定正值为右转），受转向速率限制。
 	float SteeringAngleRad = 0.0f;
 
-	// 阿克曼转向与转向速率限制。
-	bool bEnableAckermannSteering = true;
+	// 转向速率限制。
 	float SteeringRateLimitRad = 0.0f;
 
 	// 手刹：最大扭矩（N·m）与是否仅后轴。
@@ -910,7 +906,7 @@ struct FCirrovaVehicleRuntime
 	FVector InputGravityMps2 = FVector(0.0f, 0.0f, -9.8f);
 
 	// 转向全局配置与逐轮状态模式开关。
-	ECirrovaSteeringTypeOverride SteeringTypeOverride = ECirrovaSteeringTypeOverride::UseLegacyBool;
+	ECirrovaSteeringGeometryType SteeringType = ECirrovaSteeringGeometryType::Ackermann;
 	float SteeringAngleRatio = 0.7f;
 	float SteeringRiseRateRad = 0.0f;
 	float SteeringFallRateRad = 0.0f;
@@ -928,8 +924,6 @@ struct FCirrovaVehicleRuntime
 	float AutoHandbrakeVelocityThresholdMps = 0.0f;
 	bool bAutoHandbrakeActive = false;
 	float DefaultSurfaceFriction = 1.0f;
-	bool bApplyWheelForceToGroundBody = false;
-	float GroundForceScale = 1.0f;
 	float SuspensionBottomOutTolerance = 0.005f;
 	float SlipStartAngleRad = 0.10471976f;
 	float SlipStopAngleRad = 0.05235988f;

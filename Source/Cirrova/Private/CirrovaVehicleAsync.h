@@ -27,7 +27,7 @@ struct FCirrovaAsyncInput : Chaos::FSimCallbackInput
 	// 共享的轮胎摩擦约束容器；为空时载具回退为外力耦合。
 	FCirrovaWheelFrictionConstraints* WheelConstraints = nullptr;
 
-	// 共享的俯仰/侧倾稳定性约束容器；为空或版本 1 时回退旧后处理。
+	// 共享的茬仰/侧倾稳定性约束容器；为空时回退引擎能力后处理。
 	FCirrovaVehicleStabilityConstraints* StabilityConstraints = nullptr;
 
 	void Reset()
