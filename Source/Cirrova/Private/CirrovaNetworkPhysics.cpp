@@ -1591,6 +1591,7 @@ void FCirrovaNetworkInputs::BuildData(const UActorComponent* NetworkComponent)
 			}
 		}
 	}
+	ProtocolVersion = FCirrovaNetworkLimits::ProtocolVersion;
 	Control = MoveTemp(Snapshot);
 }
 

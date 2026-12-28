@@ -1064,10 +1064,10 @@ void FCirrovaPhysicsAdapter::ConfigureSuspensionConstraint(
 	}
 	const float IterationScale = 1.0f / static_cast<float>(PositionIterations);
 	const float SafeDeltaTime = SanitizeNonNegative(SolverDeltaTime);
-	ConstraintPtr->SetSpringStiffness(SanitizeNonNegative(SpringStiffnessBase) * IterationScale);
-	ConstraintPtr->SetSpringDamping(
-		SanitizeNonNegative(SpringDampingBase) * SafeDeltaTime * IterationScale
-	);
+	const float ScaledStiffness = SanitizeNonNegative(SpringStiffnessBase) * IterationScale;
+	const float ScaledDamping = SanitizeNonNegative(SpringDampingBase) * SafeDeltaTime * IterationScale;
+	ConstraintPtr->SetSpringStiffness(FMath::IsFinite(ScaledStiffness) ? ScaledStiffness : 0.0f);
+	ConstraintPtr->SetSpringDamping(FMath::IsFinite(ScaledDamping) ? ScaledDamping : 0.0f);
 	ConstraintPtr->SetMinLength(-SanitizeNonNegative(CompressionTravelCm));
 	ConstraintPtr->SetMaxLength(0.0f);
 	const bool bValidAxis = IsFiniteVector(Axis) && Axis.SizeSquared() > KINDA_SMALL_NUMBER;
@@ -1143,13 +1143,15 @@ bool FCirrovaPhysicsAdapter::UpdateSuspensionConstraint(
 
 	Chaos::FPBDSuspensionConstraints& Container = Evolution->GetSuspensionConstraints();
 	const int32 Index = Handle->GetConstraintIndex();
-	if (Index == INDEX_NONE || Index >= Container.NumConstraints()) { return false; }
+	if (Index < 0 || Index >= Container.NumConstraints()) { return false; }
 
 	const float IterationScale = 1.0f / static_cast<float>(FMath::Max(PositionIterations, 1));
 	const float SafeDeltaTime = SanitizeNonNegative(SolverDeltaTime);
+	const float ScaledStiffness = SanitizeNonNegative(EffectiveStiffness) * IterationScale;
+	const float ScaledDamping = SanitizeNonNegative(EffectiveDamping) * SafeDeltaTime * IterationScale;
 	Chaos::FPBDSuspensionSettings Settings = Container.GetSettings(Index);
-	Settings.SpringStiffness = SanitizeNonNegative(EffectiveStiffness) * IterationScale;
-	Settings.SpringDamping = SanitizeNonNegative(EffectiveDamping) * SafeDeltaTime * IterationScale;
+	Settings.SpringStiffness = FMath::IsFinite(ScaledStiffness) ? ScaledStiffness : 0.0f;
+	Settings.SpringDamping = FMath::IsFinite(ScaledDamping) ? ScaledDamping : 0.0f;
 	Container.SetSettings(Index, Settings);
 
 	const Chaos::FPBDSuspensionResults& Results = Container.GetResults(Index);

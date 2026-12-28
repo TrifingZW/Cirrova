@@ -847,7 +847,10 @@ namespace
 
 	bool CirrovaSettingsIsFiniteVector(const FVector& Vector)
 	{
-		return FMath::IsFinite(Vector.X) && FMath::IsFinite(Vector.Y) && FMath::IsFinite(Vector.Z);
+		// 记录与 JSON 均按 float 存储向量分量，double 侧还需保证转换后仍为有限 float。
+		return FMath::IsFinite(Vector.X) && FMath::IsFinite(static_cast<float>(Vector.X))
+			&& FMath::IsFinite(Vector.Y) && FMath::IsFinite(static_cast<float>(Vector.Y))
+			&& FMath::IsFinite(Vector.Z) && FMath::IsFinite(static_cast<float>(Vector.Z));
 	}
 
 	float CirrovaSettingsVectorLength(const FVector& Vector)

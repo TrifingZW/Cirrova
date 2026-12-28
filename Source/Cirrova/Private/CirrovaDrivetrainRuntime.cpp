@@ -17,10 +17,6 @@ namespace
 		return FMath::IsFinite(Value) ? FMath::Clamp(Value, 0.0f, 1.0f) : 0.0f;
 	}
 
-	float Clamp11(const float Value)
-	{
-		return FMath::IsFinite(Value) ? FMath::Clamp(Value, -1.0f, 1.0f) : 0.0f;
-	}
 
 	/** 电动机连续扭矩形状（与容器 FMotor 同一公式）。 */
 	float MotorShape(const float Ratio)
@@ -170,13 +166,15 @@ float FCirrovaDrivetrainRuntime::MaxPrimeOmega() const
 
 float FCirrovaDrivetrainRuntime::MaxPrimeRPM() const
 {
-	return MaxPrimeOmega() * 60.0f / (2.0f * DrivetrainPi);
+	const float RPM = MaxPrimeOmega() * 60.0f / (2.0f * DrivetrainPi);
+	return FMath::IsFinite(RPM) && RPM > 0.0f ? RPM : 0.0f;
 }
 
 float FCirrovaDrivetrainRuntime::IdleRPM() const
 {
 	if (Config.bUseMotor) { return 0.0f; }
-	return FMath::Max(FiniteOr(Config.EngineIdleOmega, 0.0f), 0.0f) * 60.0f / (2.0f * DrivetrainPi);
+	const float RPM = FMath::Max(FiniteOr(Config.EngineIdleOmega, 0.0f), 0.0f) * 60.0f / (2.0f * DrivetrainPi);
+	return FMath::IsFinite(RPM) && RPM > 0.0f ? RPM : 0.0f;
 }
 
 int32 FCirrovaDrivetrainRuntime::ClampGear(const int32 Gear) const
@@ -293,7 +291,12 @@ void FCirrovaDrivetrainRuntime::ComputeShiftPoints(float& OutUp, float& OutDown)
 		OutDown = Points.ChangeDownRPM;
 		return;
 	}
-	// 初次无有效旧值：安全边界（最大转速/怠速）；MaxRPM<=0 时不可自动换挡。
+	// 计算失败时保留调用方传入的有效旧值；无有效旧值才退回安全边界，MaxRPM<=0 时不可自动换挡。
+	if (FMath::IsFinite(OutUp) && OutUp > 0.0f
+		&& FMath::IsFinite(OutDown) && OutDown >= 0.0f)
+	{
+		return;
+	}
 	const float MaxRPM = MaxPrimeRPM();
 	const float Idle = FMath::Clamp(IdleRPM(), 0.0f, MaxRPM);
 	OutUp = MaxRPM;
@@ -459,7 +462,7 @@ void FCirrovaDrivetrainRuntime::UpdateState(
 					if (State.ChangeUpRPM > 0.0f && MaxRPM > 0.0f)
 					{
 						const float RPM = FMath::Abs(FiniteOr(In.EngineOmega, 0.0f)) * 60.0f / (2.0f * DrivetrainPi);
-						if (RPM >= State.ChangeUpRPM)
+						if (FMath::IsFinite(RPM) && RPM >= State.ChangeUpRPM)
 						{
 							int32 NewTarget = State.CurrentGear;
 							if (State.CurrentGear > 0 && State.CurrentGear < ForwardCount)
@@ -490,7 +493,7 @@ void FCirrovaDrivetrainRuntime::UpdateState(
 								}
 							}
 						}
-						else if (RPM <= State.ChangeDownRPM
+						else if (FMath::IsFinite(RPM) && RPM <= State.ChangeDownRPM
 							&& (State.CurrentGear > 1
 								|| (State.CurrentGear < 0 && State.CurrentGear > -ReverseCount)))
 						{

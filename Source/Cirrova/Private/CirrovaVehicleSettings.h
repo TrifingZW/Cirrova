@@ -62,7 +62,7 @@ struct FCirrovaResolvedWheelSettings
 	float BumpStopStiffnessNPerM = 0.0f;
 	/** 渐进限位起始压缩量（m）。 */
 	float BumpStopStartM = 0.0f;
-	/** 车轮角阻尼（N·m·s/rad）；本轮仅保存/校验/记录。 */
+	/** 车轮角阻尼（N·m·s/rad）。 */
 	float WheelAngularDamping = 0.0f;
 	/** 悬挂自由长度（m）。 */
 	float RestLengthM = 0.0f;

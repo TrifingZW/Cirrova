@@ -194,7 +194,7 @@ bool UCirrovaSchedulerSubsystem::CanRegisterVehicleInternal(
 	const bool bAllowRegisteredComponent
 ) const
 {
-	if (!Component || !Runtime || !Runtime->Graph || !Runtime->Graph->Simulator || !AsyncCallback) { return false; }
+	if (!IsValid(Component) || !Runtime || !Runtime->Graph || !Runtime->Graph->Simulator || !AsyncCallback) { return false; }
 	if (NextVehicleId == MAX_int32) { return false; }
 	for (const FRegisteredVehicle& Existing : Vehicles)
 	{

@@ -206,6 +206,24 @@ namespace
 	// 降低横向 PGS 残差；纵向不做 warm start（避免保留发动机/制动力）。
 	constexpr float WheelFrictionLateralWarmStartFactor = 0.5f;
 
+	/** 解析接触点冲量对应的速度增量；任意中间量非有限时返回 false。 */
+	bool WheelFrictionResolveImpulseAtPoint(
+		Chaos::FSolverBody& Body,
+		const Chaos::FSolverVec3& ContactPoint,
+		const Chaos::FSolverVec3& ImpulseVector,
+		Chaos::FSolverVec3& OutLinearDelta,
+		Chaos::FSolverVec3& OutAngularDelta
+	)
+	{
+		if (!WheelFrictionIsFiniteVector(ImpulseVector)) { return false; }
+		const Chaos::FSolverVec3 Arm = ContactPoint - WheelFrictionToSolverVector(Body.CorrectedP());
+		const Chaos::FSolverVec3 Torque = Chaos::FSolverVec3::CrossProduct(Arm, ImpulseVector);
+		if (!WheelFrictionIsFiniteVector(Arm) || !WheelFrictionIsFiniteVector(Torque)) { return false; }
+		OutLinearDelta = ImpulseVector * Body.InvM();
+		OutAngularDelta = Body.InvI() * Torque;
+		return WheelFrictionIsFiniteVector(OutLinearDelta) && WheelFrictionIsFiniteVector(OutAngularDelta);
+	}
+
 	/** 在接触点沿轴施加线性冲量（kg·cm/s）；输入非法或零冲量时不施加并返回 false。 */
 	bool WheelFrictionApplyImpulseAtPoint(
 		Chaos::FSolverBody& Body,
@@ -220,17 +238,14 @@ namespace
 			return false;
 		}
 
-		const Chaos::FSolverVec3 Arm = ContactPoint - WheelFrictionToSolverVector(Body.CorrectedP());
-		const Chaos::FSolverVec3 ImpulseVector = Axis * Impulse;
-		const Chaos::FSolverVec3 Torque = Chaos::FSolverVec3::CrossProduct(Arm, ImpulseVector);
-		if (!WheelFrictionIsFiniteVector(Arm)
-			|| !WheelFrictionIsFiniteVector(ImpulseVector)
-			|| !WheelFrictionIsFiniteVector(Torque))
+		Chaos::FSolverVec3 LinearDelta;
+		Chaos::FSolverVec3 AngularDelta;
+		if (!WheelFrictionResolveImpulseAtPoint(Body, ContactPoint, Axis * Impulse, LinearDelta, AngularDelta))
 		{
 			return false;
 		}
-		Body.ApplyLinearVelocityDelta(ImpulseVector * Body.InvM());
-		Body.ApplyAngularVelocityDelta(Body.InvI() * Torque);
+		Body.ApplyLinearVelocityDelta(LinearDelta);
+		Body.ApplyAngularVelocityDelta(AngularDelta);
 		return true;
 	}
 
@@ -252,11 +267,23 @@ namespace
 		{
 			return false;
 		}
-		return WheelFrictionApplyImpulseAtPoint(BodyA, ContactPoint, Axis, Impulse)
-			&& WheelFrictionApplyImpulseAtPoint(*BodyB, ContactPoint, Axis, -Impulse);
+		Chaos::FSolverVec3 LinearDeltaA;
+		Chaos::FSolverVec3 AngularDeltaA;
+		Chaos::FSolverVec3 LinearDeltaB;
+		Chaos::FSolverVec3 AngularDeltaB;
+		if (!WheelFrictionResolveImpulseAtPoint(BodyA, ContactPoint, Axis * Impulse, LinearDeltaA, AngularDeltaA)
+			|| !WheelFrictionResolveImpulseAtPoint(*BodyB, ContactPoint, Axis * -Impulse, LinearDeltaB, AngularDeltaB))
+		{
+			return false;
+		}
+		BodyA.ApplyLinearVelocityDelta(LinearDeltaA);
+		BodyA.ApplyAngularVelocityDelta(AngularDeltaA);
+		BodyB->ApplyLinearVelocityDelta(LinearDeltaB);
+		BodyB->ApplyAngularVelocityDelta(AngularDeltaB);
+		return true;
 	}
 
-	// 组比例清洗：非有限或非正回退 1（普通轮）。
+	// 组比例清洗：非有限或过小（<= KINDA_SMALL_NUMBER）回退 1（普通轮）。
 	float WheelFrictionSanitizeGroupRatio(const float Ratio)
 	{
 		return FMath::IsFinite(Ratio) && Ratio > KINDA_SMALL_NUMBER ? Ratio : 1.0f;
@@ -1321,10 +1348,9 @@ void FCirrovaWheelFrictionConstraints::GatherSingle(int32 ConstraintIndex, float
 	Slot.MaxLongitudinalImpulse = WheelFrictionSanitizeImpulseBound(Slot.Settings.LongitudinalForceLimit * SafeDt);
 	Slot.MaxLateralImpulse = WheelFrictionSanitizeImpulseBound(Slot.Settings.LateralForceLimit * SafeDt);
 	// N·m → kg·cm²/s²（力 ×10⁴ × cm²）再乘 dt 得角冲量界。
-	const float SafeCapacity = FMath::Max(Slot.Settings.BrakeTorqueCapacity, 0.0f);
-	Slot.MaxBrakeAngularImpulse = FMath::IsFinite(SafeCapacity)
-		? SafeCapacity * SafeDt * 10000.0f
-		: 0.0f;
+	const float SafeCapacity = WheelFrictionSanitizeImpulseBound(Slot.Settings.BrakeTorqueCapacity);
+	Slot.MaxBrakeAngularImpulse =
+		WheelFrictionSanitizeImpulseBound(SafeCapacity * SafeDt * 10000.0f);
 
 	// 轮端自由度消元：R²/J（cm² / (kg·cm²) = 1/kg）。制动不再切换该值——
 	// 锁止由制动约束行与轮胎约束行在同一迭代内的竞争涌现。
@@ -1984,12 +2010,17 @@ void FCirrovaWheelFrictionConstraints::ApplySingle(int32 ConstraintIndex)
 		FMath::IsFinite(RawWheelRadius) && RawWheelRadius > 0.0f
 			? static_cast<Chaos::FSolverReal>(RawWheelRadius)
 			: Chaos::FSolverReal(0);
-	// 轮端惯量（kg·cm²），由 GatherInput 消元项反解；无效时制动行退化。
-	const Chaos::FSolverReal WheelInertia =
-		Slot.WheelInverseMass > Chaos::FSolverReal(0)
-			&& WheelRadius > Chaos::FSolverReal(0)
-		? (WheelRadius * WheelRadius) / static_cast<Chaos::FSolverReal>(Slot.WheelInverseMass)
-		: Chaos::FSolverReal(0);
+	// 轮端惯量（kg·cm²），由 GatherInput 消元项反解；非正或非有限时制动行退化。
+	Chaos::FSolverReal WheelInertia = Chaos::FSolverReal(0);
+	if (Slot.WheelInverseMass > Chaos::FSolverReal(0) && WheelRadius > Chaos::FSolverReal(0))
+	{
+		const Chaos::FSolverReal RawWheelInertia =
+			(WheelRadius * WheelRadius) / static_cast<Chaos::FSolverReal>(Slot.WheelInverseMass);
+		if (FMath::IsFinite(RawWheelInertia) && RawWheelInertia > Chaos::FSolverReal(0))
+		{
+			WheelInertia = RawWheelInertia;
+		}
+	}
 	Chaos::FSolverReal AccumulatedLongitudinal =
 		static_cast<Chaos::FSolverReal>(Slot.AccumulatedLongitudinal);
 	Chaos::FSolverReal AccumulatedLateral =

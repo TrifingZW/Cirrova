@@ -81,7 +81,7 @@ struct FCirrovaWheelFrictionSettings
 	int32 GroupKey = -1;
 
 	// 轮角速度 / 组参考角速度（普通轮为 1；履带轮为 r_driven / r_wheel）。
-	// 非有限或 <= 0 时清洗为 1。
+	// 非有限或 <= KINDA_SMALL_NUMBER 时清洗为 1。
 	float GroupRatio = 1.0f;
 
 	// 组参考自由度的等效转动惯量（kg·cm²）；<= 0 时回退使用槽位 WheelInertiaKgCm2。
@@ -327,9 +327,9 @@ public:
 	// 指定约束所在组的参考角速度（rad/s）；旧路径/单轮返回该轮角速度。
 	float GetGroupOmegaRad(int32 ConstraintIndex) const;
 
-	// 锁止观测：本步求解后轮端静止（|ω| < 0.5 rad/s）且制动容量非零；
+	// 锁止观测：本步求解后轮端静止（|ω| < 0.5 rad/s）且制动角冲量界非零；
 	// 锁止由制动约束行与轮胎约束行竞争涌现，不再是输入判据。
-	// 组路径按所在组 |GroupOmega| 与组制动容量判定（组槽位共享结果）。
+	// 组路径按所在组 |GroupOmega| 与组制动角冲量界判定（组槽位共享结果）。
 	bool IsWheelLocked(int32 ConstraintIndex) const;
 
 	// FPBDConstraintContainer 接口。
