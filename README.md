@@ -24,9 +24,9 @@ Cirrova rests on a design axiom: **a single set of simulation rules should drive
 
 A module is the basic unit of vehicle design and reuse. Cirrova describes its role in the vehicle along four dimensions: **topology defines relationships, physical execution implements the laws of motion, gameplay behavior gives them meaning, and presentation outputs shape what players perceive.** Consider a shaft-driven water pump:
 
-| **Topology** | **Physical execution** | **Gameplay behavior** | **Presentation outputs** |
-| :--- | :--- | :--- | :--- |
-| What does it connect to? | What physical mechanism governs it? | What does it do, and when? | What does the player see and hear? |
+| **Topology**                                                           | **Physical execution**                                                               | **Gameplay behavior**                                                | **Presentation outputs**                                                                         |
+| :--------------------------------------------------------------------- | :----------------------------------------------------------------------------------- | :------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------- |
+| What does it connect to?                                               | What physical mechanism governs it?                                                  | What does it do, and when?                                           | What does the player see and hear?                                                               |
 | The pump shaft connects to the drivetrain and the outlet feeds a tank. | The pump draws shaft power. Its operating conditions determine flow and load torque. | Store the water actually pumped and let players draw drinking water. | The pump shaft spins, the sound follows the flow rate, and a gauge shows the volume in the tank. |
 
 These dimensions can be combined as needed. They are not four successive stages. An **effector** is an execution class for modules that act on the physical system. An **executor** is the runtime object that implements a module's physical behavior. **Gameplay behavior** determines when to invoke existing capabilities and how to use their results. The physical model determines the load the pump places on the shaft. Whether players use the water for drinking or firefighting is a gameplay rule that can change without altering the pump model.
@@ -211,10 +211,10 @@ Crossing the temperature threshold does not mean the engine exploded. Explosion 
 
 **Physics commands request actions. Simulation outputs describe results.** The physics thread publishes a read-only snapshot after the solve. On the game thread, gameplay behaviors and presentation rules can read the same results by role. Presentation rules can also consume data and events from gameplay behaviors.
 
-| Concept | Responsibility | Water pump example |
-| :--- | :--- | :--- |
-| **Simulation outputs** | Expose results computed by the physical model. | Pump speed, flow rate and volume pumped this step. |
-| **Gameplay outputs** | Expose data and events produced by gameplay rules. | Volume stored and the tank-full event. |
+| Concept                   | Responsibility                                                | Water pump example                                         |
+| :------------------------ | :------------------------------------------------------------ | :--------------------------------------------------------- |
+| **Simulation outputs**    | Expose results computed by the physical model.                | Pump speed, flow rate and volume pumped this step.         |
+| **Gameplay outputs**      | Expose data and events produced by gameplay rules.            | Volume stored and the tank-full event.                     |
 | **Presentation bindings** | Map either kind of output to targets the player can perceive. | Shaft animation, running water sounds and the level gauge. |
 
 ```text
@@ -256,10 +256,10 @@ The hauler can omit the driveshaft animation and use the same throttle value for
 
 ### Use, program and extend
 
-| **Use** | **Program** | **Extend** |
-| :--- | :--- | :--- |
+| **Use**                                                             | **Program**                                                                                            | **Extend**                                                                           |
+| :------------------------------------------------------------------ | :----------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------- |
 | Select modules, configure parameters, connect ports and bind roles. | Combine existing capabilities in Blueprint or C++ to define gameplay behaviors and presentation rules. | Implement physics executors, constraints, physical domains or solvers in native C++. |
-| No code required. | No knowledge of Chaos internals required. | Direct access to the underlying simulation mechanisms. |
+| No code required.                                                   | No knowledge of Chaos internals required.                                                              | Direct access to the underlying simulation mechanisms.                               |
 
 All three levels share the same contracts. As long as those contracts remain compatible, authors can move from configuring modules to extending the physics without replacing existing assemblies or bindings.
 
