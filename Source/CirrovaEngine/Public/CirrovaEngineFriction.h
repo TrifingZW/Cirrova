@@ -11,8 +11,8 @@ namespace CirrovaEngine
 	/** 地面/轮胎摩擦系数合成策略。 */
 	enum class ECirrovaFrictionCombine : uint8_t
 	{
-		/** 既有 Cirrova 公式：轮胎系数 × sqrt(地面系数)，静态项 sqrt(静态/动态)。 */
-		LegacySqrt = 0,
+		/** 轮胎系数 × sqrt(地面系数)，静态项 sqrt(静态/动态)。 */
+		TireTimesGroundRoot = 0,
 		/** sqrt(地面系数 × 轮胎系数)（Jolt 默认语义）。 */
 		SqrtProduct = 1,
 		/** 地面系数 × 轮胎系数。 */
@@ -23,7 +23,7 @@ namespace CirrovaEngine
 		Maximum = 4,
 		/** 两系数算术平均。 */
 		Average = 5,
-		/** 调用纯策略对象；空指针回退 LegacySqrt。 */
+		/** 调用纯策略对象；空指针回退 TireTimesGroundRoot。 */
 		Custom = 6,
 	};
 
@@ -59,12 +59,12 @@ namespace CirrovaEngine
 	 * 按策略合成摩擦系数。
 	 * - 输入先清洗：地面动态系数为有限非负（上限 2，非法回退 1）；地面静态系数非法回退清洗后的地面动态系数（上限 2）；
 	 *   轮胎系数非有限或负值按 0，StaticScale 非法回退 1；
-	 * - LegacySqrt：纵向 = TireLong·sqrt(Ground)，横向 = TireLat·sqrt(Ground)，
+	 * - TireTimesGroundRoot：纵向 = TireLong·sqrt(Ground)，横向 = TireLat·sqrt(Ground)，
 	 * StaticScale = StaticScale·sqrt(GroundStatic/Ground)（Ground≈0 时静态比回退 1），
 	 * 与既有 MakeTireModel/ComputeLateralFrictionCoefficient 数值一致；
-	 * - 其余枚举按名称公式；所有模式均保留地面静态比（同 LegacySqrt 规则）；
-	 * - 输出统一钳制到 [0, 2]，非有限回退 0（Custom 输出的非有限字段回退 LegacySqrt）；
-	 * - Custom 且策略为空指针时回退 LegacySqrt。
+	 * - 其余枚举按名称公式；所有模式均保留地面静态比（同 TireTimesGroundRoot 规则）；
+	 * - 输出统一钳制到 [0, 2]，非有限回退 0（Custom 输出的非有限字段回退 TireTimesGroundRoot）；
+	 * - Custom 且策略为空指针时回退 TireTimesGroundRoot。
 	 */
 	CIRROVAENGINE_API FCirrovaFrictionCombineOutput CombineFriction(
 		ECirrovaFrictionCombine Mode,

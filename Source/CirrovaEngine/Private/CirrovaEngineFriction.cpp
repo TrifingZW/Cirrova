@@ -65,7 +65,7 @@ namespace CirrovaEngine
 			return Output;
 		}
 
-		FCirrovaFrictionCombineOutput FrictionCombineLegacySqrt(const FCirrovaFrictionCombineInput& Input)
+		FCirrovaFrictionCombineOutput FrictionCombineTireTimesGroundRoot(const FCirrovaFrictionCombineInput& Input)
 		{
 			const double GroundFriction = FrictionSanitizeGroundFriction(Input.GroundFriction);
 			const double GroundStaticRaw = FrictionSanitizeGroundStaticFriction(
@@ -112,23 +112,23 @@ namespace CirrovaEngine
 
 		if (Mode == ECirrovaFrictionCombine::Custom)
 		{
-			const FCirrovaFrictionCombineOutput Legacy = FrictionCombineLegacySqrt(Sanitized);
+			const FCirrovaFrictionCombineOutput DefaultOutput = FrictionCombineTireTimesGroundRoot(Sanitized);
 			if (Custom == nullptr)
 			{
-				return Legacy;
+				return DefaultOutput;
 			}
 			const FCirrovaFrictionCombineOutput CustomOutput = Custom->Combine(Sanitized);
-			// 非有限字段丢弃并回退 LegacySqrt；有限负值按 0 钳制。
+			// 非有限字段丢弃并回退 TireTimesGroundRoot；有限负值按 0 钳制。
 			return FrictionFinalizeOutput(
 				std::isfinite(CustomOutput.LongitudinalCoefficient)
 					? static_cast<double>(CustomOutput.LongitudinalCoefficient)
-					: static_cast<double>(Legacy.LongitudinalCoefficient),
+					: static_cast<double>(DefaultOutput.LongitudinalCoefficient),
 				std::isfinite(CustomOutput.LateralCoefficient)
 					? static_cast<double>(CustomOutput.LateralCoefficient)
-					: static_cast<double>(Legacy.LateralCoefficient),
+					: static_cast<double>(DefaultOutput.LateralCoefficient),
 				std::isfinite(CustomOutput.StaticScale)
 					? static_cast<double>(CustomOutput.StaticScale)
-					: static_cast<double>(Legacy.StaticScale)
+					: static_cast<double>(DefaultOutput.StaticScale)
 			);
 		}
 
@@ -143,8 +143,8 @@ namespace CirrovaEngine
 		double LatCoefficient = 0.0;
 		switch (Mode)
 		{
-		case ECirrovaFrictionCombine::LegacySqrt:
-			return FrictionCombineLegacySqrt(Sanitized);
+		case ECirrovaFrictionCombine::TireTimesGroundRoot:
+			return FrictionCombineTireTimesGroundRoot(Sanitized);
 		case ECirrovaFrictionCombine::SqrtProduct:
 			LongCoefficient = std::sqrt(std::max(GroundFriction * TireLong, 0.0));
 			LatCoefficient = std::sqrt(std::max(GroundFriction * TireLat, 0.0));
@@ -166,7 +166,7 @@ namespace CirrovaEngine
 			LatCoefficient = 0.5 * (GroundFriction + TireLat);
 			break;
 		default:
-			return FrictionCombineLegacySqrt(Sanitized);
+			return FrictionCombineTireTimesGroundRoot(Sanitized);
 		}
 
 		return FrictionFinalizeOutput(LongCoefficient, LatCoefficient, StaticScale);
