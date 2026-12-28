@@ -103,6 +103,18 @@ namespace
 
 	FString BoolText(const bool bValue) { return bValue ? TEXT("1") : TEXT("0"); }
 
+	FString EscapeCirrovaTestCsvField(const FString& Value)
+	{
+		if (!Value.Contains(TEXT(",")) && !Value.Contains(TEXT("\""))
+			&& !Value.Contains(TEXT("\r")) && !Value.Contains(TEXT("\n")))
+		{
+			return Value;
+		}
+		FString Escaped = Value;
+		Escaped.ReplaceInline(TEXT("\""), TEXT("\"\""));
+		return FString::Printf(TEXT("\"%s\""), *Escaped);
+	}
+
 	void AppendFloat(TArray<FString>& Fields, const float Value)
 	{
 		Fields.Add(FString::Printf(TEXT("%.6f"), Value));
@@ -284,8 +296,8 @@ void FCirrovaTestHarness::Tick(const float DeltaTime)
 
 		TArray<FString> PoseFields;
 		PoseFields.Reserve(24);
-		PoseFields.Add(ActiveCase);
-		PoseFields.Add(Label);
+		PoseFields.Add(EscapeCirrovaTestCsvField(ActiveCase));
+		PoseFields.Add(EscapeCirrovaTestCsvField(Label));
 		PoseFields.Add(FString::Printf(TEXT("%d"), Index));
 		AppendFloat(PoseFields, GetLastStepMs());
 		PoseFields.Add(FString::Printf(TEXT("%d"), ActiveConstraints));

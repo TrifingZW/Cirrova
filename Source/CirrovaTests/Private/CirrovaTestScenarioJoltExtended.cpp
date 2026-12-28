@@ -103,12 +103,39 @@ namespace
 			{
 				return false;
 			}
+			const bool bTire = Record.TypeHash == TireTypeHash;
+			const bool bStability = Record.TypeHash == StabilityTypeHash;
+			if ((bTire && Record.FieldCount < 11)
+				|| (bStability && Record.FieldCount < 6)
+				|| (!bTire && !bStability && Record.FieldCount < 16))
+			{
+				return false;
+			}
 			for (int32 ValueIndex = 0; ValueIndex < Record.FieldCount; ++ValueIndex)
 			{
 				const float RefValue = Record.Values[ValueIndex];
 				const float OtherValue = Match->Values[ValueIndex];
 				const float Diff = FMath::Abs(OtherValue - RefValue);
 				OutMaxDiff = FMath::Max(OutMaxDiff, Diff);
+				// 标识/键/标志位等离散字段必须精确一致；仅冲量类连续字段允许相对容差。
+				bool bDiscrete = false;
+				if (bTire)
+				{
+					bDiscrete = ValueIndex == 0 || ValueIndex == 1 || ValueIndex == 2 || ValueIndex == 10;
+				}
+				else if (bStability)
+				{
+					bDiscrete = ValueIndex == 0 || ValueIndex == 5;
+				}
+				else
+				{
+					bDiscrete = (ValueIndex % 4) != 2;
+				}
+				if (bDiscrete)
+				{
+					if (!FMath::IsFinite(RefValue) || RefValue != OtherValue) { return false; }
+					continue;
+				}
 				// 冲量界（LastMax*）随步内法向载荷微变，采用绝对容差加 2% 相对容差。
 				const float Allowed = Tolerance
 					+ 0.02f * FMath::Max(FMath::Abs(RefValue), FMath::Abs(OtherValue));
@@ -1144,7 +1171,7 @@ namespace
 		int32 RequestedVehicles = 16;
 	};
 
-	/** 解析 压力场景命令行覆盖项：-CirrovaStressAll[=N] 与 -CirrovaStressVehicles=N。 */
+	/** 解析压力场景命令行覆盖项：-CirrovaStressAll[=0|1] 与 -CirrovaStressVehicles=N。 */
 	FJoltT110Options JoltT110ParseOptions()
 	{
 		FJoltT110Options Options;

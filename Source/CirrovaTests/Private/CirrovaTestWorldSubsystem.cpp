@@ -13,7 +13,10 @@ bool UCirrovaTestWorldSubsystem::ShouldCreateSubsystem(UObject* Outer) const
 	if (!Super::ShouldCreateSubsystem(Outer)) { return false; }
 
 	FString Spec;
-	return FParse::Value(FCommandLine::Get(), TEXT("CirrovaTest="), Spec) && !Spec.IsEmpty();
+	// 场景列表以逗号分隔，解析时禁用分隔符截断，与 ParseCommandLine 保持一致。
+	if (!FParse::Value(FCommandLine::Get(), TEXT("CirrovaTest="), Spec, false)) { return false; }
+	Spec.TrimStartAndEndInline();
+	return !Spec.IsEmpty();
 }
 
 bool UCirrovaTestWorldSubsystem::DoesSupportWorldType(const EWorldType::Type WorldType) const

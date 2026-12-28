@@ -1453,7 +1453,6 @@ namespace
 				{
 					Config.SuspensionForceEffect = 0.0f;
 				}
-				Vehicle.AddActorToIgnore(Vehicle.GetOwner());
 			};
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, -8.0f), ZeroEffect);
 
@@ -1606,8 +1605,8 @@ namespace
 			{
 				Vehicle.EngineMaxTorque = 1200.0f;
 				Vehicle.WheelConfigs.SetNum(2);
-				Vehicle.WheelConfigs[0].MountLocation = FVector(140.0f, -80.0f, 0.0f);
-				Vehicle.WheelConfigs[1].MountLocation = FVector(-140.0f, -80.0f, 0.0f);
+				Vehicle.WheelConfigs[0].MountLocation = FVector(140.0f, 0.0f, 0.0f);
+				Vehicle.WheelConfigs[1].MountLocation = FVector(-140.0f, 0.0f, 0.0f);
 				Vehicle.DriveLayout = ECirrovaDriveLayout::AWD;
 			};
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, -12.0f), TwoWheel);
@@ -2209,7 +2208,7 @@ namespace
 			if (!bRunningChecked && Elapsed >= 0.5f + 0.3f)
 			{
 				bRunningChecked = true;
-				AddCheck(Ignition->IsIgniting() || Ignition->IsRunning(), TEXT("点火中状态异常"));
+				AddCheck(Ignition->IsIgniting(), TEXT("点火中状态异常"));
 				AddCheck(LatestSpeedMps(Harness, 0) < 0.05f, TEXT("点火中车辆移动"));
 			}
 			if (!bRunningChecked2 && Elapsed >= 0.5f + 0.75f)
@@ -2285,10 +2284,7 @@ namespace
 			Complete(TEXT("Socket 列表/变换/未知名称/不支持空间验证通过"));
 		}
 
-		void OnTick(FCirrovaTestHarness&, float) override
-		{
-			if (Elapsed >= 0.2f) { Complete(TEXT("Socket 验证通过")); }
-		}
+		void OnTick(FCirrovaTestHarness&, float) override {}
 	};
 
 #pragma endregion
@@ -2352,7 +2348,9 @@ namespace
 			AddMetric(TEXT("vehicle_0_30_complete"), To30Result.bComplete ? 1.0 : 0.0);
 			AddMetric(TEXT("vehicle_0_30_time"), To30Result.TimeSeconds);
 			AddMetric(TEXT("vehicle_speed"), LatestSpeedMps(Harness, 0));
-			AddCheck(Vehicle->GetPerformanceMeasure().GetQuarterMile().TimeSeconds >= 0.0f, TEXT("性能测量距离非法"));
+			const CirrovaEngine::FCirrovaPerformanceMeasureResult QuarterMile = Vehicle->GetPerformanceMeasure().GetQuarterMile();
+			AddMetric(TEXT("vehicle_quarter_mile_m"), QuarterMile.DistanceM);
+			AddCheck(FMath::IsFinite(QuarterMile.DistanceM) && QuarterMile.DistanceM > 0.0f, TEXT("性能测量距离非法"));
 			AddCheck(To30Result.bComplete && To30Result.TimeSeconds > 0.1f, TEXT("组件性能测量未完成或时间异常"));
 			Vehicle->ResetPerformanceMeasure();
 			AddCheck(!Vehicle->GetPerformanceMeasure().GetZeroTo30Mph().bComplete, TEXT("性能测量重置失败"));
@@ -2392,11 +2390,20 @@ namespace
 
 			FString Error;
 			int32 Rejected = 0;
+			const int32 WheelsBefore = Vehicle->GetWheelStates().Num();
 			auto ExpectReject = [&](const TCHAR* Label, TFunctionRef<void()> Mutate, TFunctionRef<void()> Restore)
 			{
 				Mutate();
+				Error.Reset();
 				const bool bRejected = !Vehicle->TryRebuildTopology(Error);
-				if (bRejected) { ++Rejected; }
+				if (bRejected)
+				{
+					++Rejected;
+					AddCheck(!Error.IsEmpty(), FString::Printf(TEXT("%s 拒绝未返回错误信息"), Label));
+					AddCheck(Vehicle->GetWheelStates().Num() == WheelsBefore,
+						FString::Printf(TEXT("%s 拒绝后改变了旧拓扑（轮数 %d -> %d）"),
+							Label, WheelsBefore, Vehicle->GetWheelStates().Num()));
+				}
 				else { AddFailure(FString::Printf(TEXT("非法配置未被拒绝：%s"), Label)); }
 				Restore();
 			};

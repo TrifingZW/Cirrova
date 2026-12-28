@@ -238,6 +238,9 @@ namespace
 			AddMetric(TEXT("v2_invalidated_after"), T2.PredictionInvalidatedCount);
 			AddMetric(TEXT("v2_skipped_before"), SkippedBefore);
 			AddMetric(TEXT("v2_skipped_after"), T2.SkippedNoContactCount);
+			AddCheck(T2.PredictionInvalidatedCount > InvalidatedBefore,
+				FString::Printf(TEXT("v2 动态地面移除后预测失效计数未增长（%d -> %d）"),
+					InvalidatedBefore, T2.PredictionInvalidatedCount));
 			Complete(TEXT("接触 LOD 动态地面接触/移除/间隔 0 预测稳定通过"));
 		}
 
@@ -828,6 +831,7 @@ namespace
 						bFront ? TiltWheelBaseHalfCm : -TiltWheelBaseHalfCm,
 						(WheelIndex % 2 == 0) ? -TiltTrackHalfCm : TiltTrackHalfCm,
 						0.0f);
+					// FCirrovaWheelConfig::Radius 以厘米为单位。
 					Config.Radius = bFront ? FrontRadiusCm : RearRadiusCm;
 					Config.SpringMode = ECirrovaSuspensionSpringMode::RawStiffnessDamping;
 					Config.SuspensionStiffness = TiltStiffness;

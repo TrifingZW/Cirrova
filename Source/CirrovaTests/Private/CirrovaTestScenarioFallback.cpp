@@ -31,9 +31,9 @@ namespace
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Flat, 0.5f, 20.0f), FallbackSetup);
 			Harness.SetVehicleLabel(1, TEXT("fallback_drop_0_5"));
 
-			// v2 侧向斜坡（25°）。
+			// v2 侧向斜坡（25°）。测试平面与斜坡各占 200 m 宽，中心需间隔超过两倍半宽避免重叠。
 			const FTransform Slope = Harness.MakeSlopedGround(
-				Harness.GetTestOrigin() + FVector(0.0f, 6000.0f, 0.0f),
+				Harness.GetTestOrigin() + FVector(0.0f, 30000.0f, 0.0f),
 				25.0f,
 				0.0f
 			);
