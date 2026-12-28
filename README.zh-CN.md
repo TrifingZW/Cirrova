@@ -264,6 +264,8 @@ Cirrova 遵循一条设计公理（Axiom）：**一套仿真法则应能驱动�
 
 **开发者为模块赋予行为，运行时为行为提供执行机制。**
 
+延伸阅读：[API 人体工程学](Docs/api-ergonomics.md) · [实施方案与验收标准](Docs/Plans/API-Ergonomics.md)
+
 ## 特性
 
 - **端口图容器**（`CirrovaContainer`）：端口带有物理域、方向与连接容量；节点、端口与边使用世代 ID；支持连接校验、脏标记与运行时拓扑修改。域包括 `Rotational1D`、`Spatial6DoF` 与 `SignalScalar`。尚未实现流体/燃料域。

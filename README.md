@@ -265,6 +265,8 @@ All three levels share the same contracts. As long as those contracts remain com
 
 **Developers give modules their behaviors. The runtime provides the mechanisms to execute them.**
 
+Further reading (in Chinese): [API ergonomics](Docs/api-ergonomics.md) · [Implementation plan and acceptance criteria](Docs/Plans/API-Ergonomics.md)
+
 ## Features
 
 - **Port graph container** (`CirrovaContainer`): typed ports with physical domain, direction and connection capacity; generational node, port and edge IDs; connection validation; dirty tracking and dynamic topology edits. The domains are `Rotational1D`, `Spatial6DoF` and `SignalScalar`. Fluid and fuel domains are not implemented.
