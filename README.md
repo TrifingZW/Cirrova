@@ -12,19 +12,157 @@ English | [简体中文](README.zh-CN.md)
 
 ## About
 
-Cirrova is a C++ vehicle simulation plugin for Unreal Engine 5. It describes vehicle structure with a typed multi-domain port graph, solves the 1D drivetrain and implements tire and suspension models, and builds the vehicle dynamics on Chaos through its contact queries, constraint system and rigid-body integration.
+Cirrova is a C++ vehicle simulation plugin for Unreal Engine 5. It describes vehicle topology with a programmable, fine-grained, typed multi-domain port graph. Cirrova solves the 1D drivetrain and models tires and suspension. Chaos handles contact queries, constraint solving and rigid-body integration.
 
-Cirrova began as the Unreal Engine 5 implementation of liminal; the port graph container and simulation runtime formerly provided by liminal are now maintained in this repository, the plugin has no runtime dependency on liminal, and liminal is frozen.
+Tire friction and brake torque enter the Chaos solver as constraint rows. Suspension uses native Chaos suspension constraints. Force-based fallbacks remain available for tires and suspension. The [Vehicle Physics Routes Report](Docs/vehicle-physics-routes.md) compares these approaches.
 
-The comparison of vehicle simulation routes and their trade-offs is in the [Vehicle Physics Routes Report](Docs/vehicle-physics-routes.md). Cirrova follows Route 2, in-solver constraints (impulse-driven): tire friction and brake torque enter the Chaos solver as constraint rows, and suspension uses native Chaos suspension constraints. Route 1, force application, remains as the fallback path.
+Cirrova began as the Unreal Engine 5 implementation of liminal. This repository now maintains the port graph container and simulation runtime. Cirrova no longer depends on liminal, which is frozen.
 
 ## Philosophy
 
-A vehicle is not constrained to a fixed car topology. It is an assembly of units and modules connected by a typed multi-domain port graph: chassis, wheels and suspension are units; tracks, propellers, thrusters, lift surfaces and theme-specific parts can be units or modules as well. The graph records which parts are connected and what relationship they share; it does not enumerate vehicle types. A standard car is one preset assembled from the same graph, not a separate code path.
+Cirrova rests on a design axiom: **a single set of simulation rules should drive vehicles its authors never imagined.** Animation Blueprints offer a way to reconcile two demands: the same logic must work across different forms and still drive each part precisely. Cirrova's **Typed Role Contract** separates a part's logical identity from its concrete representation. A role names a responsibility. Its type specifies the capabilities required to fulfill it and the results it exposes. Reusing vehicle logic therefore requires compatible contracts, not identical assemblies.
 
-Composition and solving are separated by coupling boundary. Relationships that must be solved together to share state, conserve energy or compete for a constraint (drivetrain speed and torque balance, friction and lockup, hard kinematic constraints) go to centralized solvers: the 1D solver in `CirrovaContainer` and Chaos constraints in the Unreal runtime. Parts that can be evaluated independently and applied as effects are distributed modules: fireworks, thrusters, balloons and umbrellas keep their own state and submit forces, torques or shaft torque through the command buffer. Relationships that only carry information use the signal domain and control graph. The graph remains the single source of truth for composition and relationships, and connections determine execution: a module connected to a shaft enters the 1D solve; the same module connected only to a trigger acts as an effector; an unwired module stays inert. Module contracts expose ports, capabilities and execution modes; the compiler selects a mode from actual connections and host capabilities, and module-originated physical changes pass through a single command buffer.
+A role defines a part's responsibilities. A shaft-driven propeller illustrates the three dimensions Cirrova uses to describe how that part contributes to the vehicle's behavior:
 
-New themes extend vehicles by adding units, modules or effectors with new ports and modes, not by adding branches to a central vehicle class or raising numbers. Theme-specific rules stay inside their module executors and do not alter core semantics.
+| **Topology** | **Physical execution** | **Presentation outputs** |
+| :--- | :--- | :--- |
+| What is the part coupled to? | What physical effects result from that coupling? | Which results can the presentation layer read? |
+| The propeller connects to the drivetrain through its shaft port. | The propeller produces thrust based on shaft speed and can feed a resisting torque back to the shaft. | Blade animation, sound and instruments can all read the same shaft speed. |
+
+Producing thrust is the propeller's role as an **effector**. An **executor** implements that behavior at runtime. Rewiring the ports lets the same executor switch from shaft drive to signal drive, removing the load on the shaft. Changing presentation bindings has no such effect: no matter how many targets read shaft speed, none adds a load.
+
+A stable contract leaves room for behavior to vary with the assembly, inputs and environment. Assemblies share the rules of interaction, while the behavior of the whole vehicle **emerges** from local interactions and shared constraints. For developers, the benefit is **locality of change**, Cirrova's measure of API ergonomics: as long as the contract holds, replacing an assembly requires no rewrite of the logic, and restructuring the internal graph requires no changes to existing bindings.
+
+## Use cases
+
+- If you just want to build a conventional vehicle, you should use Cirrova instead of ChaosVehicles. Cirrova simulates vehicle dynamics through constraints directly in the native Chaos solver for a more tactile driving experience. It also gives you a cleaner, simpler way to configure your vehicle.
+- If you want to build a vehicle from modular parts, you have even more reason to use Cirrova. Compared with ChaosModularVehicle, Cirrova gives you more freedom to combine modules and lets you add as many new module types as you like.
+- If you want to go beyond modular assembly and freely define how the modules connect, Cirrova is your only choice. Cirrova describes vehicle topology with a **programmable, fine-grained, typed multi-domain port graph**, giving you control over connections between modules down to individual ports.
+- If you’re a thinker looking for a more modern vehicle system with a deeper design philosophy, you should still choose Cirrova. Cirrova follows a design axiom: **a single set of simulation rules should drive vehicles its authors never imagined.** Its approach to API ergonomics also aligns with **emergentism**.
+
+## Cirrova in practice
+
+**The Actor Blueprint defines the assembly. The Vehicle Blueprint defines its behavior.** In an ordinary Actor Blueprint, assemble the vehicle from mesh components, add `UCirrovaVehicleComponent`, assign a Vehicle Blueprint and bind its roles. The Vehicle Blueprint contains the port graph, control logic and reusable presentation rules. Each Actor supplies its own mounting geometry and bindings.
+
+Consider two four-wheel vehicles with rear-mounted propellers. Both share one Vehicle Blueprint:
+
+```text
+                 Vehicle Blueprint: 4WD and propeller drive
+                                      │
+                             Typed Role Contract
+                                      │
+                 ┌────────────────────┴────────────────────┐
+                 ▼                                         ▼
+            Off-roader                                  Hauler
+  Short wheelbase, exposed shaft            Long wheelbase, enclosed shaft
+        One exhaust outlet                        Two exhaust outlets
+```
+
+### Bind parts by role
+
+An Animation Blueprint addresses parts by bone name. Ordinary mesh components have no shared skeleton. The **Typed Role Contract** gives them a common vocabulary. The Vehicle Blueprint declares each role and its type. The Actor supplies mounting references and presentation targets in the Cirrova component's binding table.
+
+For the front-left wheel, `FrontLeft` is the role name and `Wheel` is its type. Arrows point to the receiver of each value.
+
+```text
+                               Chassis socket
+                                      │  Suspension mount pose
+                                      ▼
+                          ┌───────────────────────┐
+                          │   FrontLeft : Wheel   │
+                          └───────────┬───────────┘
+            ┌─────────────────────────┼─────────────────────────┐
+            ▼                         ▼                         ▼
+ Travel, steering angle    Travel, steering angle    Contact flag and point
+     and spin angle                   │                  and slip ratio
+            ▼                         ▼                         ▼
+        Tire mesh            Brake caliper mesh            Dust effect
+```
+
+The tire and caliper rise and steer together. Only the tire spins. Dust emission stops when the wheel leaves the ground, even if it keeps spinning. One role can drive several targets without a custom mesh subclass or a component hierarchy that mirrors the simulation graph.
+
+The binding identifies each component's purpose. Component tags can suggest matches. The Cirrova component checks types and counts for each role and reports missing or ambiguous required bindings. Omitting an optional presentation target does not affect the solve.
+
+### Connect power and control ports
+
+The scene tree determines where the blades attach. The port graph determines what drives the propeller. Here, the engine drives both the wheels and the propeller through a power take-off (PTO).
+
+```text
+                  ┌──▶ Clutch ──▶ Gearbox ──▶ Differential ──▶ Wheels
+                  │
+Engine ──▶ PTO ───┤
+                  │
+                  └──▶ Pto1 ──▶ Propeller.Shaft
+```
+
+The built-in propeller accepts two mutually exclusive wiring patterns. The compiler selects the execution mode from the connected ports and host capabilities.
+
+```text
+Signal drive · SignalScalar
+
+[ Control signal ] ───────────────▶ [ Propeller.Trigger ]
+
+Shaft drive · Rotational1D
+
+┌──────────┐                        ┌───────────────────┐
+│          ├─── Angular velocity ──▶│                   │
+│   Pto1   │                        │  Propeller.Shaft  │
+│          │◀──── Load torque ──────┤                   │
+└──────────┘                        └───────────────────┘
+```
+
+With only `Trigger` connected, the propeller produces constant thrust when triggered and places no load on the shaft. With only `Shaft` connected, thrust varies with shaft speed and the propeller can feed a resisting torque back to that same shaft. **Reading speed transfers information. Applying a resisting torque draws power from the rotating shaft.**
+
+### Distinguish thrust from shaft load
+
+Both modes use the `FPropellerModule` executor. In signal drive, the module acts solely as an effector. In shaft drive, it also participates in the 1D drivetrain solve. The executor computes thrust and load torque on the physics thread and submits both through a single command buffer. The runtime routes each command to its destination.
+
+```text
+                            PTO angular velocity
+                                      │
+                                      ▼
+                         FPropellerModule::PreSolve
+                                      │
+                 ┌────────────────────┴────────────────────┐
+                 ▼                                         ▼
+   Thrust and application point                       Load torque
+             AddForce                               AddShaftTorque
+                 │                                         │
+                 ▼                                         ▼
+       ┌─────────────────────────────────────────────────────────────┐
+       │                    FCirrovaCommandBuffer                    │
+       └─────────┬─────────────────────────────────────────┬─────────┘
+                 ▼                                         ▼
+        Chaos chassis body                            Shaft port
+                 │                                         │
+                 ▼                                         ▼
+          Vehicle motion                          1D drivetrain solve
+```
+
+The command buffer is the common interface for physical actions by modules. The graph has no general force output port. Tire friction and brake lockup must be solved together, whereas propeller thrust can be computed independently and applied as an external force. The propeller model computes thrust and load separately. With a zero load coefficient, it can produce thrust without drawing shaft power.
+
+### Map simulation results to presentation
+
+The physics thread publishes a read-only snapshot after the solve. On the game thread, the Cirrova component reads results by role and applies presentation rules defined in Blueprint or C++. **Physics commands request actions. Simulation outputs describe results.** Reading a thrust value does not apply the force again.
+
+```text
+                     Physics thread: simulation results
+                                      │  Read-only output snapshot
+                                      ▼
+              Game thread: role bindings and presentation rules
+                                      │
+            ┌─────────────────────────┼───────────────────┬─────────────┐
+            ▼                         ▼                   ▼             ▼
+     Propeller speed            Engine speed          Throttle     Bottom-out
+         (rad/s)                    (RPM)                 │             │
+     ┌──────┴──────┐           ┌──────┴──────┐            │             │
+     ▼             ▼           ▼             ▼            ▼             ▼
+ Integrate     Magnitude   Normalize    Dial scale     Niagara      One pulse
+     ▼             ▼           ▼             ▼            ▼             ▼
+Blade spin       Pitch   Engine audio   Tachometer   Exhaust FX      Rumble
+```
+
+The hauler can omit the driveshaft animation and use the same throttle value for both exhaust outlets. To change the appearance of the blades, replace the visual binding. To move the point of thrust, adjust the mount pose. To change what powers the propeller, rewire the ports.
 
 ## Features
 
