@@ -1713,3 +1713,14 @@ int32 FCirrovaControlGraph::GetNodeCount() const
 {
 	return Impl ? Impl->Nodes.Num() : 0;
 }
+
+FName CirrovaControlGraph::CanonicalParameterName(const FName Type, const FName Operation, const FName Parameter)
+{
+	const FControlOp* Op = GetControlOpRegistry().Find(Type, Operation);
+	if (!Op) { return Parameter; }
+	for (const FControlParam& Param : Op->Parameters)
+	{
+		if (Param.Name == Parameter) { return Param.Name; }
+	}
+	return Parameter;
+}

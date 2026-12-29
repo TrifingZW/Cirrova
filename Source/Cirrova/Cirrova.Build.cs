@@ -26,6 +26,8 @@ public class Cirrova : ModuleRules
 
 				// 控制图文档的严格 JSON 读写。
 				"Json",
+				// 定义规范快照 JSON 往返（持久化验证）。
+				"JsonUtilities",
 
 				// 物理线程回调、Chaos 粒子与物理对象查询接口。
 				"Chaos",

@@ -36,6 +36,9 @@ namespace CirrovaControlGraph
 	extern CIRROVA_API const FName PortA;
 	extern CIRROVA_API const FName PortB;
 	extern CIRROVA_API const FName PortC;
+
+	/** 按节点类型/运算返回规范大小写的参数名；未知参数原样返回。 */
+	CIRROVA_API FName CanonicalParameterName(FName Type, FName Operation, FName Parameter);
 }
 
 /**
