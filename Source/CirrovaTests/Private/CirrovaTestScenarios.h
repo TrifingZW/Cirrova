@@ -82,4 +82,20 @@ namespace CirrovaTest
 	TUniquePtr<FCirrovaTestScenario> CreateJoltScenarioPart1(const FString& Name);
 	TUniquePtr<FCirrovaTestScenario> CreateJoltScenarioPart2(const FString& Name);
 	TUniquePtr<FCirrovaTestScenario> CreateCoreSelfTestScenario();
+	TUniquePtr<FCirrovaTestScenario> CreateLegacyBaselineScenario();
+	TUniquePtr<FCirrovaTestScenario> CreateDefinitionScenario(const FString& Name);
+	TUniquePtr<FCirrovaTestScenario> CreateDefinitionSharingScenario(const FString& Name);
+	TUniquePtr<FCirrovaTestScenario> CreateDefinitionGraphScenario(const FString& Name);
+	TUniquePtr<FCirrovaTestScenario> CreatePresentationScenario(const FString& Name);
+	TUniquePtr<FCirrovaTestScenario> CreatePresentationSharingScenario(const FString& Name);
+	TUniquePtr<FCirrovaTestScenario> CreateBehaviorScenario(const FString& Name);
+	TUniquePtr<FCirrovaTestScenario> CreatePumpResourceScenario(const FString& Name);
+	TUniquePtr<FCirrovaTestScenario> CreateAuthoringScenario(const FString& Name);
+	TUniquePtr<FCirrovaTestScenario> CreateRuntimeSemanticsScenario(const FString& Name);
+	TUniquePtr<FCirrovaTestScenario> CreatePerformanceScenario(const FString& Name);
+	TUniquePtr<FCirrovaTestScenario> CreateRuntimeStatsScenario(const FString& Name);
+	TUniquePtr<FCirrovaTestScenario> CreateTankStateScenario(const FString& Name);
+	TUniquePtr<FCirrovaTestScenario> CreateLegacyCoverageScenario(const FString& Name);
+	TUniquePtr<FCirrovaTestScenario> CreateRoleScenario(const FString& Name);
+	TUniquePtr<FCirrovaTestScenario> CreateTopologyScenario(const FString& Name);
 }

@@ -2,10 +2,9 @@
 
 #include "CoreMinimal.h"
 #include "CirrovaTestHarness.h"
+#include "CirrovaTestScenarios.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "CirrovaTestWorldSubsystem.generated.h"
-
-class FCirrovaTestScenario;
 
 /**
  * 自动化测试世界子系统。

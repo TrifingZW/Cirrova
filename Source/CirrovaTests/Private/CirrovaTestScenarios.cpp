@@ -193,6 +193,44 @@ void CirrovaTest::GetScenarioNames(TArray<FString>& OutNames)
 		TEXT("T111"),
 		TEXT("T112"),
 		TEXT("T113"),
+		TEXT("T114"),
+		TEXT("T117"),
+		TEXT("T118"),
+		TEXT("T119"),
+		TEXT("T120"),
+		TEXT("T121"),
+		TEXT("T122"),
+		TEXT("T123"),
+		TEXT("T124"),
+		TEXT("T125"),
+		TEXT("T126"),
+		TEXT("T127"),
+		TEXT("T128"),
+		TEXT("T129"),
+		TEXT("T130"),
+		TEXT("T131"),
+		TEXT("T132"),
+		TEXT("T133"),
+		TEXT("T134"),
+		TEXT("T135"),
+		TEXT("T136"),
+		TEXT("T137"),
+		TEXT("T138"),
+		TEXT("T139"),
+		TEXT("T140"),
+		TEXT("T141"),
+		TEXT("T142"),
+		TEXT("T143"),
+		TEXT("T144"),
+		TEXT("T145"),
+		TEXT("T146"),
+		TEXT("T147"),
+		TEXT("T148"),
+		TEXT("T149"),
+		TEXT("T150"),
+		TEXT("T151"),
+		TEXT("T115"),
+		TEXT("T116"),
 		TEXT("CORE")
 	};
 }
@@ -207,6 +245,22 @@ bool CirrovaTest::IsKnownScenario(const FString& Name)
 TUniquePtr<FCirrovaTestScenario> CirrovaTest::CreateScenario(const FString& Name)
 {
 	if (Name == TEXT("CORE")) { return CreateCoreSelfTestScenario(); }
+	if (Name == TEXT("T114")) { return CreateLegacyBaselineScenario(); }
+	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateDefinitionScenario(Name)) { return Scenario; }
+	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateDefinitionSharingScenario(Name)) { return Scenario; }
+	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateDefinitionGraphScenario(Name)) { return Scenario; }
+	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreatePresentationScenario(Name)) { return Scenario; }
+	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreatePresentationSharingScenario(Name)) { return Scenario; }
+	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateBehaviorScenario(Name)) { return Scenario; }
+	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreatePumpResourceScenario(Name)) { return Scenario; }
+	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateAuthoringScenario(Name)) { return Scenario; }
+	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateRuntimeSemanticsScenario(Name)) { return Scenario; }
+	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreatePerformanceScenario(Name)) { return Scenario; }
+	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateRuntimeStatsScenario(Name)) { return Scenario; }
+	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateTankStateScenario(Name)) { return Scenario; }
+	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateLegacyCoverageScenario(Name)) { return Scenario; }
+	if (Name == TEXT("T115") || Name == TEXT("T116")) { return CreateRoleScenario(Name); }
+	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateTopologyScenario(Name)) { return Scenario; }
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateStaticScenario(Name)) { return Scenario; }
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateSlopeScenario(Name)) { return Scenario; }
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateDrivetrainScenario(Name)) { return Scenario; }
