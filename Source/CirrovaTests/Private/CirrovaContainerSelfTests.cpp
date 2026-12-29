@@ -1515,6 +1515,72 @@ static void TestDisconnectedModule()
 	}
 }
 
+static void TestTopologyCompileDiagnostics()
+{
+	// Capability-gated mode: capabilities 0 reports UnknownCapability with missing bits
+	{
+		FGraph Graph;
+		auto Source = Graph.AddNode(std::make_shared<FExternalModule>(FExternalModule::WithMetadata(
+			0, 7000, EExecutionClass::Signal,
+			std::vector<FPortDescriptor>{Desc("out", EDomain::SignalScalar, EDirection::Output)})));
+		FExecutionModeDesc Mode;
+		Mode.ModeId = 11;
+		Mode.ClassMask = ExecutionClassBit(EExecutionClass::Effector);
+		Mode.RequiredCapabilities = 1ULL << 0;
+		Mode.RequiredPorts = {0};
+		auto Module = Graph.AddNode(std::make_shared<FExternalModule>(FExternalModule::WithMetadataAndModes(
+			3001, 7001, EExecutionClass::Effector,
+			std::vector<FPortDescriptor>{Desc("signal", EDomain::SignalScalar, EDirection::Input)},
+			std::vector<FExecutionModeDesc>{Mode})));
+		auto SP = PortsOf(Graph, Source);
+		auto MP = PortsOf(Graph, Module);
+		CHECK(Graph.Connect(SP[0], MP[0]));
+
+		FCompiledVehicle Compiled;
+		FCompileError Error;
+		CHECK(!CompileWithCapabilities(Graph, 0, Compiled, &Error));
+		CHECK(Error.Kind == ECompileErrorKind::UnknownCapability);
+		CHECK(Error.MissingCapabilities == (1ULL << 0));
+		CHECK(Error.Node == Module);
+		CHECK(Error.ModuleType == 3001);
+		CHECK(Error.ModeIds.size() == 1);
+		if (Error.ModeIds.size() == 1) { CHECK(Error.ModeIds[0] == 11); }
+		CHECK(!Error.ToString().empty());
+
+		FCompiledVehicle Enabled;
+		FCompileError OkError;
+		CHECK(CompileWithCapabilities(Graph, (1ULL << 0), Enabled, &OkError));
+		CHECK(!OkError.IsError());
+	}
+
+	// Ambiguous mode resolution still reports ModeAmbiguous
+	{
+		FGraph Graph;
+		auto Source = Graph.AddNode(std::make_shared<FExternalModule>(FExternalModule::WithMetadata(
+			0, 7100, EExecutionClass::Signal,
+			std::vector<FPortDescriptor>{Desc("out", EDomain::SignalScalar, EDirection::Output)})));
+		FExecutionModeDesc ModeA;
+		ModeA.ModeId = 1;
+		ModeA.ClassMask = ExecutionClassBit(EExecutionClass::Effector);
+		ModeA.RequiredPorts = {0};
+		FExecutionModeDesc ModeB = ModeA;
+		ModeB.ModeId = 2;
+		auto Module = Graph.AddNode(std::make_shared<FExternalModule>(FExternalModule::WithMetadataAndModes(
+			3002, 7101, EExecutionClass::Effector,
+			std::vector<FPortDescriptor>{Desc("signal", EDomain::SignalScalar, EDirection::Input)},
+			std::vector<FExecutionModeDesc>{ModeA, ModeB})));
+		auto SP = PortsOf(Graph, Source);
+		auto MP = PortsOf(Graph, Module);
+		CHECK(Graph.Connect(SP[0], MP[0]));
+
+		FCompiledVehicle Compiled;
+		FCompileError Error;
+		CHECK(!CompileWithCapabilities(Graph, 0, Compiled, &Error));
+		CHECK(Error.Kind == ECompileErrorKind::ModeAmbiguous);
+		CHECK(Error.ModeIds.size() == 2);
+	}
+}
+
 namespace
 {
 	struct FFrictionCombineTestPolicy final : public ICirrovaFrictionCombinePolicy
@@ -5194,6 +5260,7 @@ FCirrovaCoreSelfTestResult RunCirrovaContainerSelfTests()
 	CirrovaSelfTest::TestDrivetrainCurves();
 	CirrovaSelfTest::TestSolverRobustness();
 	CirrovaSelfTest::TestDisconnectedModule();
+	CirrovaSelfTest::TestTopologyCompileDiagnostics();
 	CirrovaSelfTest::TestCurve1D();
 	CirrovaSelfTest::TestSpringModel();
 	CirrovaSelfTest::TestFrictionCombine();
