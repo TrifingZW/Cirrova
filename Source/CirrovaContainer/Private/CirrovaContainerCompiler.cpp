@@ -429,37 +429,56 @@ namespace CirrovaContainer
 			}
 
 			std::vector<const FExecutionModeDesc*> Candidates;
+			std::vector<const FExecutionModeDesc*> CapabilityBlocked;
+			uint64_t MissingCapabilities = 0;
 			for (const FExecutionModeDesc& Mode : Modes)
 			{
-				if ((Mode.RequiredCapabilities & ~Capabilities) != 0) { continue; }
-				bool bOk = true;
+				bool bPortOk = true;
 				for (const uint32_t Port : Mode.RequiredPorts)
 				{
 					if (!ContainsPort(Connected, Port))
 					{
-						bOk = false;
+						bPortOk = false;
 						break;
 					}
 				}
-				if (!bOk) { continue; }
+				if (!bPortOk) { continue; }
 				for (const uint32_t Port : Mode.ForbiddenPorts)
 				{
 					if (ContainsPort(Connected, Port))
 					{
-						bOk = false;
+						bPortOk = false;
 						break;
 					}
 				}
-				if (bOk) { Candidates.push_back(&Mode); }
+				if (!bPortOk) { continue; }
+
+				const uint64_t Missing = Mode.RequiredCapabilities & ~Capabilities;
+				if (Missing != 0)
+				{
+					CapabilityBlocked.push_back(&Mode);
+					MissingCapabilities |= Missing;
+					continue;
+				}
+				Candidates.push_back(&Mode);
 			}
 
 			if (Candidates.empty())
 			{
 				FCompileError Error;
-				Error.Kind = ECompileErrorKind::ModeUnresolved;
 				Error.Node = NodeId;
 				Error.ModuleType = Metadata.ModuleType;
-				for (const FExecutionModeDesc& Mode : Modes) { Error.ModeIds.push_back(Mode.ModeId); }
+				if (!CapabilityBlocked.empty())
+				{
+					Error.Kind = ECompileErrorKind::UnknownCapability;
+					Error.MissingCapabilities = MissingCapabilities;
+					for (const FExecutionModeDesc* Mode : CapabilityBlocked) { Error.ModeIds.push_back(Mode->ModeId); }
+				}
+				else
+				{
+					Error.Kind = ECompileErrorKind::ModeUnresolved;
+					for (const FExecutionModeDesc& Mode : Modes) { Error.ModeIds.push_back(Mode.ModeId); }
+				}
 				return Fail(OutError, std::move(Error));
 			}
 
@@ -615,9 +634,31 @@ namespace CirrovaContainer
 		case ECompileErrorKind::DuplicateStableId:
 			Stream << "稳定 ID " << StableId << " 重复：" << NodeText(First) << " 与 " << NodeText(Second);
 			break;
+		case ECompileErrorKind::UnknownCapability:
+			Stream << "模块执行模式所需宿主能力缺失：" << NodeText(Node) << " 类型 " << ModuleType
+				<< " 缺失能力位 " << MissingCapabilities << " 模式 " << ModeListText(ModeIds);
+			if (!StableKey.empty()) { Stream << " 键 " << StableKey; }
+			break;
+		case ECompileErrorKind::DomainMismatch:
+			Stream << "端口域与边语义不匹配：" << PortListText(Ports);
+			if (!StableKey.empty()) { Stream << " 键 " << StableKey; }
+			break;
+		case ECompileErrorKind::CapacityExceeded:
+			Stream << "端口连接数超过声明容量：" << PortListText(Ports);
+			if (!StableKey.empty()) { Stream << " 键 " << StableKey; }
+			break;
+		case ECompileErrorKind::UnknownPort:
+			Stream << "引用的节点或端口不存在：" << PortListText(Ports) << " " << NodeText(Node);
+			if (!StableKey.empty()) { Stream << " 键 " << StableKey; }
+			break;
 		case ECompileErrorKind::None:
 		default:
 			break;
+		}
+		if (!Detail.empty())
+		{
+			if (Stream.tellp() > 0) { Stream << "；"; }
+			Stream << "详情：" << Detail;
 		}
 		return Stream.str();
 	}

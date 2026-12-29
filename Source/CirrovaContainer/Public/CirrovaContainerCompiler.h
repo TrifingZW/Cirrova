@@ -13,6 +13,14 @@ namespace CirrovaContainer
 		ModeUnresolved,
 		ModeAmbiguous,
 		DuplicateStableId,
+		/** 模块模式所需宿主能力缺失。 */
+		UnknownCapability,
+		/** 端口域与边语义不匹配。 */
+		DomainMismatch,
+		/** 端口连接数超过声明容量或扇出上限。 */
+		CapacityExceeded,
+		/** 引用的节点或端口不存在。 */
+		UnknownPort,
 	};
 
 	/** 拓扑编译失败原因。 */
@@ -26,6 +34,11 @@ namespace CirrovaContainer
 		uint64_t StableId = 0;
 		FNodeId First;
 		FNodeId Second;
+		/** 能力诊断缺失的宿主能力位并集。 */
+		uint64_t MissingCapabilities = 0;
+		/** 稳定节点/端口键，供上层诊断定位。 */
+		std::string StableKey;
+		std::string Detail;
 
 		bool IsError() const { return Kind != ECompileErrorKind::None; }
 		std::string ToString() const;
