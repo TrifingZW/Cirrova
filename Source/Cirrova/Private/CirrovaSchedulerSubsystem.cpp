@@ -205,15 +205,18 @@ bool UCirrovaSchedulerSubsystem::CanRegisterVehicleInternal(
 
 bool UCirrovaSchedulerSubsystem::RegisterVehicle(
 	UCirrovaVehicleComponent* Component,
-	TUniquePtr<FCirrovaVehicleRuntime> Runtime
+	TUniquePtr<FCirrovaVehicleRuntime> Runtime,
+	int32* OutVehicleId
 )
 {
+	if (OutVehicleId) { *OutVehicleId = INDEX_NONE; }
 	if (!CanRegisterVehicleInternal(Component, Runtime.Get(), false)) { return false; }
 
 	FRegisteredVehicle& Entry = Vehicles.AddDefaulted_GetRef();
 	Entry.Component = Component;
 	Entry.Runtime = MoveTemp(Runtime);
 	Entry.Id = NextVehicleId++;
+	if (OutVehicleId) { *OutVehicleId = Entry.Id; }
 
 	// 约束创建依赖物理对象与场景写锁，必须在游戏线程、注册成功后执行。
 	Component->InitializeSuspensionConstraints(*Entry.Runtime);
@@ -387,14 +390,23 @@ void UCirrovaSchedulerSubsystem::OnPhysScenePreTick(const float DeltaTime)
 	Input->StabilityConstraints = StabilityConstraints.Get();
 	Input->Vehicles.Reserve(Vehicles.Num());
 
+	// 生产者可能重入注册/注销/重建；先固化批次再逐个派发，避免遍历中被修改。
+	TArray<TPair<TWeakObjectPtr<UCirrovaVehicleComponent>, int32>> VehicleSnapshot;
+	VehicleSnapshot.Reserve(Vehicles.Num());
 	for (const FRegisteredVehicle& Entry : Vehicles)
 	{
-		UCirrovaVehicleComponent* Component = Entry.Component.Get();
-		if (!IsValid(Component) || !Entry.Runtime) { continue; }
+		VehicleSnapshot.Emplace(Entry.Component, Entry.Id);
+	}
+	for (const TPair<TWeakObjectPtr<UCirrovaVehicleComponent>, int32>& SnapshotEntry : VehicleSnapshot)
+	{
+		UCirrovaVehicleComponent* Component = SnapshotEntry.Key.Get();
+		if (!IsValid(Component)) { continue; }
+		FRegisteredVehicle* Entry = FindEntry(SnapshotEntry.Value);
+		if (!Entry || Entry->Component.Get() != Component || !Entry->Runtime) { continue; }
 
 		FCirrovaVehicleAsyncInput& VehicleInput = Input->Vehicles.AddDefaulted_GetRef();
-		VehicleInput.VehicleId = Entry.Id;
-		VehicleInput.Runtime = Entry.Runtime.Get();
+		VehicleInput.VehicleId = Entry->Id;
+		VehicleInput.Runtime = Entry->Runtime.Get();
 		// 由组件发布配对的计划与电平；注册后 GT 不再读取 Runtime->Graph。
 		// DeltaTime 为 Chaos 物理预步进步长（秒）。
 		Component->ProduceAsyncInput(VehicleInput, DeltaTime);

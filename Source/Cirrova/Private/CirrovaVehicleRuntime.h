@@ -9,6 +9,7 @@
 #include "CirrovaCommandBuffer.h"
 #include "CirrovaDrivetrainRuntime.h"
 #include "CirrovaModule.h"
+#include "CirrovaVehicleTopology.h"
 #include "CirrovaTypes.h"
 #include "CirrovaVehicleConfig.h"
 #include "CirrovaVehicleInput.h"
@@ -33,6 +34,25 @@ struct FCirrovaEngineBrakingRuntimePoint
 
 /** 物理线程网络桥运行态前置声明。 */
 struct FCirrovaNetworkBridge;
+
+/** 单个动力源运行态：稳定标识与端口绑定（支持多源，不取第一个匹配）。 */
+struct FCirrovaPowerSourceRuntime
+{
+	FName NodeStableId;
+	FName Role;
+	bool bMotor = false;
+	CirrovaContainer::FPortId ShaftPort;
+	CirrovaContainer::FPortId ThrottlePort;
+};
+
+/** 模块命名端口绑定：声明顺序槽位与连接状态。 */
+struct FCirrovaBoundModulePort
+{
+	FName Name;
+	int32 Slot = INDEX_NONE;
+	CirrovaContainer::FPortId Port;
+	bool bConnected = false;
+};
 
 /** 单条履带运行态（物理线程）。 */
 struct FCirrovaTrackRuntime
@@ -583,9 +603,14 @@ struct FCirrovaBoundEffector
 	// 编译计划解析出的模式与类别掩码；未声明显式模式时均为 0。
 	uint32 ResolvedModeId = 0;
 	uint32 ResolvedClassMask = 0;
-	// 模块的轴端口与锚点连接状态；未连接时不读写轴。
+	// 旧单轴别名：指向首个已连接的旋转端口；多轴模块用 ShaftBindings。
 	CirrovaContainer::FPortId ShaftPort;
 	bool bShaftConnected = false;
+	// 按声明顺序保存的旋转端口绑定；槽位即模块端口声明索引。
+	TArray<FCirrovaBoundModulePort> ShaftBindings;
+	// 全部命名输出/输入标量端口绑定；按端口声明顺序。
+	TArray<FCirrovaBoundModulePort> TriggerBindings;
+	TArray<FCirrovaModuleOutputSchema> OutputSchemas;
 	// 配置稳定标识与类型（输出快照用）。
 	int64 StableId = 0;
 	FName TypeId = NAME_None;
@@ -602,6 +627,11 @@ struct FCirrovaModulePlan
 	uint64 Revision = 0;
 	TArray<FCirrovaBoundEffector> Effectors;
 	TArray<CirrovaContainer::FPortId> TriggerSourcePorts;
+	// PT 只接收必要的数值采样描述；GT 计划保存在装配层按修订索引。
+	TArray<FCirrovaPtSampleBinding> PtSampleBindings;
+	uint64 LayoutId = 0;
+	// 编译时宿主能力位，供 PT 模块上下文判断轴负载/采样能力。
+	uint64 HostCapabilities = 0;
 };
 
 /** 模块输出快照（供 GT 表现/调试）。 */
@@ -613,6 +643,8 @@ struct FCirrovaModuleOutput
 	bool bTriggered = false;
 	float TriggerLevel = 0.0f;
 	FCirrovaModuleAnimationState AnimationState;
+	TArray<FCirrovaModuleOutputValue> Outputs;
+	bool bOutputsValid = true;
 	FString DebugString;
 };
 
@@ -656,6 +688,9 @@ struct FCirrovaVehicleRuntime
 	FCirrovaCommandBuffer CommandBuffer;
 
 	TArray<FCirrovaWheelRuntime> Wheels;
+
+	// 当前轮布局标识：由有序 (StableId, ConfigIndex) 计算，随计划构建固定。
+	uint64 WheelLayoutId = 0;
 
 	// 不可变解析设置（GT 构建后共享；PT 只读）。
 	TSharedPtr<const FCirrovaResolvedVehicleSettings> ResolvedSettings;
@@ -876,8 +911,16 @@ struct FCirrovaVehicleRuntime
 
 	CirrovaContainer::FPortId ThrottleSignalPort;
 	CirrovaContainer::FPortId GearSignalPort;
+	// 主仪表轴端口：单源自动解析，多源必须显式声明主源，禁止取第一个匹配项。
 	CirrovaContainer::FPortId EngineShaftPort;
 	CirrovaContainer::FPortId ClutchEngagePort;
+	// 全部动力源及其端口；ThrottleSignalPorts 向所有动力源油门口写输入。
+	TArray<FCirrovaPowerSourceRuntime> PowerSources;
+	TArray<CirrovaContainer::FPortId> ThrottleSignalPorts;
+	// 无变速箱时由容器单元直接响应油门，不叠加传动模型注入扭矩。
+	bool bDrivetrainTorqueInjectionEnabled = true;
+	// 每步/每子步宿主实际施加到各效应器轴的非零负载标记（与 Graph->Effectors 同序）。
+	TArray<uint8> EffectorShaftLoadApplied;
 
 #pragma region 扩展运行态
 
@@ -1121,6 +1164,10 @@ struct FCirrovaWheelOutput
 	float ForceApplicationPointY = 0.0f;
 	float ForceApplicationPointZ = 0.0f;
 
+	// 轮身份与自由长度（只追加）：供只读角色观测绑定额定布局。
+	int32 StableId = -1;
+	float RestLength = 0.0f;
+
 #pragma endregion
 };
 
@@ -1143,6 +1190,7 @@ struct FCirrovaVehicleOutput
 {
 	int32 VehicleId = INDEX_NONE;
 	uint64 ModuleRevision = 0;
+	uint64 WheelLayoutId = 0;
 	bool bGrounded = false;
 	bool bSubstepBudgetExceeded = false;
 	bool bTireConstraintCoupling = false;
@@ -1232,6 +1280,15 @@ struct FCirrovaVehicleOutput
 	FVector LeanTargetWorld = FVector(0.0f, 0.0f, 1.0f);
 	FVector LeanAssistLinearImpulseNs = FVector::ZeroVector;
 	bool bLeanAssistLinearCompensated = false;
+
+	// 输出帧采样阶段与有效性；步骤覆盖区间由 InternalTime/StepDeltaSeconds 表达。
+	ECirrovaSamplePhase SamplingPhase = ECirrovaSamplePhase::PostSolveResult;
+	bool bValid = true;
+
+	// 拓扑观测样本（按声明顺序，按稳定键读取）；定长内联缓冲避免逐物理步堆分配。
+	static constexpr int32 MaxObservationSamples = 64;
+	FCirrovaObservationSample ObservationSamples[MaxObservationSamples];
+	int32 ObservationCount = 0;
 
 	// 模块输出（按模块配置/效应器顺序）。
 	TArray<FCirrovaModuleOutput> ModuleOutputs;

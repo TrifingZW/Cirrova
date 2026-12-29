@@ -41,7 +41,7 @@
 
 namespace
 {
-	constexpr float MaxSurfaceFriction = 2.0f;
+	constexpr float AdapterMaxSurfaceFriction = 2.0f;
 
 	Chaos::FGeometryParticleHandle* AsGeometry(FCirrovaParticleRef Ref)
 	{
@@ -81,10 +81,10 @@ namespace
 
 	constexpr float MaxConvexCylinderExtentCm = 1.0e7f;
 
-	float SanitizeFriction(const float Value, const float Fallback)
+	float AdapterSanitizeFriction(const float Value, const float Fallback)
 	{
 		if (!FMath::IsFinite(Value) || Value < 0.0f) { return Fallback; }
-		return FMath::Min(Value, MaxSurfaceFriction);
+		return FMath::Min(Value, AdapterMaxSurfaceFriction);
 	}
 
 	float SanitizeNonNegative(const float Value)
@@ -92,12 +92,12 @@ namespace
 		return FMath::IsFinite(Value) ? FMath::Max(Value, 0.0f) : 0.0f;
 	}
 
-	bool IsFiniteVector(const FVector& Vector)
+	bool AdapterIsFiniteVector(const FVector& Vector)
 	{
 		return FMath::IsFinite(Vector.X) && FMath::IsFinite(Vector.Y) && FMath::IsFinite(Vector.Z);
 	}
 
-	bool IsFiniteQuat(const FQuat& Rotation)
+	bool AdapterIsFiniteQuat(const FQuat& Rotation)
 	{
 		return FMath::IsFinite(Rotation.X) && FMath::IsFinite(Rotation.Y)
 			&& FMath::IsFinite(Rotation.Z) && FMath::IsFinite(Rotation.W);
@@ -390,37 +390,37 @@ FVector FCirrovaPhysicsAdapter::GetParticleWorldPoint(FCirrovaParticleRef Partic
 void FCirrovaPhysicsAdapter::SetParticleLocation(FCirrovaParticleRef Particle, const FVector& Location)
 {
 	Chaos::FPBDRigidParticleHandle* Rigid = AsRigid(Particle);
-	if (Rigid && IsFiniteVector(Location)) { Rigid->SetX(Chaos::FVec3(Location)); }
+	if (Rigid && AdapterIsFiniteVector(Location)) { Rigid->SetX(Chaos::FVec3(Location)); }
 }
 
 void FCirrovaPhysicsAdapter::SetParticleRotation(FCirrovaParticleRef Particle, const FQuat& Rotation)
 {
 	Chaos::FPBDRigidParticleHandle* Rigid = AsRigid(Particle);
-	if (Rigid && IsFiniteQuat(Rotation)) { Rigid->SetR(Chaos::FRotation3(Rotation)); }
+	if (Rigid && AdapterIsFiniteQuat(Rotation)) { Rigid->SetR(Chaos::FRotation3(Rotation)); }
 }
 
 void FCirrovaPhysicsAdapter::SetParticleLinearVelocity(FCirrovaParticleRef Particle, const FVector& Velocity)
 {
 	Chaos::FPBDRigidParticleHandle* Rigid = AsRigid(Particle);
-	if (Rigid && IsFiniteVector(Velocity)) { Rigid->SetV(Chaos::FVec3(Velocity)); }
+	if (Rigid && AdapterIsFiniteVector(Velocity)) { Rigid->SetV(Chaos::FVec3(Velocity)); }
 }
 
 void FCirrovaPhysicsAdapter::SetParticleAngularVelocity(FCirrovaParticleRef Particle, const FVector& AngularVelocity)
 {
 	Chaos::FPBDRigidParticleHandle* Rigid = AsRigid(Particle);
-	if (Rigid && IsFiniteVector(AngularVelocity)) { Rigid->SetW(Chaos::FVec3(AngularVelocity)); }
+	if (Rigid && AdapterIsFiniteVector(AngularVelocity)) { Rigid->SetW(Chaos::FVec3(AngularVelocity)); }
 }
 
 void FCirrovaPhysicsAdapter::AddParticleForce(FCirrovaParticleRef Particle, const FVector& Force)
 {
 	Chaos::FPBDRigidParticleHandle* Rigid = AsRigid(Particle);
-	if (Rigid && IsFiniteVector(Force)) { Rigid->AddForce(Chaos::FVec3(Force)); }
+	if (Rigid && AdapterIsFiniteVector(Force)) { Rigid->AddForce(Chaos::FVec3(Force)); }
 }
 
 void FCirrovaPhysicsAdapter::AddParticleTorque(FCirrovaParticleRef Particle, const FVector& Torque)
 {
 	Chaos::FPBDRigidParticleHandle* Rigid = AsRigid(Particle);
-	if (Rigid && IsFiniteVector(Torque)) { Rigid->AddTorque(Chaos::FVec3(Torque)); }
+	if (Rigid && AdapterIsFiniteVector(Torque)) { Rigid->AddTorque(Chaos::FVec3(Torque)); }
 }
 
 void FCirrovaPhysicsAdapter::AddParticleForceAtPosition(
@@ -431,7 +431,7 @@ void FCirrovaPhysicsAdapter::AddParticleForceAtPosition(
 )
 {
 	Chaos::FPBDRigidParticleHandle* Rigid = AsRigid(Particle);
-	if (!Rigid || !IsFiniteVector(Force) || !IsFiniteVector(Position) || !IsFiniteVector(CenterOfMassWorld))
+	if (!Rigid || !AdapterIsFiniteVector(Force) || !AdapterIsFiniteVector(Position) || !AdapterIsFiniteVector(CenterOfMassWorld))
 	{
 		return;
 	}
@@ -801,7 +801,7 @@ bool FCirrovaPhysicsAdapter::LineTrace(
 )
 {
 	OutHit = FCirrovaContactHit();
-	if (Objects.IsEmpty() || !IsFiniteVector(Start) || !IsFiniteVector(End)) { return false; }
+	if (Objects.IsEmpty() || !AdapterIsFiniteVector(Start) || !AdapterIsFiniteVector(End)) { return false; }
 
 	const TArrayView<const Chaos::FConstPhysicsObjectHandle> View = BuildObjectView(Objects);
 	if (View.Num() == 0) { return false; }
@@ -826,7 +826,7 @@ bool FCirrovaPhysicsAdapter::SphereSweep(
 {
 	OutHit = FCirrovaContactHit();
 	if (Objects.IsEmpty() || !FMath::IsFinite(RadiusCm) || RadiusCm <= 0.0f
-		|| !IsFiniteVector(StartOrigin) || !IsFiniteVector(EndPosition))
+		|| !AdapterIsFiniteVector(StartOrigin) || !AdapterIsFiniteVector(EndPosition))
 	{
 		return false;
 	}
@@ -868,8 +868,8 @@ bool FCirrovaPhysicsAdapter::ConvexCylinderSweep(
 	OutHit = FCirrovaContactHit();
 	if (Objects.IsEmpty() || !FMath::IsFinite(RadiusCm) || !FMath::IsFinite(HalfHeightCm)
 		|| RadiusCm <= 0.0f || HalfHeightCm <= 0.0f
-		|| !IsFiniteVector(StartTransform.GetLocation()) || !IsFiniteQuat(StartTransform.GetRotation())
-		|| !IsFiniteVector(EndPosition))
+		|| !AdapterIsFiniteVector(StartTransform.GetLocation()) || !AdapterIsFiniteQuat(StartTransform.GetRotation())
+		|| !AdapterIsFiniteVector(EndPosition))
 	{
 		return false;
 	}
@@ -924,8 +924,8 @@ bool FCirrovaPhysicsAdapter::ConvexHullCylinderSweep(
 		bOutDegraded = true;
 		return false;
 	}
-	if (!IsFiniteVector(StartTransform.GetLocation()) || !IsFiniteQuat(StartTransform.GetRotation())
-		|| !IsFiniteVector(EndPosition))
+	if (!AdapterIsFiniteVector(StartTransform.GetLocation()) || !AdapterIsFiniteQuat(StartTransform.GetRotation())
+		|| !AdapterIsFiniteVector(EndPosition))
 	{
 		return false;
 	}
@@ -978,7 +978,7 @@ void FCirrovaPhysicsAdapter::ResolveSurfaceFriction(
 	float& OutStaticFriction
 )
 {
-	const float SafeDefault = SanitizeFriction(DefaultFriction, 1.0f);
+	const float SafeDefault = AdapterSanitizeFriction(DefaultFriction, 1.0f);
 	OutFriction = SafeDefault;
 	OutStaticFriction = SafeDefault;
 	const Chaos::FPerShapeData* Shape = static_cast<const Chaos::FPerShapeData*>(Hit.Shape);
@@ -988,9 +988,9 @@ void FCirrovaPhysicsAdapter::ResolveSurfaceFriction(
 	const Chaos::FChaosPhysicsMaterial* Material = Handle.Get();
 	if (!Material) { return; }
 
-	OutFriction = SanitizeFriction(Material->Friction, SafeDefault);
+	OutFriction = AdapterSanitizeFriction(Material->Friction, SafeDefault);
 	OutStaticFriction = Material->StaticFriction > 0.0f
-		? SanitizeFriction(Material->StaticFriction, OutFriction)
+		? AdapterSanitizeFriction(Material->StaticFriction, OutFriction)
 		: OutFriction;
 	OutStaticFriction = FMath::Max(OutStaticFriction, OutFriction);
 }
@@ -1007,7 +1007,7 @@ bool FCirrovaPhysicsAdapter::CreateSuspensionConstraint(
 {
 	OutConstraint = FCirrovaSuspensionConstraintRef();
 	Chaos::FPhysicsObject* RawObject = AsPhysicsObject(PhysicsObject);
-	if (!RawObject || !IsFiniteVector(WheelRestLocation)) { return false; }
+	if (!RawObject || !AdapterIsFiniteVector(WheelRestLocation)) { return false; }
 	const FPhysicsConstraintHandle Handle = FPhysicsInterface::CreateSuspension(RawObject, WheelRestLocation);
 	if (!Handle.IsValid()) { return false; }
 	OutConstraint = FCirrovaSuspensionConstraintRef(
@@ -1070,7 +1070,7 @@ void FCirrovaPhysicsAdapter::ConfigureSuspensionConstraint(
 	ConstraintPtr->SetSpringDamping(FMath::IsFinite(ScaledDamping) ? ScaledDamping : 0.0f);
 	ConstraintPtr->SetMinLength(-SanitizeNonNegative(CompressionTravelCm));
 	ConstraintPtr->SetMaxLength(0.0f);
-	const bool bValidAxis = IsFiniteVector(Axis) && Axis.SizeSquared() > KINDA_SMALL_NUMBER;
+	const bool bValidAxis = AdapterIsFiniteVector(Axis) && Axis.SizeSquared() > KINDA_SMALL_NUMBER;
 	ConstraintPtr->SetAxis(bValidAxis
 		? Chaos::FVec3(Axis.X, Axis.Y, Axis.Z)
 		: Chaos::FVec3(0.0f, 0.0f, 1.0f));
@@ -1111,7 +1111,7 @@ void FCirrovaPhysicsAdapter::SetSuspensionConstraintTarget(
 {
 	Chaos::FPhysicsSolver* SolverPtr = AsSolver(Solver);
 	Chaos::FSuspensionConstraint* ConstraintPtr = AsSuspensionConstraint(Constraint);
-	if (!SolverPtr || !ConstraintPtr || !IsFiniteVector(TargetPosition) || !IsFiniteVector(Normal)
+	if (!SolverPtr || !ConstraintPtr || !AdapterIsFiniteVector(TargetPosition) || !AdapterIsFiniteVector(Normal)
 		|| Normal.SizeSquared() <= KINDA_SMALL_NUMBER)
 	{
 		return;

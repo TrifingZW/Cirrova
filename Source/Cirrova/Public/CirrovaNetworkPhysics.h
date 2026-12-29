@@ -251,6 +251,15 @@ struct CIRROVA_API FCirrovaNetworkBridge
 	std::atomic<int32> PendingStateApplyRevision{0};
 	std::atomic<int32> SerializationRejectedCount{0};
 	std::atomic<int32> ApplyFailedCount{0};
+	/** 每车网络负载字节累计（NetSerialize 保存路径统计；不改变输出字节或格式）。 */
+	std::atomic<uint64> NetworkInputFullBytes{0};
+	std::atomic<uint64> NetworkInputDeltaBytes{0};
+	std::atomic<uint64> NetworkStateFullBytes{0};
+	std::atomic<uint64> NetworkStateDeltaBytes{0};
+	/** PT 模块命令缓冲队列的只读统计（每步更新；budget/格式不变）。 */
+	std::atomic<int32> ModuleCommandLast{0};
+	std::atomic<int32> ModuleCommandPeak{0};
+	std::atomic<int64> ModuleCommandSamples{0};
 	/** 重演地面缓存诊断计数（PT 更新，GT 只读）。 */
 	std::atomic<int32> ResimGroundCacheHits{0};
 	std::atomic<int32> ResimGroundCacheMisses{0};

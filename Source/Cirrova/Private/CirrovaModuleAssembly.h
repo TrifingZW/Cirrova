@@ -2,6 +2,7 @@
 
 #include "CirrovaContainerSimulator.h"
 #include "CirrovaModuleConfig.h"
+#include "CirrovaPlanRevision.h"
 #include "CirrovaVehicleRuntime.h"
 
 #include <memory>
@@ -44,6 +45,14 @@ public:
 	void SetAnchorPort(FName Name, CirrovaContainer::FPortId Port);
 	/** 首个编译计划的修订号基值（用于重建后修订号连续递增）；0 表示按旧默认 1。 */
 	void SetInitialRevision(uint64 InRevision) { InitialRevision = InRevision; }
+	/** 注入基础 GT 计划与 PT 采样描述；后续每个修订继承并补充模块输出声明。 */
+	void SetBaseTopologyPlan(const FCirrovaGtPlan& BasePlan, const TArray<FCirrovaPtSampleBinding>& SampleBindings);
+	/** 更新后续修订继承的行为模板槽位；当前修订布局由组件历史刷新。 */
+	void SetBaseBehaviorSlots(const TArray<FCirrovaGtBehaviorSlot>& Slots) { BaseGtPlan.Behaviors = Slots; }
+	/** 按精确修订读取已接受模块布局；不存在返回 false，不用最新计划代替。 */
+	bool FindRevisionLayout(uint64 Revision, FCirrovaPlanRevisionLayout& OutLayout) const;
+	/** 最近一次接受（未必已采用）的修订号。 */
+	uint64 GetLatestRevision() const;
 	/** 最近一次编译的模块配置列表。 */
 	const TArray<FCirrovaModuleConfig>& GetConfigs() const { return Configs; }
 	/** 设置并传播 1D 岛隐式求解开关（模板、分叉与已发布计划同步）。 */
@@ -81,6 +90,9 @@ private:
 	TArray<FCirrovaModuleConfig> Configs;
 	TMap<int64, FInstance> Instances;
 	FInputs Inputs;
+	FCirrovaGtPlan BaseGtPlan;
+	TArray<FCirrovaPtSampleBinding> BaseSampleBindings;
+	TArray<FCirrovaPlanRevisionLayout> RevisionLayouts;
 	// 锚点端口以原始 ID 保存，避免 TMap 依赖核心 ID 的哈希特化。
 	TMap<FName, uint64> AnchorPorts;
 	// 首个计划修订号基值（拓扑重建时由组件设定）。

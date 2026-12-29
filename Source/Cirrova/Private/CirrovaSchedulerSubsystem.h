@@ -86,10 +86,11 @@ public:
 		const FCirrovaVehicleRuntime* Runtime
 	) const;
 
-	// 注册载具运行态；成功返回 true。运行态所有权转移给调度器。
+	// 注册载具运行态；成功返回 true，并通过 OutVehicleId 返回分配的实例 ID。运行态所有权转移给调度器。
 	bool RegisterVehicle(
 		UCirrovaVehicleComponent* Component,
-		TUniquePtr<FCirrovaVehicleRuntime> Runtime
+		TUniquePtr<FCirrovaVehicleRuntime> Runtime,
+		int32* OutVehicleId = nullptr
 	);
 
 	// 注销载具；运行态延迟到物理步进结束后释放。

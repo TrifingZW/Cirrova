@@ -5,22 +5,30 @@
 #include "CirrovaControlGraph.h"
 #include "CirrovaEngineFriction.h"
 #include "CirrovaEnginePerformance.h"
+#include "CirrovaGameplayBehavior.h"
 #include "CirrovaModule.h"
 #include "CirrovaModuleConfig.h"
 #include "CirrovaModuleGraphDocument.h"
 #include "CirrovaNetworkPhysics.h"
+#include "CirrovaObservation.h"
+#include "CirrovaPresentationBinding.h"
+#include "CirrovaRoleContract.h"
+#include "CirrovaRuntimeStats.h"
 #include "CirrovaTypes.h"
 #include "CirrovaVehicleAnimationData.h"
 #include "CirrovaVehicleConfig.h"
 #include "CirrovaVehicleInput.h"
 #include "CirrovaVehicleSocket.h"
+#include "CirrovaVehicleTopology.h"
 #include "CirrovaVehicleTelemetry.h"
 #include "Components/ActorComponent.h"
 #include "Engine/EngineTypes.h"
 #include "CirrovaVehicleComponent.generated.h"
 
 class IPhysicsProxyBase;
+class UAudioComponent;
 class UPrimitiveComponent;
+class UCirrovaVehicleDefinition;
 class UCirrovaVehicleInputProducer;
 class USceneComponent;
 class AActor;
@@ -28,7 +36,12 @@ struct FCirrovaVehicleAsyncInput;
 struct FCirrovaVehicleOutput;
 struct FCirrovaVehicleRuntime;
 struct FCirrovaWheelOutput;
+struct FCirrovaModulePlan;
+struct FCirrovaRoleLayoutContext;
+struct FCirrovaResolvedVehicleSettings;
 class FCirrovaModuleAssembly;
+class FCirrovaPlanRevisionHistory;
+struct FCirrovaGameplayRuntime;
 class ICirrovaVehicleStepHook;
 
 namespace CirrovaContainer
@@ -2318,6 +2331,78 @@ public:
 
 #pragma region 视觉与物理扩展
 
+	// 角色声明：把语义角色名绑定到稳定的角色类型。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|角色",
+		meta = (DisplayName = "角色声明")
+	)
+	TArray<FCirrovaRoleDeclaration> RoleDeclarations{};
+
+	// 角色提供者映射：无定义时为旧映射；有定义时作为同角色资产的实例覆盖。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|角色",
+		meta = (DisplayName = "角色提供者映射")
+	)
+	TArray<FCirrovaRoleProviderBinding> RoleProviderBindings{};
+
+	// 可选载具定义资产；为空时沿用旧组件配置。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|定义",
+		meta = (DisplayName = "载具定义")
+	)
+	TObjectPtr<UCirrovaVehicleDefinition> VehicleDefinition = nullptr;
+
+	// 每实例角色安装绑定；安装位姿在定义应用时采样并冻结为底盘局部。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|定义",
+		meta = (DisplayName = "角色安装绑定")
+	)
+	TArray<FCirrovaRoleMountBinding> RoleMountBindings{};
+
+	// 类型化表现绑定；只操作非物理模拟场景组件、音频参数或自定义目标。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|表现",
+		meta = (DisplayName = "表现绑定")
+	)
+	TArray<FCirrovaPresentationBinding> PresentationBindings{};
+
+	// 表现总开关；关闭时恢复静止位姿/可见性，不改变碰撞抑制与物理状态。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|表现",
+		meta = (DisplayName = "启用表现")
+	)
+	bool bPresentationEnabled = true;
+
+	// GT 玩法行为模板；只保存配置，不在此处启动计时器。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|玩法",
+		meta = (DisplayName = "玩法行为模板")
+	)
+	TArray<TObjectPtr<UCirrovaGameplayBehavior>> GameplayBehaviorTemplates{};
+
+	// 玩法行为总开关；关闭时停用/释放实例，重新开启后按已生效修订重建。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|玩法",
+		meta = (DisplayName = "启用玩法行为")
+	)
+	bool bGameplayEnabled = true;
+
 	// 视觉绑定列表：视觉组件动画与轮碰撞抑制的唯一来源。
 	UPROPERTY(
 		EditAnywhere,
@@ -2563,6 +2648,30 @@ private:
 
 	// 游戏线程独占的装配编辑会话；只发布已编译的计划与匹配的输入。
 	TSharedPtr<FCirrovaModuleAssembly> ModuleAssembly;
+	// GT 玩法行为实例（仅激活生命周期持有）、待应用模板更新与运行态。
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UCirrovaGameplayBehavior>> GameplayBehaviorInstances{};
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UCirrovaGameplayBehavior>> PendingGameplayBehaviorTemplates{};
+	bool bHasPendingGameplayTemplateUpdate = false;
+	TSharedPtr<FCirrovaGameplayRuntime> GameplayRuntime;
+	TArray<FCirrovaGameplayObservationProviderBinding> GameplayObservationProviders;
+	TFunction<void(const FCirrovaGameplayDamageRequest&)> GameplayDamageHandler;
+	TFunction<void(const FCirrovaGameplayImpulseRequest&)> GameplayImpulseHandler;
+	TFunction<void(const FCirrovaGameplayDiscreteActionRequest&)> GameplayDiscreteActionHandler;
+	TFunction<bool(const FCirrovaGameplayProjectCall&)> GameplayProjectCallHandler;
+	// 显式整车图候选与拓扑诊断（未设置时使用标准预设生成器）。
+	FCirrovaVehicleTopologySpec ExplicitVehicleTopology;
+	TArray<FCirrovaGtPresentationEntry> GtPresentationEntries;
+	bool bHasExplicitVehicleTopology = false;
+	TArray<FCirrovaTopologyDiagnostic> TopologyDiagnostics;
+	// 按精确修订配对的 GT 计划/布局历史。
+	TSharedPtr<FCirrovaPlanRevisionHistory> PlanRevisionHistory;
+	// 最近一次输出帧的观测与模块输出值缓存（GT）；数组复用避免逐帧哈希分配。
+	TArray<FCirrovaObservationSample> ObservationCache;
+	TMap<int64, TArray<FCirrovaModuleOutputValue>> ModuleOutputValueCache;
+	int32 StaleOutputFrameCount = 0;
+	FCirrovaVehicleRuntimeStats GtRuntimeStats;
 	// 最近由 GT 接受的显式文档。跨本组件的 EndPlay 保留结构，不保留输入或执行器。
 	TOptional<FCirrovaModuleGraphDocument> AcceptedModuleGraph;
 	bool CanSubmitModuleEdit(FString& OutError) const;
@@ -2741,6 +2850,96 @@ private:
 
 	// 阶段钩子（GT 注册；BuildRuntime 冻结到设置）。
 	TArray<TSharedPtr<ICirrovaVehicleStepHook>> StepHooks;
+
+	// 定义资产运行态（GT）：生效标记、已应用签名、冻结安装位姿与旧配置快照。
+	struct FCirrovaPresentationRuntime
+	{
+		bool bValid = false;
+		bool bApplied = false;
+		bool bRestCaptured = false;
+		bool bVisibilityCaptured = false;
+		bool bOriginalVisible = true;
+		bool bReportedTargetDestroyed = false;
+		ECirrovaPresentationTargetKind TargetKind = ECirrovaPresentationTargetKind::SceneComponentTransform;
+		TWeakObjectPtr<USceneComponent> SceneTarget = nullptr;
+		TWeakObjectPtr<UAudioComponent> AudioTarget = nullptr;
+		TWeakObjectPtr<UObject> CustomTarget = nullptr;
+		FTransform RestRelative = FTransform::Identity;
+		FCirrovaPresentationSample LastSample;
+	};
+	struct FCirrovaLegacyVehicleConfigSnapshot
+	{
+		bool bValid = false;
+		TArray<FCirrovaWheelConfig> WheelConfigs;
+		TArray<FCirrovaAxleConfig> Axles;
+		ECirrovaDriveLayout DriveLayout = ECirrovaDriveLayout::AWD;
+		TArray<bool> WheelEnabled;
+		TArray<FCirrovaRoleDeclaration> RoleDeclarations;
+		TArray<FCirrovaRoleProviderBinding> RoleProviderBindings;
+		TArray<FCirrovaModuleConfig> Modules;
+		bool bHadAcceptedModuleGraph = false;
+		FCirrovaModuleGraphDocument AcceptedModuleGraph;
+		bool bHadControlGraph = false;
+		FCirrovaControlGraphDocument AcceptedControlGraph;
+	};
+	struct FCirrovaDefinitionRuntimeSnapshot
+	{
+		TObjectPtr<UCirrovaVehicleDefinition> VehicleDefinition = nullptr;
+		bool bDefinitionActive = false;
+		uint64 AppliedDefinitionSignature = 0;
+		TArray<FCirrovaRoleDeclaration> EffectiveRoleDeclarations;
+		TArray<FCirrovaRoleProviderBinding> EffectiveRoleProviderBindings;
+		TMap<FName, FTransform> ResolvedRoleMountPoses;
+		TArray<FCirrovaWheelConfig> WheelConfigs;
+		TArray<FCirrovaAxleConfig> Axles;
+		ECirrovaDriveLayout DriveLayout = ECirrovaDriveLayout::AWD;
+		TArray<bool> WheelEnabled;
+		TArray<FCirrovaModuleConfig> Modules;
+		bool bHadAcceptedModuleGraph = false;
+		FCirrovaModuleGraphDocument AcceptedModuleGraph;
+		bool bHadControlGraph = false;
+		FCirrovaControlGraphDocument AcceptedControlGraph;
+		TArray<FCirrovaDefinitionDiagnostic> DefinitionDiagnostics;
+	};
+	bool bDefinitionActive = false;
+	bool bLegacyVehicleConfigSnapshotValid = false;
+	uint64 AppliedDefinitionSignature = 0;
+	FCirrovaLegacyVehicleConfigSnapshot LegacyVehicleConfigSnapshot;
+	TArray<FCirrovaRoleDeclaration> EffectiveRoleDeclarations;
+	TArray<FCirrovaRoleProviderBinding> EffectiveRoleProviderBindings;
+	TMap<FName, FTransform> ResolvedRoleMountPoses;
+	TArray<FCirrovaDefinitionDiagnostic> DefinitionDiagnostics;
+
+	// 表现绑定运行态（GT）：解析目标、静止基准与最近输出。
+	TArray<FCirrovaPresentationRuntime> PresentationRuntimes;
+	TArray<FCirrovaPresentationDiagnostic> PresentationDiagnostics;
+
+	// 角色观测运行态（GT）：实例/代次/布局/原始样本缓存与数据身份诊断。
+	int32 ComponentInstanceId = 0;
+	int32 PhysicsGeneration = 0;
+	int32 ActiveRegisteredVehicleId = INDEX_NONE;
+	int64 ActiveWheelLayoutId = 0;
+	TArray<int32> ActiveWheelStableIds;
+	bool bRoleSampleValid = false;
+	bool bRoleIdentityRejected = false;
+	bool bWarnedRoleIdentityMismatch = false;
+	int32 RoleSampleGeneration = 0;
+	int32 RoleSampleVehicleId = INDEX_NONE;
+	int64 RoleSampleLayoutId = 0;
+	float RoleSampleTimeSeconds = 0.0f;
+	struct FCirrovaRoleRawWheelCache
+	{
+		int32 StableId = -1;
+		float TravelM = 0.0f;
+		float SteerAngleDegrees = 0.0f;
+		float SpinAngleRad = 0.0f;
+		bool bInContact = false;
+	};
+	TArray<FCirrovaRoleRawWheelCache> RoleRawSamples;
+	mutable TArray<FCirrovaRoleDiagnostic> RoleRuntimeDiagnostics;
+	int32 GraphEdgeCount = 0;
+	int32 GraphPortCount = 0;
+	int32 RotationalIslandCount = 0;
 
 	// 最近输出缓存（遥测读取）。
 	FVector LastEffectiveGravityMps2 = FVector(0.0f, 0.0f, -9.8f);
@@ -3263,6 +3462,205 @@ public:
 
 #pragma endregion
 
+#pragma region Role Observation
+
+	/** 解析车轮角色并提供当前代次/布局的只读句柄；不读取物理线程运行态。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|角色", meta = (DisplayName = "解析车轮角色"))
+	ECirrovaRoleQueryResult ResolveWheelRole(FName RoleName, FCirrovaRoleHandle& OutHandle) const;
+
+	/** 读取角色的原始物理步样本；与表现插值视图分离。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|角色", meta = (DisplayName = "读取车轮角色原始样本"))
+	ECirrovaRoleQueryResult ReadWheelRoleRaw(const FCirrovaRoleHandle& Handle, FCirrovaWheelRoleSample& OutSample) const;
+
+	/** 读取角色的表现插值视图；不改变原始样本与任何物理状态。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|角色", meta = (DisplayName = "读取车轮角色表现样本"))
+	ECirrovaRoleQueryResult ReadWheelRolePresentation(const FCirrovaRoleHandle& Handle, FCirrovaWheelRoleSample& OutSample) const;
+
+	/** 聚合角色声明、提供者映射、布局与数据身份诊断。 */
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|角色", meta = (DisplayName = "获取角色诊断"))
+	TArray<FCirrovaRoleDiagnostic> GetRoleDiagnostics() const;
+
+	/** GT 缓存的拓扑计数诊断（最近一次构建计划；不读取物理线程运行态）。 */
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|角色", meta = (DisplayName = "获取角色拓扑计数"))
+	FCirrovaRoleTopologySnapshot GetRoleTopologySnapshot() const;
+
+	/** 静态校验定义并在当前实例上解析安装绑定；不修改组件或运行中的车辆。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|定义", meta = (DisplayName = "校验载具定义"))
+	TArray<FCirrovaDefinitionDiagnostic> ValidateVehicleDefinition(UCirrovaVehicleDefinition* Definition) const;
+
+	/** 应用定义资产；校验失败或重建失败不改变运行中的车辆。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|定义", meta = (DisplayName = "应用载具定义"))
+	bool TryApplyVehicleDefinition(
+		UCirrovaVehicleDefinition* Definition,
+		TArray<FCirrovaDefinitionDiagnostic>& OutDiagnostics
+	);
+
+	/** 移除定义资产并恢复应用前的旧组件配置；失败保留当前定义与车辆。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|定义", meta = (DisplayName = "清除载具定义"))
+	bool TryClearVehicleDefinition(TArray<FCirrovaDefinitionDiagnostic>& OutDiagnostics);
+
+	/** 最近一次校验/应用/清除的诊断。 */
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|定义", meta = (DisplayName = "获取定义诊断"))
+	TArray<FCirrovaDefinitionDiagnostic> GetDefinitionDiagnostics() const { return DefinitionDiagnostics; }
+
+	/** 当前是否处于资产定义模式。 */
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|定义", meta = (DisplayName = "是否使用载具定义"))
+	bool HasActiveVehicleDefinition() const { return bDefinitionActive; }
+
+	/** 当前生效的定义资产；未处于定义模式时为空。 */
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|定义", meta = (DisplayName = "获取生效定义"))
+	UCirrovaVehicleDefinition* GetActiveVehicleDefinition() const { return bDefinitionActive ? VehicleDefinition.Get() : nullptr; }
+
+	/** 查询角色有效提供者绑定及其来源（资产默认或实例覆盖）。 */
+	bool TryGetEffectiveRoleBinding(FName RoleName, FCirrovaEffectiveRoleBinding& OutBinding) const;
+
+	/** 查询已冻结的角色安装位姿（底盘局部 cm）；未解析返回 false。 */
+	bool TryGetResolvedRoleMountPose(FName RoleName, FTransform& OutChassisLocal) const;
+
+#pragma endregion
+
+#pragma region Programmable Topology and Observation
+
+	/** 标准车预设生成器：由当前组件配置构造拓扑规格，不修改状态。 */
+	FCirrovaVehicleTopologySpec BuildStandardVehicleTopology() const;
+
+	/** 校验显式整车图并设为候选；失败保留旧配置并返回诊断，不触发物理重建。 */
+	bool TrySetVehicleTopology(const FCirrovaVehicleTopologySpec& Topology, FString& OutError);
+
+	/** 清除显式拓扑候选，恢复标准预设入口。 */
+	void ClearVehicleTopology();
+
+	/** 是否存在显式拓扑候选。 */
+	bool HasExplicitVehicleTopology() const { return bHasExplicitVehicleTopology; }
+
+	/** 最近一次拓扑校验/构建诊断。 */
+	TArray<FCirrovaTopologyDiagnostic> GetTopologyDiagnostics() const { return TopologyDiagnostics; }
+
+	/** 按精确修订获取 GT 计划；未注册返回 false，不用最新计划代替。 */
+	bool GetGtPlanForRevision(int64 Revision, FCirrovaGtPlan& OutPlan) const;
+
+	/** 当前已确认修订的 GT 计划。 */
+	bool GetAppliedGtPlan(FCirrovaGtPlan& OutPlan) const;
+
+	/** 已确认的模块修订号。 */
+	int64 GetConfirmedModuleRevision() const;
+
+	/** 读取只读观测最近一次有效样本；未知键返回 false。 */
+	bool TryGetObservationSample(FName StableKey, FCirrovaObservationSample& OutSample) const;
+
+	/** 读取模块输出值（按稳定 ID 与输出键）。 */
+	bool TryGetModuleOutputValue(int64 StableId, FName Key, FCirrovaModuleOutputValue& OutValue) const;
+
+	/** 因旧修订或布局不匹配被丢弃的输出帧计数。 */
+	int32 GetStaleOutputFrameCount() const { return StaleOutputFrameCount; }
+
+	/** 只读运行期统计快照：GT 阶段耗时、队列峰值、容器重分配、网络字节与修订滞留。 */
+	FCirrovaVehicleRuntimeStats GetRuntimeStats() const;
+
+	/** 重置运行期统计（阶段耗时、峰值、重分配计数、网络字节与 stale 计数）。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|诊断", meta = (DisplayName = "重置运行期统计"))
+	void ResetRuntimeStats();
+
+#pragma endregion
+
+#pragma region Gameplay Behavior
+
+	/** 设置 GT 行为模板（每个模板按车辆/模块/行为 ID 复制实例；不启动计时器）。 */
+	void SetGameplayBehaviorTemplates(const TArray<UCirrovaGameplayBehavior*>& Templates);
+	/** 清除全部行为模板并停用/释放现有实例。 */
+	void ClearGameplayBehaviorTemplates();
+	/** 当前模板列表副本。 */
+	TArray<UCirrovaGameplayBehavior*> GetGameplayBehaviorTemplates() const;
+	/** 开关玩法行为调度；关闭时停用并释放实例，重新开启后按确认修订重建。 */
+	void SetGameplayEnabled(bool bEnabled);
+	bool IsGameplayEnabled() const { return bGameplayEnabled; }
+	int32 GetGameplayBehaviorInstanceCount() const;
+	int32 GetGameplaySubscriptionCount() const;
+	int32 GetGameplayTimerCount() const;
+	TArray<FCirrovaGameplayDiagnostic> GetGameplayDiagnostics() const;
+	bool GetGameplayBehaviorState(
+		FName ModuleType,
+		int64 ModuleStableId,
+		FName BehaviorId,
+		ECirrovaBehaviorLifecycleState& OutState
+	) const;
+	UCirrovaGameplayBehavior* FindGameplayBehaviorInstance(
+		FName ModuleType,
+		int64 ModuleStableId,
+		FName BehaviorId
+	) const;
+	bool TryGetGameplayFlag(FName Key, bool& bOutValue) const;
+	void SetGameplayFlag(FName Key, bool bValue);
+	/** 发布通用 GT 玩法数值（如泵速/流量/库存液位），供表现 GameplayValue 源读取。 */
+	void SetGameplayValue(FName Key, float Value);
+	bool TryGetGameplayValue(FName Key, float& OutValue) const;
+	TMap<FName, float> GetGameplayControlRequests() const;
+	TArray<FCirrovaGameplayEvent> GetGameplayEvents() const;
+	int32 GetGameplayEventCount(FName Key) const;
+	FCirrovaGameplayBehaviorTransition GetLastGameplayBehaviorTransition() const;
+	int32 GetGameplayEvaluationCount(
+		FName ModuleType,
+		int64 ModuleStableId,
+		FName BehaviorId
+	) const;
+
+	/** 项目提供的只读观测提供者（如发动机温度）；仅查询被订阅的键。 */
+	void AddGameplayObservationProvider(
+		FName ProviderId,
+		UObject* Owner,
+		TFunction<bool(FName Key, float& OutValue)> Query
+	);
+	void ClearGameplayObservationProviders();
+	/** 项目伤害/冲量/离散动作/通用接口能力；未设置时相应请求被显式拒绝并诊断。 */
+	void SetGameplayDamageHandler(TFunction<void(const FCirrovaGameplayDamageRequest&)> Handler);
+	void SetGameplayImpulseHandler(TFunction<void(const FCirrovaGameplayImpulseRequest&)> Handler);
+	void SetGameplayDiscreteActionHandler(
+		TFunction<void(const FCirrovaGameplayDiscreteActionRequest&)> Handler
+	);
+	void SetGameplayProjectCallHandler(TFunction<bool(const FCirrovaGameplayProjectCall&)> Handler);
+	void ClearGameplayProjectHandlers();
+
+#pragma endregion
+
+#pragma region Presentation Binding
+
+	/** 替换表现绑定并立即重建计划；旧目标恢复静止位姿/可见性。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|表现", meta = (DisplayName = "设置表现绑定"))
+	void SetPresentationBindings(const TArray<FCirrovaPresentationBinding>& Bindings);
+
+	/** 清空表现绑定并恢复旧目标静止位姿/可见性。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|表现", meta = (DisplayName = "清空表现绑定"))
+	void ClearPresentationBindings();
+
+	/** 开关表现；关闭时恢复目标，不触及碰撞抑制或物理根。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|表现", meta = (DisplayName = "设置表现启用"))
+	void SetPresentationEnabled(bool bEnabled);
+
+	/** 表现是否启用。 */
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|表现", meta = (DisplayName = "表现是否启用"))
+	bool IsPresentationEnabled() const { return bPresentationEnabled; }
+
+	/** 逐项校验当前表现绑定（角色、来源、目标、重复写入、非法值）；不修改状态。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|表现", meta = (DisplayName = "校验表现绑定"))
+	TArray<FCirrovaPresentationDiagnostic> ValidatePresentationBindings() const;
+
+	/** 最近一次计划重建与运行期诊断。 */
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|表现", meta = (DisplayName = "获取表现诊断"))
+	TArray<FCirrovaPresentationDiagnostic> GetPresentationDiagnostics() const { return PresentationDiagnostics; }
+
+	/** 当前有效角色名称列表（资产定义或旧角色声明）。 */
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|表现", meta = (DisplayName = "获取表现角色名"))
+	TArray<FName> GetPresentationRoleNames() const;
+
+	/** 当前表现绑定数量。 */
+	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|表现", meta = (DisplayName = "获取表现绑定数量"))
+	int32 GetPresentationBindingCount() const { return PresentationBindings.Num(); }
+
+	/** 读取指定绑定最近一次成功输出的样本；尚未输出返回 false。 */
+	bool TryGetPresentationSample(int32 BindingIndex, FCirrovaPresentationSample& OutSample) const;
+
+#pragma endregion
+
 #pragma region Visual and Socket API
 
 	/** 获取视觉绑定列表。 */
@@ -3576,6 +3974,10 @@ private:
 	void ServiceGearRequest(FCirrovaControlFrame& Frame, float DeltaTime);
 	int32 ClampGearRequest(int32 Gear) const;
 	int32 ResolveConfiguredWheelStableId(int32 ConfigIndex) const;
+	FCirrovaStandardPresetParams BuildStandardPresetParams(
+		const FCirrovaResolvedVehicleSettings& ResolvedSettings,
+		TArray<int32>& OutActiveWheelIndices
+	) const;
 
 	// 车轮状态迁移与回收。
 	void CaptureWheelCarryStates(TArray<FCirrovaWheelCarryState>& OutStates) const;
@@ -3586,6 +3988,71 @@ private:
 	void UpdateInterpolatedWheels(const FCirrovaWheelOutput* Prev, const FCirrovaWheelOutput& Next, float Alpha, int32 Index);
 	void ProcessOutputEvents(const FCirrovaVehicleOutput& Output);
 	void ProcessPlanEvents();
+
+	// 定义与装配解析辅助。
+	bool ApplyVehicleDefinitionInternal(
+		UCirrovaVehicleDefinition* Definition,
+		const bool bActiveRuntime,
+		TArray<FCirrovaDefinitionDiagnostic>& OutDiagnostics
+	);
+	bool ClearVehicleDefinitionInternal(
+		const bool bActiveRuntime,
+		TArray<FCirrovaDefinitionDiagnostic>& OutDiagnostics
+	);
+	void CaptureLegacyVehicleConfigSnapshot();
+	void RestoreLegacyVehicleConfigSnapshot();
+	FCirrovaDefinitionRuntimeSnapshot CaptureDefinitionRuntimeSnapshot() const;
+	bool RegisterAcceptedPlanLayout(uint64 Revision);
+	void ResetPlanRevisionHistory();
+	FCirrovaPlanRevisionHistory& GetPlanRevisionHistory();
+	TArray<FCirrovaGtPresentationEntry> BuildGtPresentationEntries() const;
+	void RefreshGtPresentationPlan();
+	TArray<FCirrovaGtBehaviorSlot> BuildGameplayBehaviorSlots() const;
+	void RefreshGameplayBehaviorPlan();
+	void DispatchGameplayBehaviors(const FCirrovaVehicleOutput& Output);
+	void ResetGameplayForRebuild();
+	void ProcessDeferredGameplayRequests();
+	void ApplyGameplayControlRequests(FCirrovaControlFrame& Frame) const;
+	void ReleaseAllGameplayBehaviors();
+	void ReconcileGameplayBehaviors(uint64 Revision, const TArray<FCirrovaGtBehaviorSlot>& Slots);
+	void CollectGameplayRuntimeStats(FCirrovaVehicleRuntimeStats& OutStats) const;
+	void ResetGameplayRuntimeStats();
+	void DeactivateGameplayRecord(int32 RecordIndex, bool bRelease);
+	void AddGameplayDiagnostic(const FCirrovaGameplayDiagnostic& Diagnostic);
+	friend struct FCirrovaGameplayBehaviorContext;
+	void RestoreDefinitionRuntimeSnapshot(const FCirrovaDefinitionRuntimeSnapshot& Snapshot);
+	const TArray<FCirrovaRoleDeclaration>& GetActiveRoleDeclarations() const;
+	const TArray<FCirrovaRoleProviderBinding>& GetActiveRoleProviderBindings() const;
+	bool CommitControlGraphDocument(const FCirrovaControlGraphDocument& Document, FString& OutError);
+	void StoreDefinitionDiagnostics(TArray<FCirrovaDefinitionDiagnostic> Diagnostics);
+
+	// 表现绑定辅助：解析计划、更新目标、恢复静止基准与诊断。
+	bool PreparePresentationRuntimes(
+		TArray<FCirrovaPresentationRuntime>& OutRuntimes,
+		TArray<FCirrovaPresentationDiagnostic>& OutDiagnostics,
+		bool bCaptureRest
+	) const;
+	void RebuildPresentationPlan();
+	void UpdatePresentationBindings();
+	void RestorePresentationTargets();
+	bool RestorePresentationRuntime(const FCirrovaPresentationRuntime& Runtime) const;
+	void AppendPresentationRuntimeDiagnostic(
+		ECirrovaPresentationDiagnosticSeverity Severity,
+		FName Code,
+		int32 BindingIndex,
+		FString Expected,
+		FString Actual,
+		FString SuggestedAction,
+		FString Message
+	);
+
+	// 角色观测辅助：构建布局上下文、校验输出身份并刷新原始样本缓存。
+	FCirrovaRoleLayoutContext BuildRoleLayoutContext() const;
+	void ResetRoleObservationState(bool bIdentityRejected);
+	void UpdateRoleRawSamplesFromOutput(const FCirrovaVehicleOutput& Output);
+	void AppendRoleRuntimeDiagnostic(FName Code, FName RoleName, FString Message) const;
+	void RefreshCachedTopologyCounts(const FCirrovaModulePlan& Plan);
+	bool CanInterpolateFromPrevious(const FCirrovaVehicleOutput* Previous, const FCirrovaVehicleOutput& Current) const;
 
 	// 诊断/初始化辅助。
 	void LogInitializationDiagnostics(float ChassisMass) const;

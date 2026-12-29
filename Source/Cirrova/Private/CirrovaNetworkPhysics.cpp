@@ -2021,6 +2021,35 @@ const FString FCirrovaNetworkState::DebugData()
 		ServerFrame);
 }
 
+namespace
+{
+	/** 在不改变序列化输出的前提下，按组件归属累计每车 NetSerialize 负载字节。 */
+	void AccumulateCirrovaNetworkBytes(
+		FNetworkPhysicsData& Data,
+		const int64 Bytes,
+		const bool bDelta,
+		const bool bState
+	)
+	{
+		if (Bytes <= 0) { return; }
+		const UActorComponent* Component = Data.ImplementationComponent.Get();
+		if (!Component) { return; }
+		const TSharedPtr<FCirrovaNetworkBridge> Bridge = FindCirrovaNetworkBridge(Component);
+		if (!Bridge.IsValid()) { return; }
+		const uint64 ByteCount = static_cast<uint64>(Bytes);
+		if (bState)
+		{
+			if (bDelta) { Bridge->NetworkStateDeltaBytes.fetch_add(ByteCount, std::memory_order_relaxed); }
+			else { Bridge->NetworkStateFullBytes.fetch_add(ByteCount, std::memory_order_relaxed); }
+		}
+		else
+		{
+			if (bDelta) { Bridge->NetworkInputDeltaBytes.fetch_add(ByteCount, std::memory_order_relaxed); }
+			else { Bridge->NetworkInputFullBytes.fetch_add(ByteCount, std::memory_order_relaxed); }
+		}
+	}
+}
+
 // NetSerialize。
 
 bool FCirrovaNetworkInputs::NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess)
@@ -2057,6 +2086,7 @@ bool FCirrovaNetworkInputs::NetSerialize(FArchive& Ar, UPackageMap* Map, bool& b
 			}
 		}
 		// 引擎帧头必须先于自定义负载写入。
+		const int64 SerializeStartOffset = Ar.Tell();
 		SerializeFrames(Ar);
 		if (Ar.IsError())
 		{
@@ -2076,6 +2106,7 @@ bool FCirrovaNetworkInputs::NetSerialize(FArchive& Ar, UPackageMap* Map, bool& b
 			RejectSerialization(*this, Ar, bOutSuccess);
 			return false;
 		}
+		AccumulateCirrovaNetworkBytes(*this, Ar.Tell() - SerializeStartOffset, DeltaSource != nullptr, false);
 		bOutSuccess = true;
 		return true;
 	}
@@ -2189,6 +2220,7 @@ bool FCirrovaNetworkState::NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bO
 				DeltaSource = Candidate;
 			}
 		}
+		const int64 SerializeStartOffset = Ar.Tell();
 		SerializeFrames(Ar);
 		if (Ar.IsError())
 		{
@@ -2210,6 +2242,7 @@ bool FCirrovaNetworkState::NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bO
 			RejectSerialization(*this, Ar, bOutSuccess);
 			return false;
 		}
+		AccumulateCirrovaNetworkBytes(*this, Ar.Tell() - SerializeStartOffset, DeltaSource != nullptr, true);
 		bOutSuccess = true;
 		return true;
 	}

@@ -78,6 +78,53 @@ namespace
 		}
 		return Result;
 	}
+
+	struct FPlannedModuleBindings
+	{
+		TArray<FCirrovaBoundModulePort> TriggerBindings;
+		TArray<FCirrovaBoundModulePort> ShaftBindings;
+	};
+
+	bool IsScalarInputPort(const FCirrovaPortSchema& Port)
+	{
+		return Port.Domain == CirrovaContainer::EDomain::SignalScalar
+			&& (Port.Direction == CirrovaContainer::EDirection::Input
+				|| Port.Direction == CirrovaContainer::EDirection::Bidirectional);
+	}
+
+	bool IsRotationalInputPort(const FCirrovaPortSchema& Port)
+	{
+		return Port.Domain == CirrovaContainer::EDomain::Rotational1D
+			&& (Port.Direction == CirrovaContainer::EDirection::Input
+				|| Port.Direction == CirrovaContainer::EDirection::Bidirectional);
+	}
+
+	const FCirrovaBoundModulePort* FindPreferredConnectedBinding(
+		const TArray<FCirrovaBoundModulePort>& Bindings,
+		const FName PreferredName
+	)
+	{
+		const FCirrovaBoundModulePort* FirstConnected = nullptr;
+		for (const FCirrovaBoundModulePort& Binding : Bindings)
+		{
+			if (!Binding.bConnected) { continue; }
+			if (Binding.Name == PreferredName) { return &Binding; }
+			if (!FirstConnected) { FirstConnected = &Binding; }
+		}
+		return FirstConnected;
+	}
+
+	int32 FindPreferredBindingIndex(
+		const TArray<FCirrovaBoundModulePort>& Bindings,
+		const FName PreferredName
+	)
+	{
+		const int32 PreferredIndex = Bindings.IndexOfByPredicate(
+			[PreferredName](const FCirrovaBoundModulePort& Binding) { return Binding.Name == PreferredName; }
+		);
+		if (PreferredIndex != INDEX_NONE) { return PreferredIndex; }
+		return Bindings.Num() > 0 ? 0 : INDEX_NONE;
+	}
 }
 
 bool FCirrovaModuleAssembly::Submit(
@@ -100,6 +147,41 @@ bool FCirrovaModuleAssembly::Submit(
 	Candidate.Reserve(Document.Modules.Num());
 	for (const FCirrovaGraphModule& Module : Document.Modules) { Candidate.Add(Module.ToConfig()); }
 	return CompileAndPublish(Candidate, &Document, bStartup, OutError);
+}
+
+void FCirrovaModuleAssembly::SetBaseTopologyPlan(
+	const CirrovaTopology::FCirrovaGtPlan& BasePlan,
+	const TArray<CirrovaTopology::FCirrovaPtSampleBinding>& SampleBindings
+)
+{
+	BaseGtPlan = BasePlan;
+	BaseSampleBindings = SampleBindings;
+}
+
+bool FCirrovaModuleAssembly::FindRevisionLayout(
+	const uint64 Revision,
+	FCirrovaPlanRevisionLayout& OutLayout
+) const
+{
+	for (const FCirrovaPlanRevisionLayout& Layout : RevisionLayouts)
+	{
+		if (Layout.Revision == Revision)
+		{
+			OutLayout = Layout;
+			return true;
+		}
+	}
+	return false;
+}
+
+uint64 FCirrovaModuleAssembly::GetLatestRevision() const
+{
+	uint64 Latest = Plan ? Plan->Revision : 0;
+	for (const FCirrovaPlanRevisionLayout& Layout : RevisionLayouts)
+	{
+		Latest = FMath::Max(Latest, Layout.Revision);
+	}
+	return Latest;
 }
 
 bool FCirrovaModuleAssembly::CompileAndPublish(
@@ -132,15 +214,17 @@ bool FCirrovaModuleAssembly::CompileAndPublish(
 	Next->Simulator->SetCapabilities(Registry.GetHostCapabilities());
 	Next->Simulator->SetImplicitIslandSolveEnabled(bImplicitIslandSolveEnabled);
 	Next->Revision = Plan ? Plan->Revision + 1 : (InitialRevision > 0 ? InitialRevision : 1);
+	Next->PtSampleBindings = BaseSampleBindings;
+	Next->LayoutId = BaseGtPlan.LayoutId;
+	Next->HostCapabilities = Registry.GetHostCapabilities();
 	CirrovaContainer::FGraph& Graph = Next->Simulator->Graph();
 	const auto MakeFailMessage = [&OutError](const FString& Message) { OutError = Message; return false; };
 
 	FInputs NextInputs;
 	NextInputs.ByModule.Init(INDEX_NONE, Candidate.Num());
-	TArray<uint8> NextShaftWired;
-	NextShaftWired.Init(0, Candidate.Num());
 	TMap<int64, FInstance> NextInstances;
 	TMap<uint64, FInstance> ByNode;
+	TMap<uint64, FPlannedModuleBindings> NodeBindings;
 	TMap<uint64, FCirrovaModuleTypeDescriptor> Registered;
 
 	const auto AddSource = [&](const int64 StableId, const FName Name, const float Level) -> int32
@@ -168,9 +252,9 @@ bool FCirrovaModuleAssembly::CompileAndPublish(
 		return Channel;
 	};
 
-	TMap<int64, int32> WiredChannelByModuleId;
+	TMap<int64, TMap<FName, int32>> WiredChannelByModule;
 	TMap<int64, CirrovaContainer::FPortId> AnchorPortById;
-	TMap<int64, TPair<CirrovaContainer::FPortId, FName>> WiredAnchorByModuleId;
+	TMap<int64, TMap<FName, CirrovaContainer::FPortId>> WiredAnchorByModule;
 	if (Document)
 	{
 		// 来源独立于边存在。改名不是换源；同名的新 ID 不继承旧电平。
@@ -207,12 +291,12 @@ bool FCirrovaModuleAssembly::CompileAndPublish(
 		{
 			if (const int32* SourceChannel = NextInputs.BySourceId.Find(Edge.Source.NodeId))
 			{
-				WiredChannelByModuleId.Add(Edge.Target.NodeId, *SourceChannel);
+				WiredChannelByModule.FindOrAdd(Edge.Target.NodeId).Add(Edge.Target.Port, *SourceChannel);
 				continue;
 			}
 			if (const CirrovaContainer::FPortId* AnchorPort = AnchorPortById.Find(Edge.Source.NodeId))
 			{
-				WiredAnchorByModuleId.Add(Edge.Target.NodeId, TPair<CirrovaContainer::FPortId, FName>(*AnchorPort, Edge.Target.Port));
+				WiredAnchorByModule.FindOrAdd(Edge.Target.NodeId).Add(Edge.Target.Port, *AnchorPort);
 				continue;
 			}
 			OutError = FString::Printf(TEXT("模块图边 %lld 的来源 %lld 既不是控制源也不是锚点。"),
@@ -297,76 +381,141 @@ bool FCirrovaModuleAssembly::CompileAndPublish(
 		{
 			return Fail(TEXT("无法建立效应器节点。"));
 		}
-		const CirrovaContainer::FPortId InputPort = Graph.GetNodePort(Node, 0);
-		if (!InputPort.IsValid())
-		{
-			return Fail(TEXT("无法建立效应器节点。"));
-		}
-		ByNode.Add(Node.Raw(), MoveTemp(Instance));
 
-		if (const TPair<CirrovaContainer::FPortId, FName>* Wire = WiredAnchorByModuleId.Find(Config.StableId))
+		TArray<CirrovaContainer::FPortId> ModulePorts;
+		ModulePorts.SetNum(TypeDescriptor->Ports.Num());
+		for (int32 PortIndex = 0; PortIndex < TypeDescriptor->Ports.Num(); ++PortIndex)
 		{
-			int32 PortIndex = INDEX_NONE;
-			for (int32 CandidateIndex = 0; CandidateIndex < TypeDescriptor->Ports.Num(); ++CandidateIndex)
+			ModulePorts[PortIndex] = Graph.GetNodePort(Node, static_cast<size_t>(PortIndex));
+			if (!ModulePorts[PortIndex].IsValid())
 			{
-				if (TypeDescriptor->Ports[CandidateIndex].Name == Wire->Value)
+				return Fail(TEXT("无法建立效应器节点。"));
+			}
+		}
+
+		FPlannedModuleBindings PlannedBindings;
+		for (int32 PortIndex = 0; PortIndex < TypeDescriptor->Ports.Num(); ++PortIndex)
+		{
+			const FCirrovaPortSchema& Port = TypeDescriptor->Ports[PortIndex];
+			if (IsRotationalInputPort(Port))
+			{
+				FCirrovaBoundModulePort Binding;
+				Binding.Name = Port.Name;
+				Binding.Slot = PortIndex;
+				Binding.Port = ModulePorts[PortIndex];
+				Binding.bConnected = false;
+				PlannedBindings.ShaftBindings.Add(Binding);
+			}
+			else if (IsScalarInputPort(Port))
+			{
+				FCirrovaBoundModulePort Binding;
+				Binding.Name = Port.Name;
+				Binding.Slot = PortIndex;
+				Binding.Port = ModulePorts[PortIndex];
+				Binding.bConnected = false;
+				PlannedBindings.TriggerBindings.Add(Binding);
+			}
+		}
+
+		if (Document && PlannedBindings.ShaftBindings.Num() > 0)
+		{
+			if (const TMap<FName, CirrovaContainer::FPortId>* WiredAnchors =
+				WiredAnchorByModule.Find(Config.StableId))
+			{
+				for (FCirrovaBoundModulePort& Binding : PlannedBindings.ShaftBindings)
 				{
-					PortIndex = CandidateIndex;
-					break;
+					const CirrovaContainer::FPortId* AnchorPort = WiredAnchors->Find(Binding.Name);
+					if (!AnchorPort) { continue; }
+					std::string ConnectError;
+					if (!Graph.Connect(*AnchorPort, Binding.Port, nullptr, &ConnectError))
+					{
+						OutError = FString::Printf(TEXT("模块 %d (StableId %lld) 无法连接到锚点端口 %s：%s"),
+							Index, Config.StableId, *Binding.Name.ToString(), *FromUtf8(ConnectError));
+						return false;
+					}
+					Binding.bConnected = true;
 				}
 			}
-			if (PortIndex == INDEX_NONE)
-			{
-				OutError = FString::Printf(TEXT("模块 %d (StableId %lld) 缺少锚点端口 %s。"),
-					Index, Config.StableId, *Wire->Value.ToString());
-				return false;
-			}
-			const CirrovaContainer::FPortId ModuleShaftPort = Graph.GetNodePort(Node, static_cast<size_t>(PortIndex));
-			std::string ConnectError;
-			if (!ModuleShaftPort.IsValid()
-				|| !Graph.Connect(Wire->Key, ModuleShaftPort, nullptr, &ConnectError))
-			{
-				OutError = FString::Printf(TEXT("模块 %d (StableId %lld) 无法连接到锚点端口 %s：%s"),
-					Index, Config.StableId, *Wire->Value.ToString(), *FromUtf8(ConnectError));
-				return false;
-			}
-			NextShaftWired[Index] = 1;
 		}
 
-		int32& Channel = NextInputs.ByModule[Index];
 		if (Document)
 		{
-			const int32* Wired = WiredChannelByModuleId.Find(Config.StableId);
-			if (!Wired) { continue; } // 无边：保留执行器，不创建可写的隐式来源。
-			Channel = *Wired;
-		}
-		else if (const int32* Shared = NextInputs.ByName.Find(Config.TriggerChannel)) { Channel = *Shared; }
-		else
-		{
-			float Level = 0.0f;
-			if (bSameAssembly && !Config.TriggerChannel.IsNone())
+			if (const TMap<FName, int32>* WiredChannels = WiredChannelByModule.Find(Config.StableId))
 			{
-				if (const int32* Old = Inputs.ByName.Find(Config.TriggerChannel))
+				for (FCirrovaBoundModulePort& Binding : PlannedBindings.TriggerBindings)
 				{
-					if (Inputs.Levels.IsValidIndex(*Old)) { Level = Inputs.Levels[*Old]; }
+					const int32* Channel = WiredChannels->Find(Binding.Name);
+					if (!Channel) { continue; }
+					if (!Next->TriggerSourcePorts.IsValidIndex(*Channel))
+					{
+						OutError = FString::Printf(TEXT("模块 %d (StableId %lld) 无法接入控制源（每个源最多 %d 条边）：控制源无效。"),
+							Index, Config.StableId, CirrovaModuleGraph::MaxFanout);
+						return false;
+					}
+					std::string ConnectError;
+					if (!Graph.Connect(Next->TriggerSourcePorts[*Channel], Binding.Port, nullptr, &ConnectError))
+					{
+						OutError = FString::Printf(TEXT("模块 %d (StableId %lld) 无法接入控制源（每个源最多 %d 条边）：%s"),
+							Index, Config.StableId, CirrovaModuleGraph::MaxFanout, *FromUtf8(ConnectError));
+						return false;
+					}
+					Binding.bConnected = true;
 				}
 			}
-			else if (bReuse && Config.TriggerChannel.IsNone() && Configs[Previous->ConfigIndex].TriggerChannel.IsNone()
-				&& Inputs.ByModule.IsValidIndex(Previous->ConfigIndex))
+			const FCirrovaBoundModulePort* LegacyTrigger =
+				FindPreferredConnectedBinding(PlannedBindings.TriggerBindings, CirrovaModuleGraph::SinkPort);
+			if (LegacyTrigger && NextInputs.ByModule.IsValidIndex(Index))
 			{
-				const int32 OldChannel = Inputs.ByModule[Previous->ConfigIndex];
-				if (Inputs.Levels.IsValidIndex(OldChannel)) { Level = Inputs.Levels[OldChannel]; }
+				if (const TMap<FName, int32>* WiredChannels = WiredChannelByModule.Find(Config.StableId))
+				{
+					if (const int32* Channel = WiredChannels->Find(LegacyTrigger->Name))
+					{
+						NextInputs.ByModule[Index] = *Channel;
+					}
+				}
 			}
-			Channel = AddSource(0, Config.TriggerChannel, Level);
-			if (Channel == INDEX_NONE) { return Fail(TEXT("无法建立控制通道。")); }
 		}
-		std::string ConnectError;
-		if (!Graph.Connect(Next->TriggerSourcePorts[Channel], InputPort, nullptr, &ConnectError))
+		else
 		{
-			OutError = FString::Printf(TEXT("模块 %d (StableId %lld) 无法接入控制源（每个源最多 %d 条边）：%s"),
-				Index, Config.StableId, CirrovaModuleGraph::MaxFanout, *FromUtf8(ConnectError));
-			return false;
+			const int32 LegacyTriggerIndex =
+				FindPreferredBindingIndex(PlannedBindings.TriggerBindings, CirrovaModuleGraph::SinkPort);
+			if (LegacyTriggerIndex != INDEX_NONE)
+			{
+				FCirrovaBoundModulePort& LegacyBinding = PlannedBindings.TriggerBindings[LegacyTriggerIndex];
+				int32& Channel = NextInputs.ByModule[Index];
+				if (const int32* Shared = NextInputs.ByName.Find(Config.TriggerChannel)) { Channel = *Shared; }
+				else
+				{
+					float Level = 0.0f;
+					if (bSameAssembly && !Config.TriggerChannel.IsNone())
+					{
+						if (const int32* Old = Inputs.ByName.Find(Config.TriggerChannel))
+						{
+							if (Inputs.Levels.IsValidIndex(*Old)) { Level = Inputs.Levels[*Old]; }
+						}
+					}
+					else if (bReuse && Config.TriggerChannel.IsNone() && Configs[Previous->ConfigIndex].TriggerChannel.IsNone()
+						&& Inputs.ByModule.IsValidIndex(Previous->ConfigIndex))
+					{
+						const int32 OldChannel = Inputs.ByModule[Previous->ConfigIndex];
+						if (Inputs.Levels.IsValidIndex(OldChannel)) { Level = Inputs.Levels[OldChannel]; }
+					}
+					Channel = AddSource(0, Config.TriggerChannel, Level);
+					if (Channel == INDEX_NONE) { return Fail(TEXT("无法建立控制通道。")); }
+				}
+				std::string ConnectError;
+				if (!Graph.Connect(Next->TriggerSourcePorts[Channel], LegacyBinding.Port, nullptr, &ConnectError))
+				{
+					OutError = FString::Printf(TEXT("模块 %d (StableId %lld) 无法接入控制源（每个源最多 %d 条边）：%s"),
+						Index, Config.StableId, CirrovaModuleGraph::MaxFanout, *FromUtf8(ConnectError));
+					return false;
+				}
+				LegacyBinding.bConnected = true;
+			}
 		}
+
+		ByNode.Add(Node.Raw(), MoveTemp(Instance));
+		NodeBindings.Add(Node.Raw(), MoveTemp(PlannedBindings));
 	}
 
 	if (!Next->Simulator->Recompile(&CompileError))
@@ -378,7 +527,6 @@ bool FCirrovaModuleAssembly::CompileAndPublish(
 		return false;
 	}
 
-	constexpr uint32 EffectorBit = 1u << static_cast<uint32>(CirrovaContainer::EExecutionClass::Effector);
 	Next->Effectors.Reserve(ByNode.Num());
 	for (const CirrovaContainer::FCompiledModule& Info : Next->Simulator->Compiled().Modules())
 	{
@@ -389,53 +537,145 @@ bool FCirrovaModuleAssembly::CompileAndPublish(
 		}
 		const FInstance* Binding = ByNode.Find(Info.Node.Raw());
 		const FCirrovaModuleTypeDescriptor* TypeDescriptor = Binding ? Registered.Find(Binding->Type) : nullptr;
-		const CirrovaContainer::FPortId InputPort = Info.Ports.empty() ? CirrovaContainer::FPortId{} : Info.Ports[0];
-		if (!Binding || !TypeDescriptor || Info.Metadata.ModuleType != Binding->Type
+		const FPlannedModuleBindings* PlannedBindings = NodeBindings.Find(Info.Node.Raw());
+		if (!Binding || !TypeDescriptor || !PlannedBindings
+			|| Info.Metadata.ModuleType != Binding->Type
 			|| Info.Metadata.StableId != static_cast<uint64>(Candidate[Binding->ConfigIndex].StableId)
 			|| Info.Ports.size() != static_cast<size_t>(TypeDescriptor->Ports.Num())
-			|| (Info.ClassMask & EffectorBit) == 0
-			|| !InputPort.IsValid())
+			|| Info.ClassMask == 0)
 		{
 			return MakeFailMessage(TEXT("编译计划中的效应器绑定不匹配。"));
 		}
 
-		CirrovaContainer::FPortId ShaftPort;
-		int32 ShaftPortIndex = INDEX_NONE;
-		for (int32 PortIndex = 0; PortIndex < TypeDescriptor->Ports.Num(); ++PortIndex)
+		FCirrovaBoundEffector Effector;
+		Effector.ConfigIndex = Binding->ConfigIndex;
+		Effector.Executor = Binding->Executor;
+		Effector.ResolvedModeId = Info.ModeId;
+		Effector.ResolvedClassMask = Info.ClassMask;
+		Effector.StableId = Candidate[Binding->ConfigIndex].StableId;
+		Effector.TypeId = Candidate[Binding->ConfigIndex].TypeId;
+		Effector.OutputSchemas = TypeDescriptor->Outputs;
+
+		Effector.ShaftBindings = PlannedBindings->ShaftBindings;
+		for (FCirrovaBoundModulePort& PortBinding : Effector.ShaftBindings)
 		{
-			if (TypeDescriptor->Ports[PortIndex].Name == CirrovaModuleGraph::ShaftPort)
+			if (!TypeDescriptor->Ports.IsValidIndex(PortBinding.Slot))
 			{
-				ShaftPortIndex = PortIndex;
-				break;
+				return MakeFailMessage(TEXT("编译计划中的效应器轴端口绑定不匹配。"));
 			}
-		}
-		if (ShaftPortIndex != INDEX_NONE)
-		{
-			ShaftPort = Graph.GetNodePort(Info.Node, static_cast<size_t>(ShaftPortIndex));
-			if (!ShaftPort.IsValid())
+			PortBinding.Port = Graph.GetNodePort(Info.Node, static_cast<size_t>(PortBinding.Slot));
+			if (!PortBinding.Port.IsValid())
 			{
 				return MakeFailMessage(TEXT("编译计划中的效应器轴端口绑定不匹配。"));
 			}
 		}
-		const bool bShaftConnected = NextShaftWired[Binding->ConfigIndex] != 0;
-		if (bShaftConnected && !ShaftPort.IsValid())
+		Effector.TriggerBindings = PlannedBindings->TriggerBindings;
+		for (FCirrovaBoundModulePort& PortBinding : Effector.TriggerBindings)
 		{
-			return MakeFailMessage(TEXT("编译计划中的效应器轴连接缺少端口。"));
+			if (!TypeDescriptor->Ports.IsValidIndex(PortBinding.Slot))
+			{
+				return MakeFailMessage(TEXT("编译计划中的效应器绑定不匹配。"));
+			}
+			PortBinding.Port = Graph.GetNodePort(Info.Node, static_cast<size_t>(PortBinding.Slot));
+			if (!PortBinding.Port.IsValid())
+			{
+				return MakeFailMessage(TEXT("编译计划中的效应器绑定不匹配。"));
+			}
 		}
-		FCirrovaBoundEffector Effector;
-		Effector.TriggerPort = InputPort;
-		Effector.ConfigIndex = Binding->ConfigIndex;
-		Effector.Executor = Binding->Executor;
-		Effector.bTriggerConnected = NextInputs.ByModule[Binding->ConfigIndex] != INDEX_NONE;
-		Effector.ResolvedModeId = Info.ModeId;
-		Effector.ResolvedClassMask = Info.ClassMask;
-		Effector.ShaftPort = ShaftPort;
-		Effector.bShaftConnected = bShaftConnected;
-		Effector.StableId = Candidate[Binding->ConfigIndex].StableId;
-		Effector.TypeId = Candidate[Binding->ConfigIndex].TypeId;
+
+		const FCirrovaBoundModulePort* LegacyTrigger =
+			FindPreferredConnectedBinding(Effector.TriggerBindings, CirrovaModuleGraph::SinkPort);
+		if (LegacyTrigger)
+		{
+			Effector.TriggerPort = LegacyTrigger->Port;
+			Effector.bTriggerConnected = true;
+		}
+		const FCirrovaBoundModulePort* LegacyShaft =
+			FindPreferredConnectedBinding(Effector.ShaftBindings, CirrovaModuleGraph::ShaftPort);
+		if (LegacyShaft)
+		{
+			Effector.ShaftPort = LegacyShaft->Port;
+			Effector.bShaftConnected = true;
+		}
 		Next->Effectors.Add(MoveTemp(Effector));
 	}
 	if (Next->Effectors.Num() != ByNode.Num()) { return Fail(TEXT("候选计划缺少效应器。")); }
+
+	FCirrovaPlanRevisionLayout RevisionLayout;
+	RevisionLayout.Revision = Next->Revision;
+	RevisionLayout.LayoutId = BaseGtPlan.LayoutId;
+	RevisionLayout.Modules.Reserve(Next->Effectors.Num());
+	for (const FCirrovaBoundEffector& Effector : Next->Effectors)
+	{
+		FCirrovaPlanModuleRef ModuleRef;
+		ModuleRef.TypeId = Effector.TypeId;
+		ModuleRef.StableId = Effector.StableId;
+		RevisionLayout.Modules.Add(ModuleRef);
+	}
+	RevisionLayout.GtPlan = BaseGtPlan;
+	RevisionLayout.GtPlan.Revision = Next->Revision;
+	RevisionLayout.GtPlan.LayoutId = BaseGtPlan.LayoutId;
+	RevisionLayout.GtPlan.Behaviors.Reset();
+	for (const CirrovaTopology::FCirrovaGtBehaviorSlot& Slot : BaseGtPlan.Behaviors)
+	{
+		if (Slot.BehaviorId.IsNone()) { continue; }
+		if (Slot.bRequiresPhysicsModule)
+		{
+			const bool bHasModule = RevisionLayout.Modules.ContainsByPredicate(
+				[&Slot](const FCirrovaPlanModuleRef& Ref)
+				{
+					return Ref.TypeId == Slot.ModuleType && Ref.StableId == Slot.ModuleStableId;
+				});
+			if (!bHasModule) { continue; }
+		}
+		RevisionLayout.GtPlan.Behaviors.Add(Slot);
+	}
+	for (const FCirrovaBoundEffector& Effector : Next->Effectors)
+	{
+		const uint64 Type = Registry.GetGraphTypeId(Effector.TypeId);
+		const FCirrovaModuleTypeDescriptor* TypeDescriptor = Registered.Find(Type);
+		if (!TypeDescriptor) { continue; }
+		for (const FCirrovaModuleOutputSchema& Schema : TypeDescriptor->Outputs)
+		{
+			bool bExists = false;
+			for (const CirrovaTopology::FCirrovaGtModuleOutput& Existing : RevisionLayout.GtPlan.ModuleOutputs)
+			{
+				if (Existing.ModuleType == Effector.TypeId && Existing.Key == Schema.Key)
+				{
+					bExists = true;
+					break;
+				}
+			}
+			if (bExists) { continue; }
+			CirrovaTopology::FCirrovaGtModuleOutput ModuleOutput;
+			ModuleOutput.ModuleType = Effector.TypeId;
+			ModuleOutput.Key = Schema.Key;
+			ModuleOutput.Phase = Schema.Phase;
+			ModuleOutput.Unit = Schema.Unit;
+			ModuleOutput.bContinuous = Schema.bContinuous;
+			ModuleOutput.bRequiresConnection = Schema.bRequiresConnection;
+			RevisionLayout.GtPlan.ModuleOutputs.Add(ModuleOutput);
+		}
+	}
+	RevisionLayouts.Add(RevisionLayout);
+	RevisionLayouts.Sort([](const FCirrovaPlanRevisionLayout& A, const FCirrovaPlanRevisionLayout& B)
+	{
+		return A.Revision < B.Revision;
+	});
+	while (RevisionLayouts.Num() > 16)
+	{
+		int32 RemoveIndex = INDEX_NONE;
+		for (int32 LayoutIndex = 0; LayoutIndex < RevisionLayouts.Num(); ++LayoutIndex)
+		{
+			if (RevisionLayouts[LayoutIndex].Revision != Next->Revision)
+			{
+				RemoveIndex = LayoutIndex;
+				break;
+			}
+		}
+		if (RemoveIndex == INDEX_NONE) { break; }
+		RevisionLayouts.RemoveAt(RemoveIndex);
+	}
 
 	AssemblyId = NextAssemblyId;
 	Configs = Candidate;
