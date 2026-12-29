@@ -264,7 +264,7 @@ Cirrova 遵循一条设计公理（Axiom）：**一套仿真法则应能驱动�
 
 **开发者为模块赋予行为，运行时为行为提供执行机制。**
 
-延伸阅读：[API 人体工程学](Docs/api-ergonomics.md) · [实施方案与验收标准](Docs/Plans/API-Ergonomics.md)
+延伸阅读：[API 人体工程学](Docs/api-ergonomics.md) · [实施方案与验收标准](Docs/Plans/API-Ergonomics.md) · [M8 实施证据](Docs/Plans/API-Ergonomics-M8-Evidence.md) · [开发者快速开始](Docs/Guides/DeveloperQuickStart.md) · [旧车迁移指南](Docs/Guides/LegacyMigrationGuide.md) · [扩展示例](Docs/Guides/ExtensionExample.md) · [诊断表](Docs/Guides/DiagnosticsReference.md)
 
 ## 特性
 
@@ -282,7 +282,8 @@ Cirrova 遵循一条设计公理（Axiom）：**一套仿真法则应能驱动�
 - **模块**（`CirrovaModules`）：类型注册表支持端口声明、执行模式、宿主能力需求与参数 schema；严格且有界的 JSON 图文档；带预算的单物理步命令缓冲；内置 `Firework`、`Thruster`、`Balloon`、`Umbrella` 与 `Propeller` 效应器。螺旋桨具有信号驱动与轴驱动两种模式。
 - **外部模块**：宿主可注册模块类型，并按稳定 ID、端口与模式添加实例。执行器运行在物理线程，通过命令缓冲提交力或轴扭矩，不访问 UObject、UWorld 或蓝图。
 - **控制图**：独立的游戏线程有限数据流图，包含输入、常量、数学、逻辑、控制与输出节点。反馈环必须经过 `Delay` 或 `Memory`。文档支持校验、编译、JSON 序列化，并在原位替换时迁移状态。
-- **验证**：核心 C++ 自检（`CORE`，5312 项）加 110 个 Unreal 自动化场景（既有 78 个场景 + 31 个 Jolt 基线场景 `T83-T113` + `CORE`），可通过命令行选择（`-CirrovaTest=ALL` 展开全部集合）；测试运行器内部固定 60 Hz 逻辑帧率（仍建议加 `-ExecCmds="t.MaxFPS 60"`）。`T110` 为多载具 LOD/压力基准，可用 `-CirrovaStressVehicles=N`（默认 16）或 `-CirrovaStressAll=1` 配置；64 车与 225 车指标记录在 `Docs/Plans-Jolt/04-Cross-Check-and-Verification-Log.md` §8.1。覆盖包括 T81 重演射线缓存、T82 Cluster Union 部件追踪器、T100 真凸包探针、T103 状态记录重演一致性与 T112 阶段钩子顺序/命令/清理。网络预测数据/快照测试为单进程运行；双端延迟/丢包行为需按手工 PIE 清单验证（见 [Plans/05](Docs/Plans/05-Implementation-Roadmap-and-File-Map.md) §4.3 与 §6）。
+- **API 人体工程学与工作流（M0–M8 证据）**：稳定的类型化角色（`FrontLeft : Wheel`）与提供者映射；可保存的 `UCirrovaVehicleDefinition` 资产、实例绑定与诊断；可编程类型化拓扑与只读观测、GT 计划、采样阶段与模块输出 schema；声明式 GT 玩法行为（生命周期、订阅、资源写入权、控制动作与一次性项目调用）；表现绑定；编写/校验层（共享图校验、连接建议、检查文本、旧车只读导入预览、Cook 前校验/迁移与规范快照往返）；编辑器模块（`CirrovaEditor`，含资产工厂、可停靠编写面板、命令与 `UEditorValidatorBase` 校验器）；以及测试扩展中的轴驱动泵/水箱资源示例（`T135`–`T139`）。新增只读 GT 运行期诊断（`GetRuntimeStats`/`ResetRuntimeStats`）：GT 阶段耗时、玩法/PT 队列峰值、热点容器重分配计数、每车网络序列化负载字节与修订滞留；模块输出订阅改为整数键/索引并缓存排序，稳定步不再按订阅者扫全表或按字符串查找（`T149`）。测试扩展的水箱/配额账本提供版本化内存快照保存/恢复（`FCirrovaPumpTankOwner::SaveState`/`RestoreState`），具备严格校验、全有或全无失败语义、恢复后重送/取水幂等与守恒（`T151`）；未修改网络协议或序列化格式。无头测试验证运行时、编写、校验与旧车闭环路径；真实 Slate 点击/停靠/快捷键、完整项目 GUI 重开、Cook commandlet、打包后 Development/Shipping 运行与蓝图图表 VM 调用仍未验证（见 [M7 证据](Docs/Plans/API-Ergonomics-M7-Evidence.md) 与 [M8 证据](Docs/Plans/API-Ergonomics-M8-Evidence.md)）。
+- **验证**：核心 C++ 自检（`CORE`，5327 项）加 148 个 Unreal 自动化场景（`-CirrovaTest=ALL`），可通过命令行选择；测试运行器内部固定 60 Hz 逻辑帧率（仍建议加 `-ExecCmds="t.MaxFPS 60"`）。当前无头环境全量通过 **131/148**；仅剩 17 项既定环境失败（地图常驻旧车占用绝对注册名额或依赖绝对计数的等待超时：`T0`、`T10`、`T25`、`T27`、`T28`、`T30`、`T31`、`T33`、`T34`、`T35`、`T36`、`T56`、`T62`、`T64`、`T70`、`T77`、`T110`）。`T106`（`tracked_restore_max_diff = 2.320965528488159`）、`T121`、`CORE`、`T131`–`T151` 通过。`T110` 为多载具 LOD/压力基准，可用 `-CirrovaStressVehicles=N`（默认 16）或 `-CirrovaStressAll=1` 配置；历史 64/225 车指标见 `Docs/Plans-Jolt/04-Cross-Check-and-Verification-Log.md` §8.1。人体工程学场景覆盖 `T114`–`T121`（角色/表现）、`T122`–`T130`（拓扑/观测/修订）、`T131`–`T134`（行为）、`T135`–`T139`（泵/水箱资源）、`T140`–`T144`（编写/诊断/Cook/持久化）、`T145`–`T148`（修订身份/幂等、加入/重连、性能对照与热路径不变量）、`T149`（GT 阶段/队列/分配/网络字节/修订统计与索引化订阅）、`T150`（旧车生命周期、配置索引回退、执行器复用与控制图迁移）与 `T151`（水箱/配额账本版本化快照保存/恢复、严格拒绝、幂等、守恒与代次交互）。网络预测数据/快照测试为单进程运行；双端延迟/丢包行为需按手工 PIE 清单验证（见 [Plans/05](Docs/Plans/05-Implementation-Roadmap-and-File-Map.md) §4.3 与 §6）。
 
 ## 行为
 
@@ -305,6 +306,7 @@ Cirrova 遵循一条设计公理（Axiom）：**一套仿真法则应能驱动�
 - **网络与持久化**：仅支持 Chaos Network Physics 预测路径；不提供传统 RPC 复制或非预测联机，且未实现 NetToken/Iris 压缩。网络物理需开启引擎 Physics Prediction 项目设置，自动化验证覆盖单进程测试与确定性快照/回放检查；双端延迟/丢包行为需在 PIE 中手工验证。重演地面缓存只适用于静态地面平面，缓存重演帧中将动态地面速度近似为零；动态/运动地面会使缓存失效。设置记录在二进制与 JSON 中均使用 schema 版本 8，旧版本或未知版本整体拒绝。除既有字段外，状态记录还包含轮胎摩擦持久槽（warm-start、上步累计冲量与共享组状态）、稳定性约束槽与 1D 求解器行；步内求解冲量一并记录，但跨时刻快照比较只要求跨步持久字段保持不变。网络命名的 `Channels`/`States` 通过本地通道名称表解析，并对内置输入通道提供名称回退；没有本地名称的未知通道哈希会被忽略。单载具网络状态记录上限为 64 条，超出时按固定构建顺序确定性省略尾部记录（可能包含模块或持久约束记录）。载具、模块与控制图的运行态不会跨进程重启保存或恢复；状态快照与模块/控制图状态迁移仅限进程内。
 - **履带载具**：履带模式是 D4 明确设计选择，而非缺失能力。它使用 `FTrack`、`FTrackPair` 与 `FWheel` 容器单元及共享轮端 DOF 组与组制动，刻意不创建容器发动机/离合器/齿轮箱节点；发动机、离合器与变速箱状态位于 `FCirrovaTrackedDrivetrainRuntime`，履带扭矩在驱动口注入；不创建 PTO 锚点与驾驶舱输入节点，倒挡/左右比请求经命名输入通道传入。
 - **阶段钩子与扩展**：在下一次拓扑重建前注册的 `ICirrovaVehicleStepHook` 回调会冻结进解析设置。由于 UE 默认关闭 C++ 异常，钩子不得抛出异常；钩子与模块命令均经过清洗并受预算限制（每个钩子默认 64 条），`OnPostSolve`/`OnVehicleReset` 的命令指针为空（只读）。
+- **API 人体工程学边界**：玩法资源的联网结算仍仅走本地 GT 非回滚权威路径（`SetNetworkSettlementEnabled(true)` 显式拒绝）；未为玩法资源或预测兼容玩法命令修改网络协议/序列化；M8 条目 2（专用服务器、双端 PIE 延迟/丢包、客户端预测权威确认与联网结算）保持未勾选；运行态库存与提交游标的快照恢复已由测试扩展 `T151` 覆盖。打包后 Development/Shipping 可执行文件、Cook commandlet 与真实编辑器交互仍未验证。性能对照指标（`T147`、`T148`、`T149`）为单次无头测量，不设固定百分比通过阈值；每车网络字节统计位于 `NetSerialize` 保存路径（已对照 `T80` 的 `99/32/151/31` 验证），不是传输层带宽；容器重分配计数覆盖 9 个 GT 热点复用容器，不是全局分配器计数；PT 命令队列峰值仅覆盖模块命令缓冲（不含步骤钩子缓冲）。M0 第 3 项已由隔离 `T150` 证据勾选。
 - **手工验证**：无头代理环境无法验证可视化/交互目标。`Docs/Plans-Jolt/03-Roadmap-Test-Plan.md` §4.6 的 M-1..M-5 仍标记为未验证：视觉化调试绘制（M-1）、编辑器 PIE 中现代默认操控与调参体验（M-2）、双端网络预测延迟/丢包（M-3）、目标硬件/Shipping profiler 性能（M-4）以及既有表现/音频/动画绑定手工清单（M-5）。T110 压力/LOD 指标已归档，但不能替代 M-4。
 - **休眠门控测试边界**：T99 自动化验证休眠门控解析配置、`bAllowPhysicsSleep` 保持与唤醒响应；测试夹具每帧唤醒物理体以保持静态力测量确定性，因此自动化不断言 Chaos 物理体真实进入 Sleeping 状态。
 - **共享轮胎约束槽**：共享轮胎摩擦约束容器按需增长并复用槽位（无固定运行容量上限）；持久状态捕获上限为 1024 槽。若某轮无约束槽（`TireConstraintIndex == INDEX_NONE`），约束耦合模式当前缺少逐轮显式力回退。
