@@ -17,6 +17,10 @@
         {
             "Name": "EnhancedInput",
             "Enabled": true
+        },
+        {
+            "Name": "DataValidation",
+            "Enabled": true
         }
     ],
     "Modules": [
@@ -43,6 +47,11 @@
         {
             "Name": "CirrovaTests",
             "Type": "DeveloperTool",
+            "LoadingPhase": "Default"
+        },
+        {
+            "Name": "CirrovaEditor",
+            "Type": "Editor",
             "LoadingPhase": "Default"
         }
     ]

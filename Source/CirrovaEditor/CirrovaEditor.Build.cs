@@ -1,0 +1,33 @@
+using UnrealBuildTool;
+
+public class CirrovaEditor : ModuleRules
+{
+	public CirrovaEditor(ReadOnlyTargetRules target) : base(target)
+	{
+		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
+
+		PublicDependencyModuleNames.AddRange(
+			[
+				"Core",
+				"CoreUObject",
+				"Engine",
+				"Cirrova",
+				"CirrovaModules"
+			]
+		);
+
+		PrivateDependencyModuleNames.AddRange(
+			[
+				"UnrealEd",
+				"AssetTools",
+				"AssetRegistry",
+				"DataValidation",
+				"Slate",
+				"SlateCore",
+				"InputCore",
+				"Json",
+				"JsonUtilities"
+			]
+		);
+	}
+}
