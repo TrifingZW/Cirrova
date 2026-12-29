@@ -44,8 +44,7 @@ struct FCirrovaMountedForce
 		{
 			return false;
 		}
-		Commands.AddForce(ForceN, PositionCm, Context.ModuleIndex);
-		return true;
+		return Commands.AddForceChecked(ForceN, PositionCm, Context.ModuleIndex).bAccepted;
 	}
 
 private:

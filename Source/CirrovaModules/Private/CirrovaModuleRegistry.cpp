@@ -6,6 +6,7 @@ namespace
 	constexpr int32 MaxPortNameChars = 128;
 	constexpr int32 MaxModeCount = 16;
 	constexpr int32 MaxParameterCount = 64;
+	constexpr int32 MaxOutputCount = 64;
 	constexpr uint32 ValidClassMask = 0xFF;
 	constexpr uint32 EffectorClassMask = 1u << static_cast<uint32>(CirrovaContainer::EExecutionClass::Effector);
 
@@ -313,14 +314,55 @@ bool FCirrovaModuleRegistry::ValidateDescriptor(
 			);
 			return false;
 		}
+		const bool bDefaultBelowMin = Schema.bExclusiveMin
+			? Schema.DefaultValue <= Schema.MinValue : Schema.DefaultValue < Schema.MinValue;
+		const bool bDefaultAboveMax = Schema.bExclusiveMax
+			? Schema.DefaultValue >= Schema.MaxValue : Schema.DefaultValue > Schema.MaxValue;
 		if (!FMath::IsFinite(Schema.DefaultValue) || !FMath::IsFinite(Schema.MinValue)
 			|| !FMath::IsFinite(Schema.MaxValue) || Schema.MinValue > Schema.MaxValue
-			|| Schema.DefaultValue < Schema.MinValue || Schema.DefaultValue > Schema.MaxValue)
+			|| bDefaultBelowMin || bDefaultAboveMax)
 		{
 			OutError = FString::Printf(
 				TEXT("模块类型 %s 的参数 %s 默认值或范围无效。"),
 				*Descriptor.TypeId.ToString(),
 				*Schema.Name.ToString()
+			);
+			return false;
+		}
+	}
+
+	if (Descriptor.Outputs.Num() > MaxOutputCount)
+	{
+		OutError = FString::Printf(
+			TEXT("模块类型 %s 的输出数量不能超过 %d。"),
+			*Descriptor.TypeId.ToString(),
+			MaxOutputCount
+		);
+		return false;
+	}
+	for (int32 OutputIndex = 0; OutputIndex < Descriptor.Outputs.Num(); ++OutputIndex)
+	{
+		const FCirrovaModuleOutputSchema& Schema = Descriptor.Outputs[OutputIndex];
+		const FString KeyText = Schema.Key.ToString();
+		if (Schema.Key.IsNone() || KeyText.IsEmpty() || KeyText.Len() > MaxPortNameChars)
+		{
+			OutError = FString::Printf(
+				TEXT("模块类型 %s 的输出 %d 名称必须非空且不超过 %d 字符。"),
+				*Descriptor.TypeId.ToString(),
+				OutputIndex,
+				MaxPortNameChars
+			);
+			return false;
+		}
+		const int32 ExistingIndex = Descriptor.Outputs.IndexOfByPredicate(
+			[&Schema](const FCirrovaModuleOutputSchema& Other) { return Other.Key == Schema.Key; }
+		);
+		if (ExistingIndex != OutputIndex)
+		{
+			OutError = FString::Printf(
+				TEXT("模块类型 %s 的输出 %s 重复。"),
+				*Descriptor.TypeId.ToString(),
+				*KeyText
 			);
 			return false;
 		}
@@ -420,15 +462,23 @@ bool FCirrovaModuleRegistry::ValidateParametersAgainst(
 			);
 			return false;
 		}
-		if (Pair.Value < Schema->MinValue || Pair.Value > Schema->MaxValue)
+		const bool bBelowMin = Schema->bExclusiveMin
+			? Pair.Value <= Schema->MinValue : Pair.Value < Schema->MinValue;
+		const bool bAboveMax = Schema->bExclusiveMax
+			? Pair.Value >= Schema->MaxValue : Pair.Value > Schema->MaxValue;
+		if (bBelowMin || bAboveMax)
 		{
+			const TCHAR* LeftBracket = Schema->bExclusiveMin ? TEXT("(") : TEXT("[");
+			const TCHAR* RightBracket = Schema->bExclusiveMax ? TEXT(")") : TEXT("]");
 			OutError = FString::Printf(
-				TEXT("模块类型 %s 的参数 %s = %g 超出范围 [%g, %g]。"),
+				TEXT("模块类型 %s 的参数 %s = %g 超出范围 %s%g, %g%s。"),
 				*TypeName,
 				*Pair.Key.ToString(),
 				Pair.Value,
+				LeftBracket,
 				Schema->MinValue,
-				Schema->MaxValue
+				Schema->MaxValue,
+				RightBracket
 			);
 			return false;
 		}

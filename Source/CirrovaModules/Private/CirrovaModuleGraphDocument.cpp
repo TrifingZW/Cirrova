@@ -12,7 +12,7 @@ namespace CirrovaGraphFormat
 	constexpr TCHAR ShaftKey[] = TEXT("Shaft");
 	constexpr int32 MaxSources = 256;
 	constexpr int32 MaxModules = 1024;
-	constexpr int32 MaxEdges = MaxModules; // One input per module, including disabled modules.
+	constexpr int32 MaxEdges = MaxModules * 4; // 每个模块可有多个命名输入端口（如 Trigger + Shaft）。
 	constexpr int32 MaxParameters = 64;
 	constexpr int32 MaxNameChars = 128;
 	constexpr int32 MaxJsonChars = 4 * 1024 * 1024;
@@ -51,7 +51,10 @@ namespace CirrovaGraphFormat
 		return Descriptor.Ports.FindByPredicate(
 			[Name, Domain](const FCirrovaPortSchema& Port)
 			{
-				return Port.Name == Name && Port.Domain == Domain;
+				return Port.Name == Name
+					&& Port.Domain == Domain
+					&& (Port.Direction == CirrovaContainer::EDirection::Input
+						|| Port.Direction == CirrovaContainer::EDirection::Bidirectional);
 			}
 		) != nullptr;
 	}
@@ -74,18 +77,39 @@ FCirrovaModuleConfig FCirrovaGraphModule::ToConfig() const
 
 bool FCirrovaModuleGraphDocument::Validate(FString& OutError) const
 {
+	return ValidateWithDiagnostic(OutError);
+}
+
+bool FCirrovaModuleGraphDocument::ValidateWithDiagnostic(
+	FString& OutError,
+	FName* OutCode,
+	int64* OutNodeId,
+	FName* OutPort,
+	int64* OutEdgeId
+) const
+{
 	using namespace CirrovaGraphFormat;
+	const auto FailAt = [&](const TCHAR* Code, const FString& Message, const int64 NodeId, const FName Port, const int64 EdgeId)
+	{
+		OutError = Message;
+		if (OutCode) { *OutCode = FName(Code); }
+		if (OutNodeId) { *OutNodeId = NodeId; }
+		if (OutPort) { *OutPort = Port; }
+		if (OutEdgeId) { *OutEdgeId = EdgeId; }
+		return false;
+	};
 	if (SchemaVersion != CirrovaModuleGraph::SchemaVersion || AssemblyId <= 0)
 	{
-		return Fail(OutError, TEXT("Expected schema_version 0 and a positive assembly_id."));
+		return FailAt(TEXT("Graph.SchemaInvalid"),
+			TEXT("Expected schema_version 0 and a positive assembly_id."), 0, NAME_None, 0);
 	}
 	if (Sources.Num() > MaxSources || Modules.Num() > MaxModules || Edges.Num() > MaxEdges)
 	{
-		return Fail(OutError, TEXT("Graph exceeds the source, module or edge limit."));
+		return FailAt(TEXT("Graph.Limit"), TEXT("Graph exceeds the source, module or edge limit."), 0, NAME_None, 0);
 	}
 	if (Anchors.Num() > CirrovaModuleGraph::MaxAnchors)
 	{
-		return Fail(OutError, TEXT("Graph exceeds the anchor limit."));
+		return FailAt(TEXT("Graph.Limit"), TEXT("Graph exceeds the anchor limit."), 0, NAME_None, 0);
 	}
 
 	TSet<int64> AnchorIds;
@@ -94,11 +118,15 @@ bool FCirrovaModuleGraphDocument::Validate(FString& OutError) const
 	{
 		if (Anchor.StableId <= 0 || AnchorIds.Contains(Anchor.StableId))
 		{
-			return Fail(OutError, FString::Printf(TEXT("Invalid or duplicate anchor ID %lld."), Anchor.StableId));
+			return FailAt(TEXT("Graph.AnchorInvalid"),
+				FString::Printf(TEXT("Invalid or duplicate anchor ID %lld."), Anchor.StableId),
+				Anchor.StableId, NAME_None, 0);
 		}
 		if (!IsNameText(Anchor.Anchor.ToString()) || AnchorNames.Contains(Anchor.Anchor))
 		{
-			return Fail(OutError, FString::Printf(TEXT("Anchor %lld needs a valid, unique name."), Anchor.StableId));
+			return FailAt(TEXT("Graph.AnchorInvalid"),
+				FString::Printf(TEXT("Anchor %lld needs a valid, unique name."), Anchor.StableId),
+				Anchor.StableId, NAME_None, 0);
 		}
 		AnchorIds.Add(Anchor.StableId);
 		AnchorNames.Add(Anchor.Anchor);
@@ -110,11 +138,15 @@ bool FCirrovaModuleGraphDocument::Validate(FString& OutError) const
 	{
 		if (Source.StableId <= 0 || Fanout.Contains(Source.StableId) || AnchorIds.Contains(Source.StableId))
 		{
-			return Fail(OutError, FString::Printf(TEXT("Invalid or duplicate source ID %lld."), Source.StableId));
+			return FailAt(TEXT("Graph.SourceInvalid"),
+				FString::Printf(TEXT("Invalid or duplicate source ID %lld."), Source.StableId),
+				Source.StableId, NAME_None, 0);
 		}
 		if (!IsNameText(Source.Channel.ToString()) || Channels.Contains(Source.Channel))
 		{
-			return Fail(OutError, FString::Printf(TEXT("Source %lld needs a valid, unique channel."), Source.StableId));
+			return FailAt(TEXT("Graph.SourceInvalid"),
+				FString::Printf(TEXT("Source %lld needs a valid, unique channel."), Source.StableId),
+				Source.StableId, NAME_None, 0);
 		}
 		Channels.Add(Source.Channel);
 		Fanout.Add(Source.StableId, 0);
@@ -128,30 +160,40 @@ bool FCirrovaModuleGraphDocument::Validate(FString& OutError) const
 		if (Module.StableId <= 0 || Fanout.Contains(Module.StableId) || ModuleIds.Contains(Module.StableId)
 			|| AnchorIds.Contains(Module.StableId))
 		{
-			return Fail(OutError, FString::Printf(TEXT("Invalid or duplicate module ID %lld."), Module.StableId));
+			return FailAt(TEXT("Graph.ModuleInvalid"),
+				FString::Printf(TEXT("Invalid or duplicate module ID %lld."), Module.StableId),
+				Module.StableId, NAME_None, 0);
 		}
 		FCirrovaModuleTypeDescriptor TypeDescriptor;
 		if (Module.TypeVersion != CirrovaModuleGraph::EffectorTypeVersion || !IsNameText(Module.TypeId.ToString()) ||
 			!Registry.GetDescriptor(Module.TypeId, TypeDescriptor))
 		{
-			return Fail(OutError, FString::Printf(TEXT("Module %lld: unsupported type '%s' version %d."),
-				Module.StableId, *Module.TypeId.ToString(), Module.TypeVersion));
+			return FailAt(TEXT("Graph.ModuleInvalid"),
+				FString::Printf(TEXT("Module %lld: unsupported type '%s' version %d."),
+					Module.StableId, *Module.TypeId.ToString(), Module.TypeVersion),
+				Module.StableId, NAME_None, 0);
 		}
 		if (!Module.LocalTransform.IsValid() || Module.Parameters.Num() > MaxParameters)
 		{
-			return Fail(OutError, FString::Printf(TEXT("Module %lld: invalid transform or too many parameters."), Module.StableId));
+			return FailAt(TEXT("Graph.ModuleInvalid"),
+				FString::Printf(TEXT("Module %lld: invalid transform or too many parameters."), Module.StableId),
+				Module.StableId, NAME_None, 0);
 		}
 		for (const auto& Pair : Module.Parameters)
 		{
 			if (!IsNameText(Pair.Key.ToString()) || !FMath::IsFinite(Pair.Value))
 			{
-				return Fail(OutError, FString::Printf(TEXT("Module %lld: invalid parameter name or non-finite value."), Module.StableId));
+				return FailAt(TEXT("Graph.ParameterInvalid"),
+					FString::Printf(TEXT("Module %lld: invalid parameter name or non-finite value."), Module.StableId),
+					Module.StableId, Pair.Key, 0);
 			}
 		}
 		FString ParameterError;
 		if (!Registry.ValidateParameters(Module.TypeId, Module.Parameters, ParameterError))
 		{
-			return Fail(OutError, FString::Printf(TEXT("Module %lld: %s"), Module.StableId, *ParameterError));
+			return FailAt(TEXT("Graph.ParameterInvalid"),
+				FString::Printf(TEXT("Module %lld: %s"), Module.StableId, *ParameterError),
+				Module.StableId, NAME_None, 0);
 		}
 		ModuleIds.Add(Module.StableId);
 		ModuleDescriptors.Add(Module.StableId, MoveTemp(TypeDescriptor));
@@ -164,22 +206,27 @@ bool FCirrovaModuleGraphDocument::Validate(FString& OutError) const
 	{
 		if (Edge.StableId <= 0 || EdgeIds.Contains(Edge.StableId))
 		{
-			return Fail(OutError, FString::Printf(TEXT("Invalid or duplicate edge ID %lld."), Edge.StableId));
+			return FailAt(TEXT("Graph.EdgeInvalid"),
+				FString::Printf(TEXT("Invalid or duplicate edge ID %lld."), Edge.StableId),
+				Edge.Target.NodeId, Edge.Target.Port, Edge.StableId);
 		}
 		int32* Count = Fanout.Find(Edge.Source.NodeId);
 		if (Count)
 		{
 			const FCirrovaModuleTypeDescriptor* TypeDescriptor = ModuleDescriptors.Find(Edge.Target.NodeId);
 			if (Edge.Source.Port != CirrovaModuleGraph::SourcePort || !TypeDescriptor
-				|| Edge.Target.Port != CirrovaModuleGraph::SinkPort
-				|| !HasPort(*TypeDescriptor, CirrovaModuleGraph::SinkPort, CirrovaContainer::EDomain::SignalScalar))
+				|| !HasPort(*TypeDescriptor, Edge.Target.Port, CirrovaContainer::EDomain::SignalScalar))
 			{
-				return Fail(OutError, FString::Printf(TEXT("Edge %lld must bind an existing source output to an existing module input."), Edge.StableId));
+				return FailAt(TEXT("Graph.EdgeInvalid"),
+					FString::Printf(TEXT("Edge %lld must bind an existing source output to an existing module input."), Edge.StableId),
+					Edge.Target.NodeId, Edge.Target.Port, Edge.StableId);
 			}
 			if (*Count >= CirrovaModuleGraph::MaxFanout
 				|| BoundInputs.FindOrAdd(Edge.Target.NodeId).Contains(Edge.Target.Port))
 			{
-				return Fail(OutError, FString::Printf(TEXT("Edge %lld exceeds source fanout or binds an occupied input."), Edge.StableId));
+				return FailAt(TEXT("Graph.EdgeConflict"),
+					FString::Printf(TEXT("Edge %lld exceeds source fanout or binds an occupied input."), Edge.StableId),
+					Edge.Target.NodeId, Edge.Target.Port, Edge.StableId);
 			}
 			++*Count;
 			BoundInputs.FindOrAdd(Edge.Target.NodeId).Add(Edge.Target.Port);
@@ -189,15 +236,18 @@ bool FCirrovaModuleGraphDocument::Validate(FString& OutError) const
 		{
 			const FCirrovaModuleTypeDescriptor* TypeDescriptor = ModuleDescriptors.Find(Edge.Target.NodeId);
 			if (Edge.Source.Port != CirrovaModuleGraph::ShaftPort || !TypeDescriptor
-				|| Edge.Target.Port != CirrovaModuleGraph::ShaftPort
-				|| !HasPort(*TypeDescriptor, CirrovaModuleGraph::ShaftPort, CirrovaContainer::EDomain::Rotational1D))
+				|| !HasPort(*TypeDescriptor, Edge.Target.Port, CirrovaContainer::EDomain::Rotational1D))
 			{
-				return Fail(OutError, FString::Printf(TEXT("Edge %lld must bind an existing anchor shaft to an existing module shaft input."), Edge.StableId));
+				return FailAt(TEXT("Graph.EdgeInvalid"),
+					FString::Printf(TEXT("Edge %lld must bind an existing anchor shaft to an existing module shaft input."), Edge.StableId),
+					Edge.Target.NodeId, Edge.Target.Port, Edge.StableId);
 			}
 			if (UsedAnchors.Contains(Edge.Source.NodeId)
 				|| BoundInputs.FindOrAdd(Edge.Target.NodeId).Contains(Edge.Target.Port))
 			{
-				return Fail(OutError, FString::Printf(TEXT("Edge %lld reuses an anchor shaft or binds an occupied input."), Edge.StableId));
+				return FailAt(TEXT("Graph.EdgeConflict"),
+					FString::Printf(TEXT("Edge %lld reuses an anchor shaft or binds an occupied input."), Edge.StableId),
+					Edge.Target.NodeId, Edge.Target.Port, Edge.StableId);
 			}
 			UsedAnchors.Add(Edge.Source.NodeId);
 			BoundInputs.FindOrAdd(Edge.Target.NodeId).Add(Edge.Target.Port);
@@ -205,10 +255,16 @@ bool FCirrovaModuleGraphDocument::Validate(FString& OutError) const
 		}
 		else
 		{
-			return Fail(OutError, FString::Printf(TEXT("Edge %lld must bind an existing source output or anchor to an existing module input."), Edge.StableId));
+			return FailAt(TEXT("Graph.EdgeInvalid"),
+				FString::Printf(TEXT("Edge %lld must bind an existing source output or anchor to an existing module input."), Edge.StableId),
+				Edge.Target.NodeId, Edge.Target.Port, Edge.StableId);
 		}
 	}
 	OutError.Reset();
+	if (OutCode) { *OutCode = NAME_None; }
+	if (OutNodeId) { *OutNodeId = 0; }
+	if (OutPort) { *OutPort = NAME_None; }
+	if (OutEdgeId) { *OutEdgeId = 0; }
 	return true;
 }
 

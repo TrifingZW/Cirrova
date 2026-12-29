@@ -129,6 +129,14 @@ struct CIRROVAMODULES_API FCirrovaModuleGraphDocument
 	TArray<FCirrovaGraphAnchor> Anchors;
 
 	bool Validate(FString& OutError) const;
+	/** 与 Validate 相同的校验实现，并返回首个错误的机器码与定位目标。 */
+	bool ValidateWithDiagnostic(
+		FString& OutError,
+		FName* OutCode = nullptr,
+		int64* OutNodeId = nullptr,
+		FName* OutPort = nullptr,
+		int64* OutEdgeId = nullptr
+	) const;
 	bool ToJson(FString& OutJson, FString& OutError) const;
 	static bool FromJson(const FString& Json, FCirrovaModuleGraphDocument& Out, FString& OutError);
 };

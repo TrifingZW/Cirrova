@@ -4,6 +4,7 @@
 #include "CirrovaContainerTypes.h"
 #include "CirrovaModule.h"
 #include "CirrovaModuleConfig.h"
+#include "CirrovaOutputContract.h"
 
 using FCirrovaModuleFactory = TFunction<
 	TUniquePtr<FCirrovaModuleExecutor>(const FCirrovaModuleConfig&)
@@ -68,6 +69,10 @@ struct CIRROVAMODULES_API FCirrovaParameterSchema
 	float DefaultValue = 0.0f;
 	float MinValue = 0.0f;
 	float MaxValue = 0.0f;
+	/** true 时下界排他（值必须严格大于 MinValue）。 */
+	bool bExclusiveMin = false;
+	/** true 时上界排他（值必须严格小于 MaxValue）。 */
+	bool bExclusiveMax = false;
 	FString Unit;
 	FString Description;
 
@@ -78,13 +83,17 @@ struct CIRROVAMODULES_API FCirrovaParameterSchema
 		const float InMin,
 		const float InMax,
 		const TCHAR* InUnit = TEXT(""),
-		const TCHAR* InDescription = TEXT("")
+		const TCHAR* InDescription = TEXT(""),
+		const bool bInExclusiveMin = false,
+		const bool bInExclusiveMax = false
 	)
 		: Name(InName)
 		, Type(ECirrovaParameterType::Float)
 		, DefaultValue(InDefault)
 		, MinValue(InMin)
 		, MaxValue(InMax)
+		, bExclusiveMin(bInExclusiveMin)
+		, bExclusiveMax(bInExclusiveMax)
 		, Unit(InUnit)
 		, Description(InDescription)
 	{
@@ -100,6 +109,8 @@ struct CIRROVAMODULES_API FCirrovaModuleTypeDescriptor
 	TArray<FCirrovaPortSchema> Ports;
 	TArray<FCirrovaModeSchema> Modes;
 	TArray<FCirrovaParameterSchema> Parameters;
+	/** 模块公开输出声明；GT 计划直接读取，PT 只接收采样描述。 */
+	TArray<FCirrovaModuleOutputSchema> Outputs;
 
 	/**
 	 * 构造保持现有语义的信号效应器描述符：端口 0 为名为 `Trigger` 的单容量标量触发输入，

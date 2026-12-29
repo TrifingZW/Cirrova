@@ -2,6 +2,39 @@
 
 #include "CoreMinimal.h"
 #include "CirrovaCommandBuffer.h"
+#include "CirrovaOutputContract.h"
+
+/** 模块命名标量输入样本。 */
+struct CIRROVAMODULES_API FCirrovaModulePortSample
+{
+	FName Name;
+	float Value = 0.0f;
+	bool bValid = false;
+};
+
+/** 逐物理子步采样上下文：宿主在每个求解子步完成后、按该子步真实步后轴速/载荷接纳状态回调。 */
+struct CIRROVAMODULES_API FCirrovaModuleSubstepContext
+{
+	float DeltaTime = 0.0f;
+	int32 ModuleIndex = INDEX_NONE;
+	FName ShaftPortName;
+	int32 ShaftSlot = INDEX_NONE;
+	bool bShaftConnected = false;
+	float ShaftOmegaRad = 0.0f;
+	/** 本子步宿主确实向该模块已连接轴施加了非零负载命令。 */
+	bool bLoadApplied = false;
+	/** 宿主报告具备轴负载提交能力。 */
+	bool bHostCapable = false;
+};
+
+/** 模块命名旋转轴样本；Slot 为模块端口声明顺序中的旋转端口槽位。 */
+struct CIRROVAMODULES_API FCirrovaModuleShaftSample
+{
+	FName Name;
+	int32 Slot = INDEX_NONE;
+	float OmegaRad = 0.0f;
+	bool bConnected = false;
+};
 
 /** 物理线程可访问的模块上下文；不包含 UObject 或世界查询接口。 */
 struct FCirrovaModuleContext
@@ -34,11 +67,34 @@ struct FCirrovaModuleContext
 	bool bChangeDownPressed = false;
 	bool bNeutralReset = false;
 
+	// 宿主能力位（与 CirrovaHostCapability 一致）；模块据此判断负载/采样能力是否可用。
+	uint64 HostCapabilities = 0;
 	// 编译计划解析出的执行模式；未声明显式模式时为 0。
 	uint32 ResolvedModeId = 0;
-	// 轴是否已接入动力拓扑，以及上一步轴角速度（供 PreSolve 预测）。
+	// 旧单轴别名：首个已连接的旋转轴；多轴模块读取 Shafts 列表。
 	bool bShaftConnected = false;
 	float ShaftOmegaRad = 0.0f;
+	// 命名端口样本：标量输入与全部旋转轴（按模块声明名与槽位）。
+	TArray<FCirrovaModulePortSample> SignalInputs;
+	TArray<FCirrovaModuleShaftSample> Shafts;
+
+	const FCirrovaModuleShaftSample* FindShaft(const int32 Slot) const
+	{
+		for (const FCirrovaModuleShaftSample& Sample : Shafts)
+		{
+			if (Sample.Slot == Slot) { return &Sample; }
+		}
+		return nullptr;
+	}
+
+	const FCirrovaModulePortSample* FindSignalInput(const FName Name) const
+	{
+		for (const FCirrovaModulePortSample& Sample : SignalInputs)
+		{
+			if (Sample.Name == Name) { return &Sample; }
+		}
+		return nullptr;
+	}
 	FTransform ChassisToWorld = FTransform::Identity;
 	FVector CenterOfMassWorld = FVector::ZeroVector;
 	FVector LinearVelocityCm = FVector::ZeroVector;
@@ -95,6 +151,40 @@ public:
 
 	/** 写入模块本步动画状态；供 GT 表现层插值。 */
 	virtual void GetAnimationState(FCirrovaModuleAnimationState& Out) const {}
+
+	/** 声明本执行器公开的数值输出：键、单位、采样阶段与有效性。 */
+	virtual void GetOutputDeclarations(TArray<FCirrovaModuleOutputSchema>& Out) const
+	{
+		(void)Out;
+	}
+
+	/** 写入本步数值输出；调用方按 GetOutputDeclarations 的键解析。 */
+	virtual void GetOutputValues(TArray<FCirrovaModuleOutputValue>& Out) const
+	{
+		(void)Out;
+	}
+
+	/**
+	 * 求解后输出采样：Context 中的轴样本为本步真实步后角速度。
+	 * 模块可在此更新步后状态（如连续累计角度）并按 schema 阶段输出；默认回退 GetOutputValues。
+	 */
+	virtual void SamplePostSolveOutputs(
+		FCirrovaModuleContext& Context,
+		TArray<FCirrovaModuleOutputValue>& Out
+	)
+	{
+		(void)Context;
+		GetOutputValues(Out);
+	}
+
+	/**
+	 * 逐物理子步回调：在每次求解子步完成后调用，Context 给出该子步真实步后轴速与负载是否已施加。
+	 * 用于按实际有效转动量累计区间产出；每个子步只调用一次。
+	 */
+	virtual void OnPhysicsSubstep(const FCirrovaModuleSubstepContext& Context)
+	{
+		(void)Context;
+	}
 
 	/** 是否声明可跨网络持久化的模块运行态。 */
 	virtual bool IsStatePersistent() const { return false; }
