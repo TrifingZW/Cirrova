@@ -12,7 +12,7 @@ English | [简体中文](README.zh-CN.md)
 
 ## About
 
-Cirrova is a C++ vehicle simulation plugin for Unreal Engine 5. It describes vehicle topology with a programmable, fine-grained, typed multi-domain port graph. Cirrova solves the 1D drivetrain and models tires and suspension. Chaos handles contact queries, constraint solving and rigid-body integration.
+Cirrova is a C++ vehicle simulation plugin for Unreal Engine 5. It addresses parts by typed roles, and a programmable, fine-grained, typed multi-domain port graph describes vehicle topology. A part's physical execution, gameplay behavior and presentation are defined separately; the rules stay local, while the behavior of the whole vehicle emerges from how parts are composed.
 
 Tire friction and brake torque enter the Chaos solver as constraint rows. Suspension uses native Chaos suspension constraints. Force-based fallbacks remain available for tires and suspension. The [Vehicle Physics Routes Report](Docs/vehicle-physics-routes.md) compares these approaches.
 
