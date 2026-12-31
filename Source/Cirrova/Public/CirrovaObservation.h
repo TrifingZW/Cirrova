@@ -1,9 +1,32 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "CirrovaOutputContract.h"
 #include "CirrovaRoleContract.h"
 
 #include "CirrovaObservation.generated.h"
+
+/** GT 消费的观测样本：带有效位、采样阶段与单位；缺失不等于零。 */
+USTRUCT(BlueprintType)
+struct CIRROVA_API FCirrovaObservationSample
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova|Observation")
+	FName StableKey;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova|Observation")
+	float Value = 0.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova|Observation")
+	bool bValid = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova|Observation")
+	ECirrovaSamplePhase Phase = ECirrovaSamplePhase::PostSolveResult;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova|Observation")
+	ECirrovaOutputUnit Unit = ECirrovaOutputUnit::None;
+};
 
 /** 角色解析与只读查询结果状态。 */
 UENUM(BlueprintType)
@@ -147,6 +170,59 @@ struct CIRROVA_API FCirrovaWheelRoleSample
 	float SampleTimeSeconds = 0.0f;
 
 	// true 表示来自表现插值视图；false 表示原始物理步样本。
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova角色")
+	bool bPresentation = false;
+};
+
+/** 通用角色字段样本的值类型。 */
+UENUM(BlueprintType)
+enum class ECirrovaRoleSampleValueType : uint8
+{
+	Bool UMETA(DisplayName = "布尔"),
+	Int UMETA(DisplayName = "整数"),
+	Float UMETA(DisplayName = "浮点"),
+	Vector3D UMETA(DisplayName = "三维向量"),
+};
+
+/** 通用角色字段的一次只读样本。 */
+USTRUCT(BlueprintType)
+struct CIRROVA_API FCirrovaRoleFieldSample
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova角色")
+	FName RoleName;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova角色")
+	FName FieldName;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova角色")
+	ECirrovaRoleSampleValueType ValueType = ECirrovaRoleSampleValueType::Float;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova角色")
+	bool bBoolValue = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova角色")
+	int32 IntValue = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova角色")
+	float FloatValue = 0.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova角色")
+	FVector VectorValue = FVector::ZeroVector;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova角色")
+	bool bValid = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova角色")
+	float SampleTimeSeconds = 0.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova角色")
+	int32 VehicleGeneration = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova角色")
+	int64 LayoutId = 0;
+
 	UPROPERTY(BlueprintReadOnly, Category = "Cirrova角色")
 	bool bPresentation = false;
 };

@@ -24,7 +24,10 @@ public class Cirrova : ModuleRules
 				"CoreUObject",
 				"Engine",
 
-				// 控制图文档的严格 JSON 读写。
+				// 模块目录枚举定义资产。
+				"AssetRegistry",
+
+				// 模块图/定义快照的严格 JSON 读写。
 				"Json",
 				// 定义规范快照 JSON 往返（持久化验证）。
 				"JsonUtilities",

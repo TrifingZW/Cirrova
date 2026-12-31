@@ -1,15 +1,20 @@
 #include "CirrovaGameplayBehavior.h"
 
-#include "CirrovaControlGraph.h"
+#include "CirrovaModuleCatalog.h"
 #include "CirrovaModuleGraphDocument.h"
 #include "CirrovaModuleAssembly.h"
 #include "CirrovaVehicleComponent.h"
 #include "CirrovaVehicleInput.h"
 #include "CirrovaVehicleRuntime.h"
 #include "CirrovaVehicleTopology.h"
+#include "Dom/JsonObject.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "HAL/PlatformTime.h"
+#include "JsonObjectConverter.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+#include "UObject/UObjectGlobals.h"
 
 namespace
 {
@@ -98,7 +103,7 @@ namespace
 		Context.ModuleStableId = Record.ModuleStableId;
 		Context.BehaviorId = Record.BehaviorId;
 		Context.DeltaTime = DeltaTime;
-		Context.TriggeredEvents = TriggeredEvents;
+		if (TriggeredEvents) { Context.TriggeredEvents = *TriggeredEvents; }
 		return Context;
 	}
 
@@ -255,7 +260,53 @@ FString CirrovaGameplayCapability::DescribeMissingCapabilities(const uint32 Requ
 	return CapabilityListText(Required & ~Available);
 }
 
-FString UCirrovaGameplayBehavior::GetConfigSignature() const
+void UCirrovaGameplayBehavior::GetSubscriptions_Implementation(
+	TArray<FCirrovaGameplaySubscription>& OutSubscriptions
+) const
+{
+	(void)OutSubscriptions;
+}
+
+void UCirrovaGameplayBehavior::OnResolve_Implementation(const FCirrovaGameplayBehaviorContext& Context)
+{
+	(void)Context;
+}
+
+void UCirrovaGameplayBehavior::OnActivate_Implementation(const FCirrovaGameplayBehaviorContext& Context)
+{
+	(void)Context;
+}
+
+void UCirrovaGameplayBehavior::OnEvaluate_Implementation(const FCirrovaGameplayBehaviorContext& Context)
+{
+	(void)Context;
+}
+
+void UCirrovaGameplayBehavior::OnTimer_Implementation(
+	const FCirrovaGameplayBehaviorContext& Context,
+	FName TaskId
+)
+{
+	(void)Context;
+	(void)TaskId;
+}
+
+void UCirrovaGameplayBehavior::OnDeactivate_Implementation(const FCirrovaGameplayBehaviorContext& Context)
+{
+	(void)Context;
+}
+
+void UCirrovaGameplayBehavior::OnRelease_Implementation(const FCirrovaGameplayBehaviorContext& Context)
+{
+	(void)Context;
+}
+
+void UCirrovaGameplayBehavior::MigrateStateFrom_Implementation(UCirrovaGameplayBehavior* Previous)
+{
+	(void)Previous;
+}
+
+FString UCirrovaGameplayBehavior::GetConfigSignature_Implementation() const
 {
 	TArray<FString> Resources;
 	Resources.Reserve(ClaimedResources.Num());
@@ -363,7 +414,7 @@ bool FCirrovaGameplayBehaviorContext::TryGetGameplayFlag(const FName Key, bool& 
 	return true;
 }
 
-void FCirrovaGameplayBehaviorContext::SetGameplayFlag(const FName Key, const bool bValue)
+void FCirrovaGameplayBehaviorContext::SetGameplayFlag(const FName Key, const bool bValue) const
 {
 	if (!Vehicle || Key.IsNone()) { return; }
 	if (!Vehicle->GameplayRuntime.IsValid())
@@ -373,7 +424,7 @@ void FCirrovaGameplayBehaviorContext::SetGameplayFlag(const FName Key, const boo
 	Vehicle->GameplayRuntime->Flags.Add(Key, bValue);
 }
 
-bool FCirrovaGameplayBehaviorContext::RequestControl(const FName Channel, const float Value)
+bool FCirrovaGameplayBehaviorContext::RequestControl(const FName Channel, const float Value) const
 {
 	if (!Vehicle || !Vehicle->GameplayRuntime.IsValid() || Channel.IsNone()) { return false; }
 	if (!FMath::IsFinite(Value)) { return false; }
@@ -383,7 +434,7 @@ bool FCirrovaGameplayBehaviorContext::RequestControl(const FName Channel, const 
 	return true;
 }
 
-bool FCirrovaGameplayBehaviorContext::ClearControl(const FName Channel)
+bool FCirrovaGameplayBehaviorContext::ClearControl(const FName Channel) const
 {
 	if (!Vehicle || !Vehicle->GameplayRuntime.IsValid() || Channel.IsNone()) { return false; }
 	FCirrovaGameplayRecord* Record = FindRecordBySlot(*Vehicle->GameplayRuntime, InstanceSlot);
@@ -440,7 +491,7 @@ bool FCirrovaGameplayBehaviorContext::RequestDiscreteAction(
 	const FName ActionKey,
 	const int64 RequestId,
 	const float Value
-)
+) const
 {
 	if (!Vehicle || !Vehicle->GameplayRuntime.IsValid() || !Vehicle->GameplayDiscreteActionHandler)
 	{
@@ -482,7 +533,7 @@ bool FCirrovaGameplayBehaviorContext::RequestRadialDamage(
 	const float RadiusCm,
 	const float BaseDamage,
 	const int64 RequestId
-)
+) const
 {
 	if (!Vehicle || !Vehicle->GameplayDamageHandler)
 	{
@@ -531,7 +582,7 @@ bool FCirrovaGameplayBehaviorContext::RequestRadialImpulse(
 	const float RadiusCm,
 	const float Strength,
 	const int64 RequestId
-)
+) const
 {
 	if (!Vehicle || !Vehicle->GameplayImpulseHandler)
 	{
@@ -579,7 +630,7 @@ bool FCirrovaGameplayBehaviorContext::CallProject(
 	const FName FunctionKey,
 	const int64 RequestId,
 	const FString& Payload
-)
+) const
 {
 	if (!Vehicle || !Vehicle->GameplayProjectCallHandler)
 	{
@@ -620,7 +671,7 @@ bool FCirrovaGameplayBehaviorContext::EmitEvent(
 	const FName EventKey,
 	const int64 RequestId,
 	const float Value
-)
+) const
 {
 	if (!Vehicle || !Vehicle->GameplayRuntime.IsValid() || EventKey.IsNone()) { return false; }
 	FCirrovaGameplayRuntime& Runtime = *Vehicle->GameplayRuntime;
@@ -641,7 +692,7 @@ bool FCirrovaGameplayBehaviorContext::EmitEvent(
 	return true;
 }
 
-bool FCirrovaGameplayBehaviorContext::ScheduleTimer(const FName TaskId, const float DelaySeconds)
+bool FCirrovaGameplayBehaviorContext::ScheduleTimer(const FName TaskId, const float DelaySeconds) const
 {
 	if (!Vehicle || !Vehicle->GameplayRuntime.IsValid() || TaskId.IsNone()) { return false; }
 	FCirrovaGameplayRuntime& Runtime = *Vehicle->GameplayRuntime;
@@ -692,7 +743,7 @@ bool FCirrovaGameplayBehaviorContext::ScheduleTimer(const FName TaskId, const fl
 	return true;
 }
 
-bool FCirrovaGameplayBehaviorContext::CancelTimer(const FName TaskId)
+bool FCirrovaGameplayBehaviorContext::CancelTimer(const FName TaskId) const
 {
 	if (!Vehicle || !Vehicle->GameplayRuntime.IsValid() || TaskId.IsNone()) { return false; }
 	FCirrovaGameplayRecord* Record = FindRecordBySlot(*Vehicle->GameplayRuntime, InstanceSlot);
@@ -708,7 +759,7 @@ bool FCirrovaGameplayBehaviorContext::CancelTimer(const FName TaskId)
 	return false;
 }
 
-bool FCirrovaGameplayBehaviorContext::RequestModuleGraphChange(const FCirrovaModuleGraphDocument& Document)
+bool FCirrovaGameplayBehaviorContext::RequestModuleGraphChange(const FCirrovaModuleGraphDocument& Document) const
 {
 	if (!Vehicle || !Vehicle->GameplayRuntime.IsValid()) { return false; }
 	FCirrovaGameplayRuntime& Runtime = *Vehicle->GameplayRuntime;
@@ -717,7 +768,7 @@ bool FCirrovaGameplayBehaviorContext::RequestModuleGraphChange(const FCirrovaMod
 	return true;
 }
 
-bool FCirrovaGameplayBehaviorContext::RequestDestroyActor()
+bool FCirrovaGameplayBehaviorContext::RequestDestroyActor() const
 {
 	if (!Vehicle || !Vehicle->GameplayRuntime.IsValid()) { return false; }
 	FCirrovaGameplayRuntime& Runtime = *Vehicle->GameplayRuntime;
@@ -726,10 +777,9 @@ bool FCirrovaGameplayBehaviorContext::RequestDestroyActor()
 	return true;
 }
 
-const TArray<FCirrovaGameplayEvent>& FCirrovaGameplayBehaviorContext::GetTriggeredEvents() const
+TArray<FCirrovaGameplayEvent> FCirrovaGameplayBehaviorContext::GetTriggeredEvents() const
 {
-	static const TArray<FCirrovaGameplayEvent> EmptyEvents;
-	return TriggeredEvents ? *TriggeredEvents : EmptyEvents;
+	return TriggeredEvents;
 }
 
 bool FCirrovaGameplayBehaviorContext::TryGetTriggeredEvent(
@@ -737,8 +787,7 @@ bool FCirrovaGameplayBehaviorContext::TryGetTriggeredEvent(
 	FCirrovaGameplayEvent& OutEvent
 ) const
 {
-	const TArray<FCirrovaGameplayEvent>& Events = GetTriggeredEvents();
-	for (const FCirrovaGameplayEvent& Event : Events)
+	for (const FCirrovaGameplayEvent& Event : TriggeredEvents)
 	{
 		if (Event.Key == EventKey)
 		{
@@ -929,10 +978,199 @@ void UCirrovaVehicleComponent::AddGameplayDiagnostic(const FCirrovaGameplayDiagn
 	}
 }
 
+namespace
+{
+	/** 合并行为条目的复合键：模块类型 + 模块实例 + 行为 ID。 */
+	struct FCirrovaEffectiveBehaviorKey
+	{
+		FName ModuleType;
+		int64 ModuleStableId = 0;
+		FName BehaviorId;
+
+		bool operator==(const FCirrovaEffectiveBehaviorKey& Other) const
+		{
+			return ModuleType == Other.ModuleType
+				&& ModuleStableId == Other.ModuleStableId
+				&& BehaviorId == Other.BehaviorId;
+		}
+
+		friend uint32 GetTypeHash(const FCirrovaEffectiveBehaviorKey& Key)
+		{
+			return HashCombine(
+				HashCombine(GetTypeHash(Key.ModuleType), GetTypeHash(static_cast<uint64>(Key.ModuleStableId))),
+				GetTypeHash(Key.BehaviorId));
+		}
+	};
+
+	struct FCirrovaEffectiveBehaviorEntry
+	{
+		FCirrovaEffectiveBehaviorKey Key;
+		FSoftClassPath BehaviorClass;
+		int32 Order = 0;
+		bool bEnabled = true;
+		bool bRequiresPhysicsModule = true;
+		TArray<FName> ClaimedResources;
+		int32 RequiredCapabilities = 0;
+		FString ConfigJson;
+		bool bRemoved = false;
+	};
+}
+
+void UCirrovaVehicleComponent::RebuildEffectiveBehaviorTemplates()
+{
+	EffectiveBehaviorTemplates.Reset();
+	if (EffectiveModuleBehaviorSources.IsEmpty() && GameplayBehaviorTemplates.IsEmpty()) { return; }
+
+	TArray<FCirrovaEffectiveBehaviorEntry> Entries;
+	TMap<FCirrovaEffectiveBehaviorKey, int32> EntryIndices;
+	for (const FCirrovaEffectiveModuleBehaviorSource& Source : EffectiveModuleBehaviorSources)
+	{
+		for (const FCirrovaResolvedBehaviorDefault& DefaultBehavior : Source.DefaultBehaviors)
+		{
+			FCirrovaEffectiveBehaviorEntry Entry;
+			Entry.Key.ModuleType = Source.ModuleType;
+			Entry.Key.ModuleStableId = Source.ModuleStableId;
+			Entry.Key.BehaviorId = DefaultBehavior.BehaviorId;
+			Entry.BehaviorClass = DefaultBehavior.BehaviorClass;
+			Entry.Order = DefaultBehavior.Order;
+			Entry.bEnabled = DefaultBehavior.bEnabledByDefault;
+			Entry.bRequiresPhysicsModule = DefaultBehavior.bRequiresPhysicsModule;
+			Entry.ClaimedResources = DefaultBehavior.ClaimedResources;
+			Entry.RequiredCapabilities = DefaultBehavior.RequiredCapabilities;
+			Entry.ConfigJson = DefaultBehavior.ConfigJson;
+			if (const int32* ExistingIndex = EntryIndices.Find(Entry.Key))
+			{
+				Entries[*ExistingIndex] = MoveTemp(Entry);
+			}
+			else
+			{
+				EntryIndices.Add(Entry.Key, Entries.Add(MoveTemp(Entry)));
+			}
+		}
+
+		for (const FCirrovaModuleBehaviorOverride& Override : Source.BehaviorOverrides)
+		{
+			FCirrovaEffectiveBehaviorKey Key;
+			Key.ModuleType = Source.ModuleType;
+			Key.ModuleStableId = Source.ModuleStableId;
+			Key.BehaviorId = Override.BehaviorId;
+			if (const int32* ExistingIndex = EntryIndices.Find(Key))
+			{
+				FCirrovaEffectiveBehaviorEntry& Entry = Entries[*ExistingIndex];
+				if (Override.bRemoved)
+				{
+					Entry.bRemoved = true;
+					EntryIndices.Remove(Key);
+					continue;
+				}
+				if (!Override.ReplacementClassPath.IsNull()) { Entry.BehaviorClass = Override.ReplacementClassPath; }
+				if (!Override.ConfigJson.IsEmpty()) { Entry.ConfigJson = Override.ConfigJson; }
+				Entry.Order += Override.OrderDelta;
+				Entry.bEnabled = Override.bEnabledOverride;
+				continue;
+			}
+			if (Override.bRemoved || !Override.bAddIfMissing || Override.ReplacementClassPath.IsNull())
+			{
+				continue;
+			}
+			FCirrovaEffectiveBehaviorEntry Entry;
+			Entry.Key = Key;
+			Entry.BehaviorClass = Override.ReplacementClassPath;
+			Entry.Order = Override.OrderDelta;
+			Entry.bEnabled = Override.bEnabledOverride;
+			Entry.bRequiresPhysicsModule = true;
+			Entry.ConfigJson = Override.ConfigJson;
+			EntryIndices.Add(Key, Entries.Add(MoveTemp(Entry)));
+		}
+	}
+
+	TArray<TObjectPtr<UCirrovaGameplayBehavior>> BuiltTemplates;
+	TMap<FCirrovaEffectiveBehaviorKey, int32> TemplateIndices;
+	for (const FCirrovaEffectiveBehaviorEntry& Entry : Entries)
+	{
+		if (Entry.bRemoved || !Entry.bEnabled || Entry.BehaviorClass.IsNull()) { continue; }
+		UClass* LoadedClass = LoadClass<UCirrovaGameplayBehavior>(nullptr, *Entry.BehaviorClass.ToString());
+		if (!LoadedClass
+			|| LoadedClass->HasAnyClassFlags(CLASS_Abstract)
+			|| !LoadedClass->GetDefaultObject())
+		{
+			continue;
+		}
+		auto CreateTemplate = [this, LoadedClass, &Entry]() -> UCirrovaGameplayBehavior*
+		{
+			UCirrovaGameplayBehavior* Template = NewObject<UCirrovaGameplayBehavior>(this, LoadedClass);
+			if (!Template) { return nullptr; }
+			Template->BehaviorId = Entry.Key.BehaviorId;
+			Template->TargetModuleType = Entry.Key.ModuleType;
+			Template->TargetModuleStableId = Entry.Key.ModuleStableId;
+			Template->Order = Entry.Order;
+			Template->bRequiresPhysicsModule = Entry.bRequiresPhysicsModule;
+			Template->ClaimedResources = Entry.ClaimedResources;
+			Template->RequiredCapabilities = Entry.RequiredCapabilities;
+			return Template;
+		};
+		UCirrovaGameplayBehavior* Template = CreateTemplate();
+		if (!Template) { continue; }
+		if (!Entry.ConfigJson.IsEmpty())
+		{
+			TSharedPtr<FJsonObject> JsonObject;
+			const TSharedRef<TJsonReader<>> JsonReader = TJsonReaderFactory<>::Create(Entry.ConfigJson);
+			bool bConfigApplied = false;
+			if (FJsonSerializer::Deserialize(JsonReader, JsonObject) && JsonObject.IsValid())
+			{
+				bConfigApplied = FJsonObjectConverter::JsonObjectToUStruct(
+					JsonObject.ToSharedRef(),
+					Template->GetClass(),
+					Template,
+					0,
+					0,
+					false);
+			}
+			if (!bConfigApplied)
+			{
+				// 解析或属性转换失败时回退到类默认值 + 基础公共属性。
+				Template = CreateTemplate();
+				if (!Template) { continue; }
+			}
+		}
+		if (const int32* ExistingIndex = TemplateIndices.Find(Entry.Key))
+		{
+			BuiltTemplates[*ExistingIndex] = Template;
+		}
+		else
+		{
+			TemplateIndices.Add(Entry.Key, BuiltTemplates.Add(Template));
+		}
+	}
+
+	for (const TObjectPtr<UCirrovaGameplayBehavior>& TemplateObject : GameplayBehaviorTemplates)
+	{
+		UCirrovaGameplayBehavior* Template = TemplateObject.Get();
+		if (!IsValid(Template)) { continue; }
+		FCirrovaEffectiveBehaviorKey Key;
+		Key.ModuleType = Template->TargetModuleType;
+		Key.ModuleStableId = Template->TargetModuleStableId;
+		Key.BehaviorId = Template->BehaviorId;
+		if (const int32* ExistingIndex = TemplateIndices.Find(Key))
+		{
+			BuiltTemplates[*ExistingIndex] = Template;
+		}
+		else
+		{
+			TemplateIndices.Add(Key, BuiltTemplates.Add(Template));
+		}
+	}
+	EffectiveBehaviorTemplates = MoveTemp(BuiltTemplates);
+}
+
 TArray<FCirrovaGtBehaviorSlot> UCirrovaVehicleComponent::BuildGameplayBehaviorSlots() const
 {
 	TArray<FCirrovaGtBehaviorSlot> Slots;
-	for (const TObjectPtr<UCirrovaGameplayBehavior>& TemplateObject : GameplayBehaviorTemplates)
+	const TArray<TObjectPtr<UCirrovaGameplayBehavior>>& Templates =
+		(!EffectiveBehaviorTemplates.IsEmpty() || GameplayBehaviorTemplates.IsEmpty())
+			? EffectiveBehaviorTemplates
+			: GameplayBehaviorTemplates;
+	for (const TObjectPtr<UCirrovaGameplayBehavior>& TemplateObject : Templates)
 	{
 		const UCirrovaGameplayBehavior* Template = TemplateObject.Get();
 		if (!IsValid(Template) || Template->BehaviorId.IsNone()) { continue; }
@@ -971,6 +1209,7 @@ TArray<FCirrovaGtBehaviorSlot> UCirrovaVehicleComponent::BuildGameplayBehaviorSl
 
 void UCirrovaVehicleComponent::RefreshGameplayBehaviorPlan()
 {
+	RebuildEffectiveBehaviorTemplates();
 	const TArray<FCirrovaGtBehaviorSlot> Slots = BuildGameplayBehaviorSlots();
 	if (ModuleAssembly) { ModuleAssembly->SetBaseBehaviorSlots(Slots); }
 	if (PlanRevisionHistory.IsValid()) { PlanRevisionHistory->UpdateBehaviors(Slots); }
@@ -1375,9 +1614,13 @@ void UCirrovaVehicleComponent::ReconcileGameplayBehaviors(
 	TArray<FDesiredBehavior> Desired;
 	auto FindTemplate = [this](const FName ModuleType, const int64 StableId, const FName BehaviorId) -> UCirrovaGameplayBehavior*
 	{
-		for (int32 TemplateIndex = GameplayBehaviorTemplates.Num() - 1; TemplateIndex >= 0; --TemplateIndex)
+		const TArray<TObjectPtr<UCirrovaGameplayBehavior>>& Templates =
+			(!EffectiveBehaviorTemplates.IsEmpty() || GameplayBehaviorTemplates.IsEmpty())
+				? EffectiveBehaviorTemplates
+				: GameplayBehaviorTemplates;
+		for (int32 TemplateIndex = Templates.Num() - 1; TemplateIndex >= 0; --TemplateIndex)
 		{
-			const TObjectPtr<UCirrovaGameplayBehavior>& Template = GameplayBehaviorTemplates[TemplateIndex];
+			const TObjectPtr<UCirrovaGameplayBehavior>& Template = Templates[TemplateIndex];
 			if (IsValid(Template)
 				&& Template->BehaviorId == BehaviorId
 				&& Template->TargetModuleType == ModuleType
@@ -1589,7 +1832,7 @@ void UCirrovaVehicleComponent::ReconcileGameplayBehaviors(
 			PreparedInstance = DuplicateObject<UCirrovaGameplayBehavior>(Template, this);
 			if (PreparedInstance && bSameClass && OldInstance)
 			{
-				PreparedInstance->MigrateStateFrom(*OldInstance);
+				PreparedInstance->MigrateStateFrom(OldInstance);
 			}
 			for (const FName Resource : Existing.ClaimedResources)
 			{
@@ -1625,9 +1868,11 @@ void UCirrovaVehicleComponent::ReconcileGameplayBehaviors(
 
 void UCirrovaVehicleComponent::DispatchGameplayBehaviors(const FCirrovaVehicleOutput& Output)
 {
+	LastFrameGameplayEvents.Reset();
 	if (!bGameplayEnabled || bEndedPlay) { return; }
 	// 无模板且无运行态实例时保持旧路径零行为开销。
-	if (GameplayBehaviorTemplates.IsEmpty()
+	if (EffectiveBehaviorTemplates.IsEmpty()
+		&& GameplayBehaviorTemplates.IsEmpty()
 		&& (!GameplayRuntime.IsValid() || GameplayRuntime->Records.IsEmpty())) { return; }
 	if (!PlanRevisionHistory.IsValid() || !PlanRevisionHistory->HasConfirmation()) { return; }
 	const uint64 ConfirmedRevision = PlanRevisionHistory->GetConfirmedRevision();
@@ -1806,6 +2051,7 @@ void UCirrovaVehicleComponent::DispatchGameplayBehaviors(const FCirrovaVehicleOu
 	{
 		const FCirrovaGameplayEvent Event = Runtime.PendingEvents[0];
 		Runtime.PendingEvents.RemoveAt(0);
+		LastFrameGameplayEvents.Add(Event);
 		++EventGuard;
 		TArray<FCirrovaGameplayEvent> OneEvent;
 		OneEvent.Add(Event);
@@ -2043,7 +2289,7 @@ void UCirrovaVehicleComponent::ProcessDeferredGameplayRequests()
 				Diagnostic.Expected = TEXT("accepted module graph");
 				Diagnostic.Actual = Error;
 				Diagnostic.Message = TEXT("行为回调请求的模块图变更在安全边界失败。");
-				Diagnostic.SuggestedAction = TEXT("检查模块图/锚点/修订状态后重试。");
+				Diagnostic.SuggestedAction = TEXT("检查模块图/修订状态后重试。");
 				AddGameplayDiagnostic(Diagnostic);
 			}
 		}

@@ -1,6 +1,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "CirrovaModuleGraphDocument.h"
+#include "CirrovaObservation.h"
 #include "CirrovaOutputContract.h"
 #include "CirrovaVehicleTopology.h"
 #include "CirrovaGameplayBehavior.generated.h"
@@ -38,30 +40,55 @@ enum class ECirrovaBehaviorLifecycleState : uint8
 };
 
 /** 声明式订阅种类：只读观测键、模块输出键或玩法事件键。 */
+UENUM(BlueprintType)
 enum class ECirrovaGameplaySubscriptionKind : uint8
 {
-	Observation = 0,
-	ModuleOutput = 1,
-	Event = 2,
+	Observation UMETA(DisplayName = "观测键"),
+	ModuleOutput UMETA(DisplayName = "模块输出键"),
+	Event UMETA(DisplayName = "事件键"),
 };
 
 /** 单一订阅项：键 + 可选模块稳定 ID；行为仅在订阅源变化或事件到达时求值。 */
+USTRUCT(BlueprintType)
 struct CIRROVA_API FCirrovaGameplaySubscription
 {
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cirrova|Behavior")
 	ECirrovaGameplaySubscriptionKind Kind = ECirrovaGameplaySubscriptionKind::Observation;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cirrova|Behavior")
 	FName Key;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cirrova|Behavior")
 	int64 ModuleStableId = 0;
 };
 
 /** 玩法事件：由行为发出，交付给同修订内订阅该键的其他行为并记录摘要。 */
+USTRUCT(BlueprintType)
 struct CIRROVA_API FCirrovaGameplayEvent
 {
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova|Behavior")
 	FName Key;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova|Behavior")
 	FName SourceBehaviorId;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova|Behavior")
 	FName ModuleType;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova|Behavior")
 	int64 ModuleStableId = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova|Behavior")
 	int64 RequestId = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova|Behavior")
 	float Value = 0.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova|Behavior")
 	bool bValid = true;
 };
 
@@ -148,32 +175,64 @@ struct CIRROVA_API FCirrovaGameplayObservationProviderBinding
 };
 
 /** 单次行为回调的 GT 上下文；请求只进入队列，不直接重入物理/计划遍历或创建物理节点。 */
+USTRUCT(BlueprintType)
 struct CIRROVA_API FCirrovaGameplayBehaviorContext
 {
-	UCirrovaVehicleComponent* Vehicle = nullptr;
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova|Behavior")
+	TObjectPtr<UCirrovaVehicleComponent> Vehicle = nullptr;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova|Behavior")
 	int32 InstanceSlot = INDEX_NONE;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova|Behavior")
 	FName ModuleType;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova|Behavior")
 	int64 ModuleStableId = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova|Behavior")
 	FName BehaviorId;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova|Behavior")
 	float DeltaTime = 0.0f;
-	const TArray<FCirrovaGameplayEvent>* TriggeredEvents = nullptr;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova|Behavior")
+	TArray<FCirrovaGameplayEvent> TriggeredEvents;
 
 	bool TryReadObservation(FName Key, FCirrovaObservationSample& OutSample) const;
+
 	bool TryReadModuleOutput(int64 InModuleStableId, FName Key, FCirrovaModuleOutputValue& OutValue) const;
+
 	bool TryGetGameplayFlag(FName Key, bool& bOutValue) const;
-	void SetGameplayFlag(FName Key, bool bValue);
-	bool RequestControl(FName Channel, float Value);
-	bool ClearControl(FName Channel);
-	bool RequestDiscreteAction(FName ActionKey, int64 RequestId, float Value = 0.0f);
-	bool RequestRadialDamage(const FVector& Origin, float RadiusCm, float BaseDamage, int64 RequestId);
-	bool RequestRadialImpulse(const FVector& Origin, float RadiusCm, float Strength, int64 RequestId);
-	bool CallProject(FName FunctionKey, int64 RequestId, const FString& Payload = FString());
-	bool EmitEvent(FName EventKey, int64 RequestId = 0, float Value = 0.0f);
-	bool ScheduleTimer(FName TaskId, float DelaySeconds);
-	bool CancelTimer(FName TaskId);
-	bool RequestModuleGraphChange(const FCirrovaModuleGraphDocument& Document);
-	bool RequestDestroyActor();
-	const TArray<FCirrovaGameplayEvent>& GetTriggeredEvents() const;
+
+	void SetGameplayFlag(FName Key, bool bValue) const;
+
+	bool RequestControl(FName Channel, float Value) const;
+
+	bool ClearControl(FName Channel) const;
+
+	bool RequestDiscreteAction(FName ActionKey, int64 RequestId, float Value) const;
+
+	bool RequestRadialDamage(const FVector& Origin, float RadiusCm, float BaseDamage, int64 RequestId) const;
+
+	bool RequestRadialImpulse(const FVector& Origin, float RadiusCm, float Strength, int64 RequestId) const;
+
+	bool CallProject(FName FunctionKey, int64 RequestId, const FString& Payload) const;
+
+	bool EmitEvent(FName EventKey, int64 RequestId, float Value) const;
+
+	bool ScheduleTimer(FName TaskId, float DelaySeconds) const;
+
+	bool CancelTimer(FName TaskId) const;
+
+	bool RequestModuleGraphChange(const FCirrovaModuleGraphDocument& Document) const;
+
+	bool RequestDestroyActor() const;
+
+	TArray<FCirrovaGameplayEvent> GetTriggeredEvents() const;
+
 	bool TryGetTriggeredEvent(FName EventKey, FCirrovaGameplayEvent& OutEvent) const;
 };
 
@@ -182,6 +241,7 @@ struct CIRROVA_API FCirrovaGameplayBehaviorContext
  *
  * 模板只保存配置；组件按（车辆、模块、行为 ID）复制实例并管理生命周期。
  * 模板/CDO/解析阶段不启动计时器；计时器只在激活状态由宿主管理并在停用/释放时取消。
+ * 所有回调均为 BlueprintNativeEvent：蓝图子类可覆盖，C++ 子类实现对应 `_Implementation`。
  */
 UCLASS(BlueprintType, Blueprintable, Abstract)
 class CIRROVA_API UCirrovaGameplayBehavior : public UObject
@@ -218,29 +278,38 @@ public:
 	int32 RequiredCapabilities = 0;
 
 	/** 声明订阅；宿主仅在这些源变化或事件到达时调用 OnEvaluate。 */
-	virtual void GetSubscriptions(TArray<FCirrovaGameplaySubscription>& OutSubscriptions) const
-	{
-		(void)OutSubscriptions;
-	}
+	UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "Cirrova|Behavior")
+	void GetSubscriptions(TArray<FCirrovaGameplaySubscription>& OutSubscriptions) const;
 
 	/** 解析：只读取配置与上下文，不得启动计时器。 */
-	virtual void OnResolve(FCirrovaGameplayBehaviorContext& Context) {}
+	UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "Cirrova|Behavior")
+	void OnResolve(const FCirrovaGameplayBehaviorContext& Context);
+
 	/** 激活：此刻起允许声明计时器与请求动作。 */
-	virtual void OnActivate(FCirrovaGameplayBehaviorContext& Context) {}
+	UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "Cirrova|Behavior")
+	void OnActivate(const FCirrovaGameplayBehaviorContext& Context);
+
 	/** 消费结果/交互：仅在订阅源变化、首次激活或事件到达时调用。 */
-	virtual void OnEvaluate(FCirrovaGameplayBehaviorContext& Context) {}
+	UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "Cirrova|Behavior")
+	void OnEvaluate(const FCirrovaGameplayBehaviorContext& Context);
+
 	/** 宿主计时器到期回调；取消后不再触发。 */
-	virtual void OnTimer(FCirrovaGameplayBehaviorContext& Context, FName TaskId) {}
+	UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "Cirrova|Behavior")
+	void OnTimer(const FCirrovaGameplayBehaviorContext& Context, FName TaskId);
+
 	/** 停用：宿主已撤销订阅、计时器与控制请求。 */
-	virtual void OnDeactivate(FCirrovaGameplayBehaviorContext& Context) {}
+	UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "Cirrova|Behavior")
+	void OnDeactivate(const FCirrovaGameplayBehaviorContext& Context);
+
 	/** 释放：实例即将丢弃。 */
-	virtual void OnRelease(FCirrovaGameplayBehaviorContext& Context) {}
+	UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "Cirrova|Behavior")
+	void OnRelease(const FCirrovaGameplayBehaviorContext& Context);
+
 	/** 同 ID 且同类型但配置变化时，显式决定迁移哪些兼容数据；类型变化不调用。 */
-	virtual void MigrateStateFrom(const UCirrovaGameplayBehavior& Previous)
-	{
-		(void)Previous;
-	}
+	UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "Cirrova|Behavior")
+	void MigrateStateFrom(UCirrovaGameplayBehavior* Previous);
 
 	/** 配置签名：相同人员/配置除外的变化用于判定是否需要重新实例化；子类应包含自有配置字段。 */
-	virtual FString GetConfigSignature() const;
+	UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category = "Cirrova|Behavior")
+	FString GetConfigSignature() const;
 };

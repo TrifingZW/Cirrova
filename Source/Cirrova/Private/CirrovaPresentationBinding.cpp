@@ -44,6 +44,11 @@ namespace
 	}
 }
 
+FCirrovaCollisionBinding::FCirrovaCollisionBinding()
+{
+	SuppressedCollisionResponses.SetAllChannels(ECR_Ignore);
+}
+
 namespace CirrovaPresentation
 {
 	FCirrovaPresentationBinding MakeWheelTireBinding(
@@ -209,6 +214,8 @@ namespace CirrovaPresentation
 		case ECirrovaPresentationSource::EngineRPM:
 		case ECirrovaPresentationSource::VehicleSpeedKmh:
 		case ECirrovaPresentationSource::GameplayValue:
+		case ECirrovaPresentationSource::ModuleAnimation:
+		case ECirrovaPresentationSource::ModuleOutput:
 		default:
 			return false;
 		}
@@ -234,14 +241,36 @@ namespace CirrovaPresentation
 		switch (TargetKind)
 		{
 		case ECirrovaPresentationTargetKind::SceneComponentTransform:
-			if (IsWheelRoleSource(Source) || Source == ECirrovaPresentationSource::GameplayValue) { return true; }
-			SetReason(OutReason, TEXT("场景组件变换需要车轮角色来源或玩法数值来源"));
+			if (IsWheelRoleSource(Source)
+				|| Source == ECirrovaPresentationSource::GameplayValue
+				|| Source == ECirrovaPresentationSource::ModuleAnimation
+				|| Source == ECirrovaPresentationSource::ModuleOutput)
+			{
+				return true;
+			}
+			SetReason(OutReason, TEXT("场景组件变换需要车轮角色来源、玩法数值来源或模块动画来源"));
+			return false;
+		case ECirrovaPresentationTargetKind::SkeletalBoneTransform:
+			if (Source == ECirrovaPresentationSource::WheelTravel
+				|| Source == ECirrovaPresentationSource::WheelSteerAngle
+				|| Source == ECirrovaPresentationSource::WheelSpinAngle
+				|| Source == ECirrovaPresentationSource::ModuleAnimation
+				|| Source == ECirrovaPresentationSource::ModuleOutput)
+			{
+				return true;
+			}
+			SetReason(OutReason, TEXT("骨骼变换需要车轮行程/转向/自转来源或模块动画来源"));
 			return false;
 		case ECirrovaPresentationTargetKind::SceneComponentVisibility:
-			if (IsBooleanSource(Source)) { return true; }
+			if (IsBooleanSource(Source) || Source == ECirrovaPresentationSource::ModuleOutput) { return true; }
 			SetReason(OutReason, TEXT("场景组件可见性需要布尔来源（WheelInContact）"));
 			return false;
 		case ECirrovaPresentationTargetKind::AudioParameter:
+			if (Source == ECirrovaPresentationSource::ModuleAnimation)
+			{
+				SetReason(OutReason, TEXT("模块动画来源仅支持变换类目标"));
+				return false;
+			}
 			if (IsVectorSource(Source))
 			{
 				SetReason(OutReason, TEXT("音频参数需要标量来源，不接受车轮接触点向量"));
@@ -250,13 +279,19 @@ namespace CirrovaPresentation
 			if (IsWheelRoleSource(Source)
 				|| Source == ECirrovaPresentationSource::EngineRPM
 				|| Source == ECirrovaPresentationSource::VehicleSpeedKmh
-				|| Source == ECirrovaPresentationSource::GameplayValue)
+				|| Source == ECirrovaPresentationSource::GameplayValue
+				|| Source == ECirrovaPresentationSource::ModuleOutput)
 			{
 				return true;
 			}
 			SetReason(OutReason, TEXT("音频参数需要标量车轮来源、发动机转速、车速或玩法数值"));
 			return false;
 		case ECirrovaPresentationTargetKind::CustomTarget:
+			if (Source == ECirrovaPresentationSource::ModuleAnimation)
+			{
+				SetReason(OutReason, TEXT("模块动画来源仅支持变换类目标"));
+				return false;
+			}
 			return true;
 		default:
 			SetReason(OutReason, TEXT("未知表现目标类型"));
@@ -288,6 +323,10 @@ namespace CirrovaPresentation
 			return TEXT("车速");
 		case ECirrovaPresentationSource::GameplayValue:
 			return TEXT("玩法数值");
+		case ECirrovaPresentationSource::ModuleAnimation:
+			return TEXT("模块动画");
+		case ECirrovaPresentationSource::ModuleOutput:
+			return TEXT("模块输出");
 		default:
 			return TEXT("未知来源");
 		}
@@ -305,6 +344,8 @@ namespace CirrovaPresentation
 			return TEXT("音频参数");
 		case ECirrovaPresentationTargetKind::CustomTarget:
 			return TEXT("自定义目标");
+		case ECirrovaPresentationTargetKind::SkeletalBoneTransform:
+			return TEXT("骨骼变换");
 		default:
 			return TEXT("未知目标类型");
 		}

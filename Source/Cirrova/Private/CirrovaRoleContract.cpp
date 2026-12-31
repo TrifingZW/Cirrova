@@ -53,6 +53,117 @@ namespace
 		}();
 		return Descriptors;
 	}
+
+	FString WheelFieldDisplayName(const ECirrovaRoleField Field)
+	{
+		switch (Field)
+		{
+		case ECirrovaRoleField::Validity: return TEXT("有效性");
+		case ECirrovaRoleField::SteerAngle: return TEXT("转向角");
+		case ECirrovaRoleField::SpinAngle: return TEXT("自转角");
+		case ECirrovaRoleField::Travel: return TEXT("悬挂行程");
+		case ECirrovaRoleField::InContact: return TEXT("接地");
+		default: return TEXT("未知字段");
+		}
+	}
+
+	FCirrovaRoleFieldInfo MakeRoleFieldInfo(
+		const TCHAR* Name,
+		const TCHAR* DisplayName,
+		const ECirrovaRoleValueUnit Unit,
+		const bool bContinuous,
+		const TCHAR* Semantics = TEXT("")
+	)
+	{
+		FCirrovaRoleFieldInfo Info;
+		Info.Name = FName(Name);
+		Info.DisplayName = DisplayName;
+		Info.Unit = Unit;
+		Info.bContinuous = bContinuous;
+		Info.Semantics = Semantics;
+		return Info;
+	}
+
+	const TArray<FCirrovaRoleTypeDescriptor>& BuildRoleTypeDescriptors()
+	{
+		static const TArray<FCirrovaRoleTypeDescriptor> Descriptors = []()
+		{
+			TArray<FCirrovaRoleTypeDescriptor> Out;
+			Out.Reserve(6);
+
+			{
+				FCirrovaRoleTypeDescriptor Descriptor;
+				Descriptor.Type = ECirrovaRoleType::Wheel;
+				Descriptor.TypeName = TEXT("Wheel");
+				Descriptor.DisplayName = TEXT("车轮");
+				Descriptor.AllowedProviders.Add(ECirrovaRoleProviderKind::Wheel);
+				for (const FCirrovaRoleFieldDescriptor& Field : BuildWheelFieldDescriptors())
+				{
+					FCirrovaRoleFieldInfo& Info = Descriptor.Fields.AddDefaulted_GetRef();
+					Info.Name = Field.Name;
+					Info.DisplayName = WheelFieldDisplayName(Field.Field);
+					Info.Unit = Field.Unit;
+					Info.bContinuous = Field.bContinuous;
+					Info.Semantics = Field.Semantics;
+				}
+				Out.Add(MoveTemp(Descriptor));
+			}
+
+			{
+				FCirrovaRoleTypeDescriptor Descriptor;
+				Descriptor.Type = ECirrovaRoleType::Shaft;
+				Descriptor.TypeName = TEXT("Shaft");
+				Descriptor.DisplayName = TEXT("传动轴");
+				Descriptor.AllowedProviders.Add(ECirrovaRoleProviderKind::Module);
+				Descriptor.Fields.Add(MakeRoleFieldInfo(TEXT("OmegaRadPerSec"), TEXT("角速度"), ECirrovaRoleValueUnit::None, true, TEXT("rad/s")));
+				Descriptor.Fields.Add(MakeRoleFieldInfo(TEXT("AngleRad"), TEXT("转角"), ECirrovaRoleValueUnit::Radians, true, TEXT("rad")));
+				Descriptor.Fields.Add(MakeRoleFieldInfo(TEXT("TorqueNm"), TEXT("扭矩"), ECirrovaRoleValueUnit::None, true, TEXT("N·m")));
+				Out.Add(MoveTemp(Descriptor));
+			}
+
+			{
+				FCirrovaRoleTypeDescriptor Descriptor;
+				Descriptor.Type = ECirrovaRoleType::Signal;
+				Descriptor.TypeName = TEXT("Signal");
+				Descriptor.DisplayName = TEXT("信号");
+				Descriptor.AllowedProviders.Add(ECirrovaRoleProviderKind::Module);
+				Descriptor.Fields.Add(MakeRoleFieldInfo(TEXT("Value"), TEXT("标量值"), ECirrovaRoleValueUnit::None, true));
+				Out.Add(MoveTemp(Descriptor));
+			}
+
+			{
+				FCirrovaRoleTypeDescriptor Descriptor;
+				Descriptor.Type = ECirrovaRoleType::Module;
+				Descriptor.TypeName = TEXT("Module");
+				Descriptor.DisplayName = TEXT("模块");
+				Descriptor.AllowedProviders.Add(ECirrovaRoleProviderKind::Module);
+				Descriptor.bDynamicFields = true;
+				Out.Add(MoveTemp(Descriptor));
+			}
+
+			{
+				FCirrovaRoleTypeDescriptor Descriptor;
+				Descriptor.Type = ECirrovaRoleType::Chassis;
+				Descriptor.TypeName = TEXT("Chassis");
+				Descriptor.DisplayName = TEXT("车体");
+				Descriptor.AllowedProviders.Add(ECirrovaRoleProviderKind::Module);
+				Out.Add(MoveTemp(Descriptor));
+			}
+
+			{
+				FCirrovaRoleTypeDescriptor Descriptor;
+				Descriptor.Type = ECirrovaRoleType::Engine;
+				Descriptor.TypeName = TEXT("Engine");
+				Descriptor.DisplayName = TEXT("发动机");
+				Descriptor.AllowedProviders.Add(ECirrovaRoleProviderKind::Module);
+				Descriptor.bDynamicFields = true;
+				Out.Add(MoveTemp(Descriptor));
+			}
+
+			return Out;
+		}();
+		return Descriptors;
+	}
 }
 
 namespace CirrovaRoleContract
@@ -60,6 +171,44 @@ namespace CirrovaRoleContract
 	const TArray<FCirrovaRoleFieldDescriptor>& GetWheelFieldDescriptors()
 	{
 		return BuildWheelFieldDescriptors();
+	}
+
+	const TArray<FCirrovaRoleTypeDescriptor>& GetRoleTypeDescriptors()
+	{
+		return BuildRoleTypeDescriptors();
+	}
+
+	const FCirrovaRoleTypeDescriptor* FindRoleTypeDescriptor(const ECirrovaRoleType Type)
+	{
+		for (const FCirrovaRoleTypeDescriptor& Descriptor : GetRoleTypeDescriptors())
+		{
+			if (Descriptor.Type == Type) { return &Descriptor; }
+		}
+		return nullptr;
+	}
+
+	const TArray<FCirrovaRoleFieldInfo>& GetRoleFieldInfos(const ECirrovaRoleType Type)
+	{
+		static const TArray<FCirrovaRoleFieldInfo> Empty;
+		const FCirrovaRoleTypeDescriptor* Descriptor = FindRoleTypeDescriptor(Type);
+		return Descriptor ? Descriptor->Fields : Empty;
+	}
+
+	bool IsRoleTypeSupported(const ECirrovaRoleType Type)
+	{
+		return FindRoleTypeDescriptor(Type) != nullptr;
+	}
+
+	bool IsProviderKindAllowed(const ECirrovaRoleType Type, const ECirrovaRoleProviderKind Kind)
+	{
+		const FCirrovaRoleTypeDescriptor* Descriptor = FindRoleTypeDescriptor(Type);
+		return Descriptor && Descriptor->AllowedProviders.Contains(Kind);
+	}
+
+	bool IsRoleTypeNameValid(const ECirrovaRoleType Type)
+	{
+		const FCirrovaRoleTypeDescriptor* Descriptor = FindRoleTypeDescriptor(Type);
+		return Descriptor && !Descriptor->TypeName.IsNone();
 	}
 
 	const FCirrovaRoleFieldDescriptor* FindField(const ECirrovaRoleType Type, const ECirrovaRoleField Field)
@@ -74,11 +223,11 @@ namespace CirrovaRoleContract
 
 	FName GetRoleTypeName(const ECirrovaRoleType Type)
 	{
-		switch (Type)
+		if (const FCirrovaRoleTypeDescriptor* Descriptor = FindRoleTypeDescriptor(Type))
 		{
-		case ECirrovaRoleType::Wheel: return TEXT("Wheel");
-		default: return TEXT("Unknown");
+			return Descriptor->TypeName;
 		}
+		return TEXT("Unknown");
 	}
 
 	FName GetProviderKindName(const ECirrovaRoleProviderKind Kind)
@@ -86,6 +235,7 @@ namespace CirrovaRoleContract
 		switch (Kind)
 		{
 		case ECirrovaRoleProviderKind::Wheel: return TEXT("Wheel");
+		case ECirrovaRoleProviderKind::Module: return TEXT("Module");
 		default: return TEXT("Unknown");
 		}
 	}

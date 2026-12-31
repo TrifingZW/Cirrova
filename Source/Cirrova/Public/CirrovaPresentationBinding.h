@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Engine/EngineTypes.h"
 #include "UObject/Interface.h"
+#include "CirrovaModuleDefinition.h"
 
 #include "CirrovaPresentationBinding.generated.h"
 
@@ -25,6 +26,10 @@ enum class ECirrovaPresentationSource : uint8
 	VehicleSpeedKmh UMETA(DisplayName = "车速"),
 	/** 通用 GT 玩法数值来源（泵速/流量/库存等）；由 DataKey 指定键。 */
 	GameplayValue UMETA(DisplayName = "玩法数值"),
+	/** 模块输出动画状态来源；由 ModuleStableId 指定模块。 */
+	ModuleAnimation UMETA(DisplayName = "模块动画"),
+	/** 模块输出标量来源；由 ModuleStableId 指定模块、DataKey 指定输出键。 */
+	ModuleOutput UMETA(DisplayName = "模块输出"),
 };
 
 /** 表现输出目标类型。 */
@@ -35,6 +40,7 @@ enum class ECirrovaPresentationTargetKind : uint8
 	SceneComponentVisibility UMETA(DisplayName = "场景组件可见性"),
 	AudioParameter UMETA(DisplayName = "音频参数"),
 	CustomTarget UMETA(DisplayName = "自定义目标"),
+	SkeletalBoneTransform UMETA(DisplayName = "骨骼变换"),
 };
 
 /** 表现诊断严重度。 */
@@ -180,6 +186,33 @@ struct CIRROVA_API FCirrovaPresentationBinding
 	)
 	FName RoleName;
 
+	// 模块动画来源使用的模块稳定 ID（必须 > 0）。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova表现",
+		meta = (DisplayName = "模块稳定 ID")
+	)
+	int64 ModuleStableId = 0;
+
+	// 定义规则绑定：非空时结合 ModuleStableId 在有效表现规则中查找对应 RuleId。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova表现",
+		meta = (DisplayName = "规则 ID")
+	)
+	FName RuleId;
+
+	// 骨骼变换目标使用的骨骼名称（必须非空）。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova表现",
+		meta = (DisplayName = "骨骼名称")
+	)
+	FName BoneName = NAME_None;
+
 	UPROPERTY(
 		EditAnywhere,
 		BlueprintReadOnly,
@@ -320,6 +353,75 @@ struct CIRROVA_API FCirrovaPresentationBinding
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Cirrova表现", meta = (DisplayName = "数值偏移"))
 	float ValueOffset = 0.0f;
+};
+
+/** 合并定义默认与资产覆盖后的有效表现规则（按模块实例）。 */
+struct CIRROVA_API FCirrovaEffectivePresentationRule
+{
+	int64 ModuleStableId = 0;
+	FCirrovaPresentationRule Rule;
+	bool bEnabled = true;
+};
+
+/** 碰撞抑制绑定：按目标组件显式覆盖碰撞启用模式与响应。 */
+USTRUCT(BlueprintType)
+struct CIRROVA_API FCirrovaCollisionBinding
+{
+	GENERATED_BODY()
+
+	FCirrovaCollisionBinding();
+
+	// 目标场景组件直接引用（优先于 Component）。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova表现",
+		meta = (DisplayName = "目标场景组件")
+	)
+	TObjectPtr<USceneComponent> SceneTarget = nullptr;
+
+	// 目标组件引用（从 Actor 组件拾取）。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova表现",
+		meta = (DisplayName = "目标组件")
+	)
+	FComponentReference Component{};
+
+	// 绑定总开关。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova表现",
+		meta = (DisplayName = "启用")
+	)
+	bool bEnabled = true;
+
+	// false 表示不抑制并恢复原状态。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova表现",
+		meta = (DisplayName = "抑制碰撞")
+	)
+	bool bSuppress = true;
+
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova表现",
+		meta = (DisplayName = "抑制碰撞模式")
+	)
+	TEnumAsByte<ECollisionEnabled::Type> SuppressedCollisionMode = ECollisionEnabled::QueryOnly;
+
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova表现",
+		meta = (DisplayName = "抑制碰撞响应")
+	)
+	FCollisionResponseContainer SuppressedCollisionResponses{};
 };
 
 /** 车轮表现位姿组合输入；轴与自由长度均在绑定语义下显式给出。 */

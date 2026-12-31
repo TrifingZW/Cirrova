@@ -11,6 +11,11 @@ UENUM(BlueprintType)
 enum class ECirrovaRoleType : uint8
 {
 	Wheel UMETA(DisplayName = "车轮"),
+	Shaft UMETA(DisplayName = "传动轴"),
+	Signal UMETA(DisplayName = "信号"),
+	Module UMETA(DisplayName = "模块"),
+	Chassis UMETA(DisplayName = "车体"),
+	Engine UMETA(DisplayName = "发动机"),
 };
 
 /** 提供者种类：角色映射解析到哪一类仿真对象。 */
@@ -18,6 +23,7 @@ UENUM(BlueprintType)
 enum class ECirrovaRoleProviderKind : uint8
 {
 	Wheel UMETA(DisplayName = "车轮实例"),
+	Module UMETA(DisplayName = "模块"),
 };
 
 /** 车轮角色字段标识。 */
@@ -64,6 +70,28 @@ struct CIRROVA_API FCirrovaRoleFieldDescriptor
 	// 零位、正方向、坐标空间与有效性语义。
 	UPROPERTY(BlueprintReadOnly, Category = "Cirrova角色")
 	FString Semantics;
+};
+
+/** 通用角色字段描述：字段键、显示名、单位与时间语义。 */
+struct CIRROVA_API FCirrovaRoleFieldInfo
+{
+	FName Name;
+	FString DisplayName;
+	ECirrovaRoleValueUnit Unit = ECirrovaRoleValueUnit::None;
+	bool bContinuous = true;
+	FString Semantics;
+};
+
+/** 角色类型注册项：类型身份、显示名、字段与允许的提供者种类。 */
+struct CIRROVA_API FCirrovaRoleTypeDescriptor
+{
+	ECirrovaRoleType Type = ECirrovaRoleType::Wheel;
+	FName TypeName;
+	FString DisplayName;
+	TArray<FCirrovaRoleFieldInfo> Fields;
+	TArray<ECirrovaRoleProviderKind> AllowedProviders;
+	// Module 类型：字段由具体模块输出键动态决定。
+	bool bDynamicFields = false;
 };
 
 /** 角色安装位姿来源。 */
@@ -252,7 +280,6 @@ UENUM(BlueprintType)
 enum class ECirrovaBindingSource : uint8
 {
 	None UMETA(DisplayName = "无"),
-	ComponentLegacy UMETA(DisplayName = "组件旧映射"),
 	AssetDefault UMETA(DisplayName = "资产默认"),
 	InstanceOverride UMETA(DisplayName = "实例覆盖"),
 };
@@ -279,14 +306,32 @@ struct CIRROVA_API FCirrovaEffectiveRoleBinding
 namespace CirrovaRoleContract
 {
 	/** 车轮角色契约的字段描述表。 */
-	const TArray<FCirrovaRoleFieldDescriptor>& GetWheelFieldDescriptors();
+	CIRROVA_API const TArray<FCirrovaRoleFieldDescriptor>& GetWheelFieldDescriptors();
+
+	/** 全部内置角色类型注册表。 */
+	CIRROVA_API const TArray<FCirrovaRoleTypeDescriptor>& GetRoleTypeDescriptors();
+
+	/** 按类型查找注册项；未注册返回空。 */
+	CIRROVA_API const FCirrovaRoleTypeDescriptor* FindRoleTypeDescriptor(ECirrovaRoleType Type);
+
+	/** 按类型取字段描述；未注册返回空静态数组。 */
+	CIRROVA_API const TArray<FCirrovaRoleFieldInfo>& GetRoleFieldInfos(ECirrovaRoleType Type);
+
+	/** 角色类型是否已注册。 */
+	CIRROVA_API bool IsRoleTypeSupported(ECirrovaRoleType Type);
+
+	/** 提供者种类是否被该角色类型允许。 */
+	CIRROVA_API bool IsProviderKindAllowed(ECirrovaRoleType Type, ECirrovaRoleProviderKind Kind);
+
+	/** 角色类型名是否有效（已注册且名称非空）。 */
+	CIRROVA_API bool IsRoleTypeNameValid(ECirrovaRoleType Type);
 
 	/** 按类型与字段查找描述；不存在返回空。 */
-	const FCirrovaRoleFieldDescriptor* FindField(ECirrovaRoleType Type, ECirrovaRoleField Field);
+	CIRROVA_API const FCirrovaRoleFieldDescriptor* FindField(ECirrovaRoleType Type, ECirrovaRoleField Field);
 
 	/** 角色类型名称（用于诊断）。 */
-	FName GetRoleTypeName(ECirrovaRoleType Type);
+	CIRROVA_API FName GetRoleTypeName(ECirrovaRoleType Type);
 
 	/** 提供者种类名称（用于诊断）。 */
-	FName GetProviderKindName(ECirrovaRoleProviderKind Kind);
+	CIRROVA_API FName GetProviderKindName(ECirrovaRoleProviderKind Kind);
 }
