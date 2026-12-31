@@ -35,14 +35,15 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
 	void ApplyToDefinition(UCirrovaVehicleDefinition* Definition) const;
 
+	/** 开启/关闭会话内部撤销栈；编辑器事务撤销场景可关闭。 */
 	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
-	void SetHostAnchors(const TArray<FName>& AnchorNames);
+	void SetTrackHistory(bool bEnabled);
+
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "Cirrova|Authoring")
+	bool IsTrackingHistory() const;
 
 	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
 	bool CreateSource(FName Channel, FString& OutDiagnostics);
-
-	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
-	bool CreateAnchor(FName AnchorName, FString& OutDiagnostics);
 
 	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
 	bool CreateModule(FName TypeId, FString& OutDiagnostics);
@@ -71,9 +72,6 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
 	bool PasteClipboard(TArray<int64>& OutCreatedNodeIds, FString& OutDiagnostics);
-
-	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
-	bool RenameRole(FName OldRoleName, FName NewRoleName, FString& OutDiagnostics);
 
 	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
 	bool Undo();
@@ -113,6 +111,66 @@ public:
 		FName& OutChannelName,
 		FString& OutLabel
 	) const;
+
+	/** 按当前诊断索引解析所属图类型（ModuleGraph/Role/InputContract）。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
+	FString GetDiagnosticJumpGraphKind(int32 Index) const;
+
+	/** 共享校验：模块图结构/编译与定义静态校验合并报告。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
+	bool ValidateAll(FString& OutReport) const;
+
+	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
+	bool SetSourceChannel(int64 SourceId, FName Channel, FString& OutDiagnostics);
+
+	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
+	bool SetModuleEnabled(int64 ModuleId, bool bEnabled, FString& OutDiagnostics);
+
+	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
+	bool SetModuleTransform(int64 ModuleId, const FTransform& LocalTransform, FString& OutDiagnostics);
+
+	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
+	bool SetModuleParameter(int64 ModuleId, FName Parameter, float Value, FString& OutDiagnostics);
+
+	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
+	bool SetModuleTypedParameter(int64 ModuleId, FName Parameter, const FCirrovaParameterValue& Value, FString& OutDiagnostics);
+
+	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
+	bool ResetModuleParameter(int64 ModuleId, FName Parameter, FString& OutDiagnostics);
+
+	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
+	bool SetModuleNodeDefinition(int64 ModuleId, const FCirrovaModuleDefinitionRef& Definition, FString& OutDiagnostics);
+
+	/** 设置模块角色槽绑定；RoleName 为空时移除绑定并回退默认角色名。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
+	bool SetModuleRoleName(int64 ModuleId, FName SlotName, FName RoleName, FString& OutDiagnostics);
+
+	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
+	bool SetModuleBehaviorOverride(int64 ModuleId, const FCirrovaModuleBehaviorOverride& Override, FString& OutDiagnostics);
+
+	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
+	bool RemoveModuleBehaviorOverride(int64 ModuleId, FName BehaviorId, FString& OutDiagnostics);
+
+	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
+	bool SetModulePresentationOverride(int64 ModuleId, const FCirrovaPresentationRuleOverride& Override, FString& OutDiagnostics);
+
+	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
+	bool RemoveModulePresentationOverride(int64 ModuleId, FName RuleId, FString& OutDiagnostics);
+
+	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
+	bool RenameChannel(FName OldChannel, FName NewChannel, FString& OutDiagnostics);
+
+	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
+	bool SetInputContract(const TArray<FCirrovaInputContractEntry>& Entries, FString& OutDiagnostics);
+
+	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
+	bool AddInputContractEntry(const FCirrovaInputContractEntry& Entry, FString& OutDiagnostics);
+
+	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
+	bool RemoveInputContractEntry(FName Name, FString& OutDiagnostics);
+
+	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
+	bool RenameInputContractEntry(FName OldName, FName NewName, FString& OutDiagnostics);
 
 private:
 	void RefreshDiagnostics() const;

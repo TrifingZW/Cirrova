@@ -33,11 +33,6 @@ void UCirrovaAuthoringSessionObject::ApplyToDefinition(UCirrovaVehicleDefinition
 	CirrovaAuthoring::ApplySnapshotToDefinition(Session.GetSnapshot(), Definition);
 }
 
-void UCirrovaAuthoringSessionObject::SetHostAnchors(const TArray<FName>& AnchorNames)
-{
-	Session.SetHostAnchors(AnchorNames);
-	RefreshDiagnostics();
-}
 
 bool UCirrovaAuthoringSessionObject::CreateSource(const FName Channel, FString& OutDiagnostics)
 {
@@ -47,13 +42,6 @@ bool UCirrovaAuthoringSessionObject::CreateSource(const FName Channel, FString& 
 	return bOk;
 }
 
-bool UCirrovaAuthoringSessionObject::CreateAnchor(const FName AnchorName, FString& OutDiagnostics)
-{
-	const bool bOk = Session.CreateAnchor(AnchorName);
-	OutDiagnostics = LastDiagnosticsText();
-	RefreshDiagnostics();
-	return bOk;
-}
 
 bool UCirrovaAuthoringSessionObject::CreateModule(const FName TypeId, FString& OutDiagnostics)
 {
@@ -124,13 +112,6 @@ bool UCirrovaAuthoringSessionObject::PasteClipboard(TArray<int64>& OutCreatedNod
 	return !OutCreatedNodeIds.IsEmpty();
 }
 
-bool UCirrovaAuthoringSessionObject::RenameRole(const FName OldRoleName, const FName NewRoleName, FString& OutDiagnostics)
-{
-	const bool bOk = Session.RenameRole(OldRoleName, NewRoleName);
-	OutDiagnostics = LastDiagnosticsText();
-	RefreshDiagnostics();
-	return bOk;
-}
 
 bool UCirrovaAuthoringSessionObject::Undo()
 {
@@ -162,7 +143,7 @@ void UCirrovaAuthoringSessionObject::GetConnectionSuggestions(
 	OutSuggestions.Reset();
 	const TArray<CirrovaAuthoring::FCirrovaConnectionSuggestion> Suggestions =
 		CirrovaAuthoring::SuggestModuleConnections(
-			Session.GetSnapshot().ModuleGraph, SourceNodeId, SourcePort, Session.GetHostAnchors());
+			Session.GetSnapshot().ModuleGraph, SourceNodeId, SourcePort);
 	for (const CirrovaAuthoring::FCirrovaConnectionSuggestion& Suggestion : Suggestions)
 	{
 		OutSuggestions.Add(FString::Printf(TEXT("[%s] %s"),
@@ -172,8 +153,7 @@ void UCirrovaAuthoringSessionObject::GetConnectionSuggestions(
 
 FString UCirrovaAuthoringSessionObject::BuildInspectionText(const int32 AdoptedRevision) const
 {
-	return CirrovaAuthoring::BuildInspectionText(
-		Session.GetSnapshot(), Session.GetHostAnchors(), AdoptedRevision);
+	return CirrovaAuthoring::BuildInspectionText(Session.GetSnapshot(), AdoptedRevision);
 }
 
 FString UCirrovaAuthoringSessionObject::GetLastOperationDiagnosticsText() const
@@ -224,6 +204,225 @@ bool UCirrovaAuthoringSessionObject::JumpToDiagnosticIndex(
 	OutChannelName = Target.ChannelName;
 	OutLabel = Target.Label;
 	return true;
+}
+
+void UCirrovaAuthoringSessionObject::SetTrackHistory(const bool bEnabled)
+{
+	Session.SetTrackHistory(bEnabled);
+}
+
+bool UCirrovaAuthoringSessionObject::IsTrackingHistory() const
+{
+	return Session.IsTrackingHistory();
+}
+
+FString UCirrovaAuthoringSessionObject::GetDiagnosticJumpGraphKind(const int32 Index) const
+{
+	RefreshDiagnostics();
+	if (!Diagnostics.IsValidIndex(Index)) { return FString(); }
+	const CirrovaAuthoring::FCirrovaDiagnosticJumpTarget Target = Session.ResolveJumpTarget(Diagnostics[Index]);
+	return Target.bResolved ? Target.GraphKind.ToString() : FString();
+}
+
+bool UCirrovaAuthoringSessionObject::ValidateAll(FString& OutReport) const
+{
+	const CirrovaAuthoring::FCirrovaDefinitionEditorValidation Validation = Session.ValidateAll();
+	OutReport = FString::Printf(TEXT("编辑器校验：%s\n"), Validation.HasErrors() ? TEXT("失败") : TEXT("通过"));
+	for (const CirrovaAuthoring::FCirrovaAuthoringDiagnostic& Diagnostic : Validation.Diagnostics)
+	{
+		OutReport += Diagnostic.ToText() + TEXT("\n");
+	}
+	return !Validation.HasErrors();
+}
+
+bool UCirrovaAuthoringSessionObject::SetSourceChannel(const int64 SourceId, const FName Channel, FString& OutDiagnostics)
+{
+	const bool bOk = Session.SetSourceChannel(SourceId, Channel);
+	OutDiagnostics = LastDiagnosticsText();
+	RefreshDiagnostics();
+	return bOk;
+}
+
+
+bool UCirrovaAuthoringSessionObject::SetModuleEnabled(const int64 ModuleId, const bool bEnabled, FString& OutDiagnostics)
+{
+	const bool bOk = Session.SetModuleEnabled(ModuleId, bEnabled);
+	OutDiagnostics = LastDiagnosticsText();
+	RefreshDiagnostics();
+	return bOk;
+}
+
+bool UCirrovaAuthoringSessionObject::SetModuleTransform(
+	const int64 ModuleId,
+	const FTransform& LocalTransform,
+	FString& OutDiagnostics
+)
+{
+	const bool bOk = Session.SetModuleTransform(ModuleId, LocalTransform);
+	OutDiagnostics = LastDiagnosticsText();
+	RefreshDiagnostics();
+	return bOk;
+}
+
+bool UCirrovaAuthoringSessionObject::SetModuleParameter(
+	const int64 ModuleId,
+	const FName Parameter,
+	const float Value,
+	FString& OutDiagnostics
+)
+{
+	const bool bOk = Session.SetModuleParameter(ModuleId, Parameter, Value);
+	OutDiagnostics = LastDiagnosticsText();
+	RefreshDiagnostics();
+	return bOk;
+}
+
+bool UCirrovaAuthoringSessionObject::SetModuleTypedParameter(
+	const int64 ModuleId,
+	const FName Parameter,
+	const FCirrovaParameterValue& Value,
+	FString& OutDiagnostics
+)
+{
+	const bool bOk = Session.SetModuleTypedParameter(ModuleId, Parameter, Value);
+	OutDiagnostics = LastDiagnosticsText();
+	RefreshDiagnostics();
+	return bOk;
+}
+
+bool UCirrovaAuthoringSessionObject::ResetModuleParameter(
+	const int64 ModuleId,
+	const FName Parameter,
+	FString& OutDiagnostics
+)
+{
+	const bool bOk = Session.ResetModuleParameter(ModuleId, Parameter);
+	OutDiagnostics = LastDiagnosticsText();
+	RefreshDiagnostics();
+	return bOk;
+}
+
+bool UCirrovaAuthoringSessionObject::SetModuleNodeDefinition(
+	const int64 ModuleId,
+	const FCirrovaModuleDefinitionRef& Definition,
+	FString& OutDiagnostics
+)
+{
+	const bool bOk = Session.SetModuleNodeDefinition(ModuleId, Definition);
+	OutDiagnostics = LastDiagnosticsText();
+	RefreshDiagnostics();
+	return bOk;
+}
+
+bool UCirrovaAuthoringSessionObject::SetModuleRoleName(
+	const int64 ModuleId,
+	const FName SlotName,
+	const FName RoleName,
+	FString& OutDiagnostics
+)
+{
+	const bool bOk = Session.SetModuleRoleName(ModuleId, SlotName, RoleName);
+	OutDiagnostics = LastDiagnosticsText();
+	RefreshDiagnostics();
+	return bOk;
+}
+
+bool UCirrovaAuthoringSessionObject::SetModuleBehaviorOverride(
+	const int64 ModuleId,
+	const FCirrovaModuleBehaviorOverride& Override,
+	FString& OutDiagnostics
+)
+{
+	const bool bOk = Session.SetModuleBehaviorOverride(ModuleId, Override);
+	OutDiagnostics = LastDiagnosticsText();
+	RefreshDiagnostics();
+	return bOk;
+}
+
+bool UCirrovaAuthoringSessionObject::RemoveModuleBehaviorOverride(
+	const int64 ModuleId,
+	const FName BehaviorId,
+	FString& OutDiagnostics
+)
+{
+	const bool bOk = Session.RemoveModuleBehaviorOverride(ModuleId, BehaviorId);
+	OutDiagnostics = LastDiagnosticsText();
+	RefreshDiagnostics();
+	return bOk;
+}
+
+bool UCirrovaAuthoringSessionObject::SetModulePresentationOverride(
+	const int64 ModuleId,
+	const FCirrovaPresentationRuleOverride& Override,
+	FString& OutDiagnostics
+)
+{
+	const bool bOk = Session.SetModulePresentationOverride(ModuleId, Override);
+	OutDiagnostics = LastDiagnosticsText();
+	RefreshDiagnostics();
+	return bOk;
+}
+
+bool UCirrovaAuthoringSessionObject::RemoveModulePresentationOverride(
+	const int64 ModuleId,
+	const FName RuleId,
+	FString& OutDiagnostics
+)
+{
+	const bool bOk = Session.RemoveModulePresentationOverride(ModuleId, RuleId);
+	OutDiagnostics = LastDiagnosticsText();
+	RefreshDiagnostics();
+	return bOk;
+}
+
+bool UCirrovaAuthoringSessionObject::RenameChannel(const FName OldChannel, const FName NewChannel, FString& OutDiagnostics)
+{
+	const bool bOk = Session.RenameChannel(OldChannel, NewChannel);
+	OutDiagnostics = LastDiagnosticsText();
+	RefreshDiagnostics();
+	return bOk;
+}
+
+bool UCirrovaAuthoringSessionObject::SetInputContract(
+	const TArray<FCirrovaInputContractEntry>& Entries,
+	FString& OutDiagnostics
+)
+{
+	const bool bOk = Session.SetInputContract(Entries);
+	OutDiagnostics = LastDiagnosticsText();
+	RefreshDiagnostics();
+	return bOk;
+}
+
+bool UCirrovaAuthoringSessionObject::AddInputContractEntry(
+	const FCirrovaInputContractEntry& Entry,
+	FString& OutDiagnostics
+)
+{
+	const bool bOk = Session.AddInputContractEntry(Entry);
+	OutDiagnostics = LastDiagnosticsText();
+	RefreshDiagnostics();
+	return bOk;
+}
+
+bool UCirrovaAuthoringSessionObject::RemoveInputContractEntry(const FName Name, FString& OutDiagnostics)
+{
+	const bool bOk = Session.RemoveInputContractEntry(Name);
+	OutDiagnostics = LastDiagnosticsText();
+	RefreshDiagnostics();
+	return bOk;
+}
+
+bool UCirrovaAuthoringSessionObject::RenameInputContractEntry(
+	const FName OldName,
+	const FName NewName,
+	FString& OutDiagnostics
+)
+{
+	const bool bOk = Session.RenameInputContractEntry(OldName, NewName);
+	OutDiagnostics = LastDiagnosticsText();
+	RefreshDiagnostics();
+	return bOk;
 }
 
 void UCirrovaAuthoringSessionObject::RefreshDiagnostics() const

@@ -1,18 +1,20 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "CirrovaControlGraph.h"
+#include "CirrovaInputContract.h"
+#include "CirrovaModuleCatalog.h"
 #include "CirrovaModuleGraphDocument.h"
 #include "CirrovaModuleRegistry.h"
 #include "CirrovaRoleContract.h"
-#include "CirrovaVehicleComponent.h"
 #include "CirrovaVehicleDefinition.h"
 
+#include "CirrovaAuthoring.generated.h"
+
 /**
- * 编辑器与迁移共用的纯 C++ 编写层。
+ * 编辑器与 Cook 校验共用的纯 C++ 编写层。
  *
- * 可序列化规范数据沿用现有车辆定义/模块图/控制图结构；本层只提供类型目录、与运行时编译共用的
- * 校验、图编辑会话、旧车只读导入预览和 Cook 前校验。不依赖编辑器模块，可在无头测试和 Cook 检查中复用。
+ * 可序列化规范数据沿用模块图/模块节点覆盖/输入契约结构；本层只提供类型目录、与运行时编译共用的
+ * 校验、图编辑会话和 Cook 前校验。不依赖编辑器模块，可在无头测试和 Cook 检查中复用。
  */
 namespace CirrovaAuthoring
 {
@@ -78,6 +80,8 @@ namespace CirrovaAuthoring
 	struct CIRROVA_API FCirrovaParameterTypeInfo
 	{
 		FName Name;
+		FText DisplayName;
+		FString Category;
 		float DefaultValue = 0.0f;
 		float MinValue = 0.0f;
 		float MaxValue = 0.0f;
@@ -85,6 +89,12 @@ namespace CirrovaAuthoring
 		bool bExclusiveMax = false;
 		FString Unit;
 		FString Description;
+		ECirrovaParameterValueType ValueType = ECirrovaParameterValueType::Float;
+		FCirrovaParameterValue DefaultTypedValue;
+		FCirrovaParameterValue MinTypedValue;
+		FCirrovaParameterValue MaxTypedValue;
+		TArray<FName> EnumOptions;
+		bool bReadOnly = false;
 
 		FString RangeText() const;
 		FString Describe() const;
@@ -102,21 +112,40 @@ namespace CirrovaAuthoring
 		FString Describe() const;
 	};
 
+	/** 模块定义声明的角色槽信息。 */
+	struct CIRROVA_API FCirrovaRoleSlotTypeInfo
+	{
+		FName SlotName;
+		ECirrovaRoleType RoleType = ECirrovaRoleType::Module;
+		FString RoleTypeText;
+
+		FString Describe() const;
+	};
+
 	struct CIRROVA_API FCirrovaModuleTypeInfo
 	{
 		FName TypeId;
 		uint64 GraphTypeId = 0;
 		CirrovaContainer::EExecutionClass ExecutionClass = CirrovaContainer::EExecutionClass::Effector;
 		FString ExecutionClassText;
+		FText DisplayName;
+		FText Description;
+		FName Category;
+		FString SourcePath;
+		uint64 ContentSignature = 0;
+		FName ExecutorId;
+		bool bHasPhysicsExecutor = false;
+		bool bIsBuiltIn = false;
 		TArray<FCirrovaPortTypeInfo> Ports;
 		TArray<FCirrovaModeTypeInfo> Modes;
 		TArray<FCirrovaParameterTypeInfo> Parameters;
 		TArray<FCirrovaOutputTypeInfo> Outputs;
+		TArray<FCirrovaRoleSlotTypeInfo> RoleSlots;
 
 		FString Describe() const;
 	};
 
-	/** 类型目录条目：模块库之外的角色/控制通道/观测/玩法关联文本描述。 */
+	/** 类型目录条目：模块库之外的角色/通道/观测/玩法关联文本描述。 */
 	struct CIRROVA_API FCirrovaTypeCatalogEntry
 	{
 		FName Category;
@@ -143,10 +172,10 @@ namespace CirrovaAuthoring
 	CIRROVA_API FString DescribeHostCapabilities(uint64 Capabilities);
 	CIRROVA_API FString DescribeGameplayCapabilities(uint32 Capabilities);
 	CIRROVA_API FCirrovaModuleTypeInfo BuildModuleTypeInfo(const FCirrovaModuleTypeDescriptor& Descriptor);
+	CIRROVA_API FCirrovaModuleTypeInfo BuildModuleTypeInfo(const FCirrovaResolvedModuleDefinition& Resolved);
 	CIRROVA_API FCirrovaModuleTypeInfo BuildModuleTypeInfo(FName TypeId);
 	CIRROVA_API TArray<FCirrovaModuleTypeInfo> GetModuleLibrary();
 	CIRROVA_API FCirrovaTypeCatalog BuildTypeCatalog();
-	CIRROVA_API TArray<FName> GetStandardHostAnchors();
 
 	/** 与运行时编译共用的图校验结果。 */
 	struct CIRROVA_API FCirrovaResolvedModuleMode
@@ -171,13 +200,12 @@ namespace CirrovaAuthoring
 	};
 
 	/**
-	 * 按宿主锚点集合校验模块图：结构校验调用 FCirrovaModuleGraphDocument::ValidateWithDiagnostic，
-	 * 随后用与运行时 FCirrovaModuleAssembly::Submit 相同的编译入口做完整预览编译（含锚点、模式、能力与参数）。
+	 * 校验模块图：结构校验调用 FCirrovaModuleGraphDocument::ValidateWithDiagnostic，
+	 * 随后用与运行时 FCirrovaModuleAssembly::Submit 相同的编译入口做完整预览编译。
 	 * 编辑器连接建议、图编辑命令和 Cook 校验共用本实现。
 	 */
 	CIRROVA_API FCirrovaModuleGraphValidationResult ValidateModuleGraphForHost(
-		const FCirrovaModuleGraphDocument& Document,
-		const TArray<FName>& HostAnchors
+		const FCirrovaModuleGraphDocument& Document
 	);
 
 	struct CIRROVA_API FCirrovaConnectionSuggestion
@@ -192,29 +220,19 @@ namespace CirrovaAuthoring
 		TArray<FCirrovaAuthoringDiagnostic> Diagnostics;
 	};
 
+	/** 通用端口 schema 连接建议：支持输入源、任意模块输出端口（含车体）到所有兼容模块输入。 */
 	CIRROVA_API TArray<FCirrovaConnectionSuggestion> SuggestModuleConnections(
 		const FCirrovaModuleGraphDocument& Document,
 		int64 SourceNodeId,
-		FName SourcePort,
-		const TArray<FName>& HostAnchors
+		FName SourcePort
 	);
 
-	/** 可序列化规范数据快照：与 UCirrovaVehicleDefinition 字段一一对应，不持有 UObject 或运行时指针。 */
+	/** 可序列化规范数据快照：与 UCirrovaVehicleDefinition 规范字段一一对应（不含 EditorData），不持有 UObject 或运行时指针。 */
 	struct CIRROVA_API FCirrovaAuthoringSnapshot
 	{
-		int32 SchemaVersion = 1;
-		FName ContractFamily = TEXT("Cirrova.Default");
-		int32 ContractVersion = 1;
-		ECirrovaVehiclePreset Preset = ECirrovaVehiclePreset::Wheeled;
-		TArray<FCirrovaRoleDeclaration> RoleDeclarations;
-		TArray<FCirrovaRoleProviderBinding> RoleProviderBindings;
-		TArray<FCirrovaWheelConfig> WheelConfigs;
-		TArray<FCirrovaAxleConfig> Axles;
-		ECirrovaDriveLayout DriveLayout = ECirrovaDriveLayout::AWD;
-		bool bUseModuleGraph = false;
 		FCirrovaModuleGraphDocument ModuleGraph;
-		bool bUseControlGraph = false;
-		FCirrovaControlGraphDocument ControlGraph;
+		TArray<FCirrovaModuleNodeOverride> ModuleNodeOverrides;
+		TArray<FCirrovaInputContractEntry> InputContract;
 	};
 
 	CIRROVA_API FCirrovaAuthoringSnapshot CaptureDefinitionSnapshot(const UCirrovaVehicleDefinition* Definition);
@@ -224,6 +242,19 @@ namespace CirrovaAuthoring
 	/** 完整定义规范快照 JSON 往返（用于持久化重载不漂移验证；不包含运行时/编辑器指针）。 */
 	CIRROVA_API bool SerializeSnapshotToJson(const FCirrovaAuthoringSnapshot& Snapshot, FString& OutJson, FString& OutError);
 	CIRROVA_API bool DeserializeSnapshotFromJson(const FString& Json, FCirrovaAuthoringSnapshot& OutSnapshot, FString& OutError);
+
+	/** 编辑器统一校验结果：模块图/定义静态校验诊断合并。 */
+	struct CIRROVA_API FCirrovaDefinitionEditorValidation
+	{
+		FCirrovaModuleGraphValidationResult ModuleGraph;
+		TArray<FCirrovaAuthoringDiagnostic> Diagnostics;
+		TArray<FCirrovaResolvedModuleMode> ResolvedModes;
+
+		bool HasErrors() const;
+	};
+
+	CIRROVA_API FCirrovaDefinitionEditorValidation ValidateDefinitionForEditor(
+		const FCirrovaAuthoringSnapshot& Snapshot);
 
 	/** 角色/提供者到消费者的文本链与字段可用性。 */
 	struct CIRROVA_API FCirrovaRoleLinkInfo
@@ -248,7 +279,6 @@ namespace CirrovaAuthoring
 	/** 图编辑器检查文本：采用修订、执行模式、提供者->角色->消费者与字段可用性。 */
 	CIRROVA_API FString BuildInspectionText(
 		const FCirrovaAuthoringSnapshot& Snapshot,
-		const TArray<FName>& HostAnchors,
 		int32 AdoptedRevision,
 		const TArray<FString>& ConsumerTargets = TArray<FString>()
 	);
@@ -257,6 +287,7 @@ namespace CirrovaAuthoring
 	{
 		bool bResolved = false;
 		FName FocusKind;
+		FName GraphKind;
 		int64 NodeId = 0;
 		int64 EdgeId = 0;
 		FName PortName;
@@ -265,7 +296,7 @@ namespace CirrovaAuthoring
 		FString Label;
 	};
 
-	/** 图编辑会话：操作现有 FCirrovaModuleGraphDocument/ControlGraphDocument/角色表，带撤销重做与共用校验。 */
+	/** 图编辑会话：操作模块图文档、节点覆盖与输入契约，带撤销重做与共用校验。 */
 	class CIRROVA_API FCirrovaAuthoringSession
 	{
 	public:
@@ -273,18 +304,32 @@ namespace CirrovaAuthoring
 
 		void InitializeFromSnapshot(const FCirrovaAuthoringSnapshot& InSnapshot);
 		void InitializeFromDefinition(const UCirrovaVehicleDefinition* Definition);
+		/** 从定义重载快照，保留剪贴板与选择相关状态；用于编辑器撤销/重做后同步。 */
+		void InitializeFromDefinitionPreservingClipboard(const UCirrovaVehicleDefinition* Definition);
 		const FCirrovaAuthoringSnapshot& GetSnapshot() const { return Snapshot; }
 		FCirrovaAuthoringSnapshot GetWorkingSnapshot() const { return Snapshot; }
-		void SetHostAnchors(const TArray<FName>& InHostAnchors) { HostAnchors = InHostAnchors; }
-		const TArray<FName>& GetHostAnchors() const { return HostAnchors; }
+		void SetTrackHistory(bool bEnabled) { bTrackHistory = bEnabled; }
+		bool IsTrackingHistory() const { return bTrackHistory; }
 
 		FCirrovaModuleGraphValidationResult ValidateGraph() const;
+		FCirrovaDefinitionEditorValidation ValidateAll() const;
 		const TArray<FCirrovaAuthoringDiagnostic>& GetLastDiagnostics() const { return LastDiagnostics; }
 
-		bool CreateSource(FName Channel, int64 PreferredId = 0);
-		bool CreateAnchor(FName AnchorName, int64 PreferredId = 0);
-		bool CreateModule(FName TypeId, int64 PreferredId = 0, const FTransform& LocalTransform = FTransform::Identity);
-		bool CreateEdge(int64 SourceNodeId, FName SourcePort, int64 TargetNodeId, FName TargetPort, int64 PreferredId = 0);
+		bool CreateSource(FName Channel, int64 PreferredId = 0, int64* OutCreatedId = nullptr);
+		bool CreateModule(
+			FName TypeId,
+			int64 PreferredId = 0,
+			const FTransform& LocalTransform = FTransform::Identity,
+			int64* OutCreatedId = nullptr
+		);
+		bool CreateEdge(
+			int64 SourceNodeId,
+			FName SourcePort,
+			int64 TargetNodeId,
+			FName TargetPort,
+			int64 PreferredId = 0,
+			int64* OutCreatedId = nullptr
+		);
 		bool DeleteNode(int64 NodeId);
 		bool DeleteEdge(int64 EdgeId);
 		bool ReconnectEdge(
@@ -295,14 +340,31 @@ namespace CirrovaAuthoring
 			FName NewTargetPort
 		);
 
+		bool SetSourceChannel(int64 SourceId, FName Channel);
+		bool SetModuleEnabled(int64 ModuleId, bool bEnabled);
+		bool SetModuleTransform(int64 ModuleId, const FTransform& LocalTransform);
+		bool SetModuleParameter(int64 ModuleId, FName Parameter, float Value);
+		bool SetModuleTypedParameter(int64 ModuleId, FName Parameter, const FCirrovaParameterValue& Value);
+		bool ResetModuleParameter(int64 ModuleId, FName Parameter);
+		bool SetModuleNodeDefinition(int64 ModuleId, const FCirrovaModuleDefinitionRef& Definition);
+		/** 设置模块角色槽绑定；RoleName 为空时移除绑定并回退默认角色名。 */
+		bool SetModuleRoleName(int64 ModuleId, FName SlotName, FName RoleName);
+		bool SetModuleBehaviorOverride(int64 ModuleId, const FCirrovaModuleBehaviorOverride& Override);
+		bool RemoveModuleBehaviorOverride(int64 ModuleId, FName BehaviorId);
+		bool SetModulePresentationOverride(int64 ModuleId, const FCirrovaPresentationRuleOverride& Override);
+		bool RemoveModulePresentationOverride(int64 ModuleId, FName RuleId);
+		bool SetInputContract(const TArray<FCirrovaInputContractEntry>& Entries);
+		bool AddInputContractEntry(const FCirrovaInputContractEntry& Entry);
+		bool RemoveInputContractEntry(FName Name);
+		bool RenameInputContractEntry(FName OldName, FName NewName);
+		bool RenameChannel(FName OldChannel, FName NewChannel);
+
 		bool CopyNodes(const TArray<int64>& NodeIds);
 		TArray<int64> PasteClipboard();
 		int32 GetClipboardNodeCount() const { return Clipboard.Nodes.Num(); }
 
-		bool RenameRole(FName OldRoleName, FName NewRoleName);
-
-		bool CanUndo() const { return UndoStack.Num() > 0; }
-		bool CanRedo() const { return RedoStack.Num() > 0; }
+		bool CanUndo() const { return bTrackHistory && UndoStack.Num() > 0; }
+		bool CanRedo() const { return bTrackHistory && RedoStack.Num() > 0; }
 		int32 GetUndoCount() const { return UndoStack.Num(); }
 		int32 GetRedoCount() const { return RedoStack.Num(); }
 		bool Undo();
@@ -318,13 +380,11 @@ namespace CirrovaAuthoring
 			int64 OldId = 0;
 			int64 NodeKind = 0;
 			int32 SourceIndex = INDEX_NONE;
-			int32 AnchorIndex = INDEX_NONE;
 			int32 ModuleIndex = INDEX_NONE;
 		};
 		struct FClipboard
 		{
 			TArray<FCirrovaGraphSource> Sources;
-			TArray<FCirrovaGraphAnchor> Anchors;
 			TArray<FCirrovaGraphModule> Modules;
 			TArray<FCirrovaGraphEdge> Edges;
 			TArray<int64> OriginalIds;
@@ -334,6 +394,7 @@ namespace CirrovaAuthoring
 		int64 NextNodeId() const;
 		int64 NextEdgeId() const;
 		bool CommitCandidate(const FCirrovaAuthoringSnapshot& Candidate, const bool bRequireValid);
+		bool RenameChannelInternal(FName OldChannel, FName NewChannel);
 		void SetDiagnosticsFromValidation(const FCirrovaModuleGraphValidationResult& Validation);
 		bool NodeExists(int64 NodeId) const;
 		void RemoveEdgesForNode(int64 NodeId);
@@ -343,61 +404,12 @@ namespace CirrovaAuthoring
 		) const;
 
 		FCirrovaAuthoringSnapshot Snapshot;
-		TArray<FName> HostAnchors;
 		TArray<FCirrovaAuthoringDiagnostic> LastDiagnostics;
 		TArray<FCirrovaAuthoringSnapshot> UndoStack;
 		TArray<FCirrovaAuthoringSnapshot> RedoStack;
 		FClipboard Clipboard;
+		bool bTrackHistory = true;
 	};
-
-	/** 旧车只读导入条目与候选差异。 */
-	struct CIRROVA_API FCirrovaLegacyImportItem
-	{
-		FString Category;
-		FString Key;
-		FString Status;
-		FString Detail;
-	};
-
-	struct CIRROVA_API FCirrovaDefinitionDiffEntry
-	{
-		FString Path;
-		FString Change;
-		FString Before;
-		FString After;
-	};
-
-	struct CIRROVA_API FCirrovaLegacyImportPreview
-	{
-		FCirrovaAuthoringSnapshot Candidate;
-		TArray<FCirrovaAuthoringDiagnostic> Diagnostics;
-		TArray<FCirrovaLegacyImportItem> Items;
-		TArray<FCirrovaDefinitionDiffEntry> Diff;
-		TArray<FString> ManualFollowUps;
-		TArray<FString> RoleLinkLines;
-		TArray<FName> UnmatchedKeys;
-		FString SourceActorPath;
-		FString SourceComponentPath;
-		bool bCandidateValid = false;
-		FCirrovaModuleGraphValidationResult CandidateValidation;
-
-		bool HasErrors() const { return Diagnostics::HasError(Diagnostics); }
-		FString BuildCandidateCanonicalText() const;
-		FString BuildReportText() const;
-		FString ToJsonText() const;
-	};
-
-	/** 只读读取旧车组件（旧视觉键、骨骼、碰撞策略、命名控制通道、模块参数），不修改 Actor/资产、不落盘。 */
-	CIRROVA_API FCirrovaLegacyImportPreview PreviewLegacyVehicleImport(const UCirrovaVehicleComponent* LegacyComponent);
-
-	/** 显式另存：仅在此函数调用时创建目录并写出候选与差异报告。 */
-	CIRROVA_API bool SaveLegacyImportExplicit(
-		const FCirrovaLegacyImportPreview& Preview,
-		const FString& OutputDirectory,
-		FString& OutCandidatePath,
-		FString& OutReportPath,
-		FString& OutError
-	);
 
 	/** Cook 前校验输入与报告。 */
 	struct CIRROVA_API FCirrovaPreCookInput
@@ -412,7 +424,6 @@ namespace CirrovaAuthoring
 	struct CIRROVA_API FCirrovaPreCookReport
 	{
 		bool bPassed = false;
-		bool bMigrationRequired = false;
 		uint64 CanonicalHash = 0;
 		TArray<FName> CheckedCategories;
 		TArray<FCirrovaAuthoringDiagnostic> Diagnostics;
@@ -428,12 +439,6 @@ namespace CirrovaAuthoring
 		const TArray<FSoftObjectPath>& SoftReferences = TArray<FSoftObjectPath>()
 	);
 
-	/** 显式迁移旧版本规范数据（仅操作副本/调用方提供的数据，不隐式修改资产）。 */
-	CIRROVA_API bool MigrateSnapshotToCurrent(
-		FCirrovaAuthoringSnapshot& InOutSnapshot,
-		TArray<FCirrovaAuthoringDiagnostic>* OutDiagnostics = nullptr
-	);
-
 	/** 扫描规范序列化文本中的 PT 指针/编辑器图节点禁用引用。 */
 	CIRROVA_API bool ScanForbiddenRuntimeReferences(
 		const FString& Text,
@@ -443,3 +448,36 @@ namespace CirrovaAuthoring
 	/** 递归检查 USTRUCT/UCLASS 属性类型名是否含 PT/编辑器图节点类型（禁止把运行时指针写入规范数据）。 */
 	CIRROVA_API bool FindForbiddenSerializedProperties(const UStruct* Struct, TArray<FString>& OutPropertyPaths);
 }
+
+/** 规范快照 JSON 传输对象：字段与 FCirrovaAuthoringSnapshot 一一对应，不含编辑器状态。 */
+USTRUCT()
+struct CIRROVA_API FCirrovaAuthoringSnapshotJson
+{
+	GENERATED_BODY()
+
+	/** 规范快照 JSON 版本；反序列化仅接受当前版本 3。 */
+	UPROPERTY()
+	int32 SnapshotVersion = 3;
+
+	UPROPERTY()
+	FCirrovaModuleGraphDocument ModuleGraph;
+
+	UPROPERTY()
+	TArray<FCirrovaModuleNodeOverride> ModuleNodeOverrides;
+
+	UPROPERTY()
+	TArray<FCirrovaInputContractEntry> InputContract;
+};
+
+/** 规范快照扩展段传输对象：仅包含节点覆盖与输入契约。 */
+USTRUCT()
+struct CIRROVA_API FCirrovaAuthoringSnapshotExtJson
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	TArray<FCirrovaModuleNodeOverride> ModuleNodeOverrides;
+
+	UPROPERTY()
+	TArray<FCirrovaInputContractEntry> InputContract;
+};

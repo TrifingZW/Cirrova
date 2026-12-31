@@ -6,30 +6,20 @@
 #include "CirrovaGameplayBehavior.h"
 #include "CirrovaLog.h"
 #include "CirrovaModuleAssembly.h"
+#include "CirrovaModuleCatalog.h"
+#include "CirrovaModuleDefinitionValidation.h"
 #include "CirrovaObservation.h"
-#include "CirrovaPresentationBinding.h"
+#include "CirrovaVehicleInput.h"
 #include "CirrovaVehicleTopology.h"
-#include "Engine/World.h"
-#include "GameFramework/Actor.h"
+#include "UObject/Class.h"
 #include "Dom/JsonObject.h"
-#include "HAL/FileManager.h"
 #include "JsonObjectConverter.h"
-#include "Misc/FileHelper.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
-#include "Misc/Paths.h"
 #include "UObject/Package.h"
-#include "UObject/UObjectIterator.h"
 
 namespace
 {
-	FString JoinNameList(const TArray<FName>& Names)
-	{
-		TArray<FString> Parts;
-		for (const FName Name : Names) { Parts.Add(Name.ToString()); }
-		return FString::Join(Parts, TEXT(", "));
-	}
-
 	FString SeverityText(const ECirrovaDefinitionDiagnosticSeverity Severity)
 	{
 		switch (Severity)
@@ -76,38 +66,6 @@ namespace
 		}
 	}
 
-	FString DescribeCollisionMode(const ECirrovaBindingCollisionMode Mode)
-	{
-		switch (Mode)
-		{
-		case ECirrovaBindingCollisionMode::Suppress: return TEXT("Suppress（抑制碰撞）");
-		case ECirrovaBindingCollisionMode::None: return TEXT("None（不处理）");
-		default: return TEXT("Auto（轮目标自动抑制/模块不处理）");
-		}
-	}
-
-	FString DescribeCollisionEnabled(const TEnumAsByte<ECollisionEnabled::Type> Mode)
-	{
-		switch (Mode.GetValue())
-		{
-		case ECollisionEnabled::NoCollision: return TEXT("NoCollision");
-		case ECollisionEnabled::QueryOnly: return TEXT("QueryOnly");
-		case ECollisionEnabled::PhysicsOnly: return TEXT("PhysicsOnly");
-		case ECollisionEnabled::QueryAndPhysics: return TEXT("QueryAndPhysics");
-		default: return TEXT("Unknown");
-		}
-	}
-
-	FString DescribeWheelStableId(const FCirrovaWheelConfig& Config, const int32 Index)
-	{
-		return Config.StableId >= 0 ? FString::FromInt(Config.StableId) : FString::Printf(TEXT("index:%d"), Index);
-	}
-
-	int32 ResolveLegacyWheelStableId(const FCirrovaWheelConfig& Config, const int32 Index)
-	{
-		return Config.StableId >= 0 ? Config.StableId : Index;
-	}
-
 	CirrovaAuthoring::FCirrovaAuthoringDiagnostic MakeDiagnostic(
 		const ECirrovaDefinitionDiagnosticSeverity Severity,
 		const FName Code,
@@ -119,34 +77,6 @@ namespace
 		Diagnostic.Code = Code;
 		Diagnostic.Message = Message;
 		return Diagnostic;
-	}
-
-	FString SerializeRolesAndBindings(const CirrovaAuthoring::FCirrovaAuthoringSnapshot& Snapshot)
-	{
-		FString Text;
-		for (const FCirrovaRoleDeclaration& Decl : Snapshot.RoleDeclarations)
-		{
-			Text += FString::Printf(TEXT("role %s type=%d\n"), *Decl.RoleName.ToString(), static_cast<int32>(Decl.Type));
-		}
-		for (const FCirrovaRoleProviderBinding& Binding : Snapshot.RoleProviderBindings)
-		{
-			Text += FString::Printf(TEXT("provider %s kind=%d stable=%lld\n"),
-				*Binding.RoleName.ToString(), static_cast<int32>(Binding.ProviderKind), Binding.StableId);
-		}
-		for (int32 Index = 0; Index < Snapshot.WheelConfigs.Num(); ++Index)
-		{
-			const FCirrovaWheelConfig& Wheel = Snapshot.WheelConfigs[Index];
-			Text += FString::Printf(TEXT("wheel[%d] stable=%d mount=(%.3f,%.3f,%.3f) radius=%.3f width=%.3f steer=%d\n"),
-				Index, Wheel.StableId, Wheel.MountLocation.X, Wheel.MountLocation.Y, Wheel.MountLocation.Z,
-				Wheel.Radius, Wheel.WheelWidth, Wheel.bSteerable ? 1 : 0);
-		}
-		for (int32 Index = 0; Index < Snapshot.Axles.Num(); ++Index)
-		{
-			const FCirrovaAxleConfig& Axle = Snapshot.Axles[Index];
-			Text += FString::Printf(TEXT("axle[%d] stable=%d driven=%d\n"),
-				Index, Axle.StableId, Axle.bDriven ? 1 : 0);
-		}
-		return Text;
 	}
 
 	bool ParsePrefixedStableId(const FString& Key, const TCHAR* Prefix, int64& OutId)
@@ -161,17 +91,6 @@ namespace
 		}
 		OutId = FCString::Strtoui64(*Tail, nullptr, 10);
 		return OutId >= 0;
-	}
-
-
-	void AddValidationDiagnostic(
-		TArray<CirrovaAuthoring::FCirrovaAuthoringDiagnostic>& Diagnostics,
-		const ECirrovaDefinitionDiagnosticSeverity Severity,
-		const FName Code,
-		const FString& Message
-	)
-	{
-		Diagnostics.Add(MakeDiagnostic(Severity, Code, Message));
 	}
 
 	bool IsForbiddenToken(const FString& Text, FString& OutToken)
@@ -204,41 +123,462 @@ namespace
 		return false;
 	}
 
-	FString EscapeForJson(const FString& In)
-	{
-		FString Out = In;
-		Out.ReplaceInline(TEXT("\\"), TEXT("\\\\"));
-		Out.ReplaceInline(TEXT("\""), TEXT("\\\""));
-		Out.ReplaceInline(TEXT("\r"), TEXT("\\r"));
-		Out.ReplaceInline(TEXT("\n"), TEXT("\\n"));
-		Out.ReplaceInline(TEXT("\t"), TEXT("\\t"));
-		return Out;
-	}
-
-	FString BuildModuleGraphCanonical(const FCirrovaModuleGraphDocument& Document, FString& OutError)
-	{
-		FString Json;
-		if (Document.ToJson(Json, OutError))
-		{
-			return Json;
-		}
-		return FString();
-	}
-
-	FString BuildControlGraphCanonical(const FCirrovaControlGraphDocument& Document, FString& OutError)
-	{
-		FString Json;
-		if (Document.ToJson(Json, OutError))
-		{
-			return Json;
-		}
-		return FString();
-	}
-
 	bool IsDefinitionSnapshotEmptyGraph(const FCirrovaModuleGraphDocument& Graph)
 	{
-		return Graph.Sources.IsEmpty() && Graph.Modules.IsEmpty() && Graph.Edges.IsEmpty() && Graph.Anchors.IsEmpty();
+		return Graph.Sources.IsEmpty() && Graph.Modules.IsEmpty() && Graph.Edges.IsEmpty();
 	}
+
+	bool IsValidControlName(const FName Name)
+	{
+		if (Name.IsNone()) { return false; }
+		const FString Text = Name.ToString();
+		if (Text.IsEmpty() || Text.Len() > 128) { return false; }
+		if (Text.Equals(TEXT("None"), ESearchCase::IgnoreCase)) { return false; }
+		for (int32 Index = 0; Index < Text.Len(); ++Index)
+		{
+			const TCHAR Ch = Text[Index];
+			if (Ch < TEXT(' ') || Ch == 0x7f || FChar::IsWhitespace(Ch)) { return false; }
+		}
+		return true;
+	}
+
+	bool IsValidInputContractValueType(const ECirrovaInputContractValueType Type)
+	{
+		return static_cast<uint8>(Type) <= static_cast<uint8>(ECirrovaInputContractValueType::Vector3D);
+	}
+
+	void ValidateInputContractEntries(
+		const TArray<FCirrovaInputContractEntry>& Entries,
+		TArray<CirrovaAuthoring::FCirrovaAuthoringDiagnostic>& OutDiagnostics)
+	{
+		TSet<FName> SeenNames;
+		for (int32 Index = 0; Index < Entries.Num(); ++Index)
+		{
+			const FCirrovaInputContractEntry& Entry = Entries[Index];
+			const auto AddError = [&OutDiagnostics, &Entry, Index](const TCHAR* Code, const FString& Message)
+			{
+				CirrovaAuthoring::FCirrovaAuthoringDiagnostic Diagnostic = MakeDiagnostic(
+					ECirrovaDefinitionDiagnosticSeverity::Error,
+					FName(Code),
+					FString::Printf(TEXT("输入契约条目 %d（%s）：%s"), Index, *Entry.Name.ToString(), *Message));
+				Diagnostic.ChannelName = Entry.Name;
+				Diagnostic.Expected = TEXT("合法、唯一的输入契约条目（名称、类型、范围与默认一致）");
+				Diagnostic.Actual = Entry.Name.IsNone() ? FString::Printf(TEXT("条目 %d"), Index) : Entry.Name.ToString();
+				OutDiagnostics.Add(MoveTemp(Diagnostic));
+			};
+			if (!IsValidControlName(Entry.Name))
+			{
+				AddError(TEXT("InputContract.InvalidEntry"), TEXT("名称无效：不能为空、含空白/控制字符或超过长度上限。"));
+				continue;
+			}
+			if (SeenNames.Contains(Entry.Name))
+			{
+				AddError(TEXT("InputContract.DuplicateName"), TEXT("名称与其他契约条目重复。"));
+				continue;
+			}
+			SeenNames.Add(Entry.Name);
+			if (!IsValidInputContractValueType(Entry.Type))
+			{
+				AddError(TEXT("InputContract.InvalidEntry"), TEXT("值类型无效。"));
+				continue;
+			}
+			if (!FMath::IsFinite(Entry.MinValue)
+				|| !FMath::IsFinite(Entry.MaxValue)
+				|| !FMath::IsFinite(Entry.DefaultScalar))
+			{
+				AddError(TEXT("InputContract.InvalidEntry"), TEXT("范围或默认标量包含非有限值。"));
+				continue;
+			}
+			if (Entry.MinValue > Entry.MaxValue)
+			{
+				AddError(TEXT("InputContract.InvalidEntry"),
+					FString::Printf(TEXT("范围无效：最小值 %g 大于最大值 %g。"), Entry.MinValue, Entry.MaxValue));
+				continue;
+			}
+			const auto CheckScalarInRange = [&AddError, &Entry]() -> bool
+			{
+				if (Entry.DefaultScalar < Entry.MinValue || Entry.DefaultScalar > Entry.MaxValue)
+				{
+					AddError(TEXT("InputContract.InvalidEntry"),
+						FString::Printf(TEXT("默认标量 %g 超出范围 [%g, %g]。"),
+							Entry.DefaultScalar, Entry.MinValue, Entry.MaxValue));
+					return false;
+				}
+				return true;
+			};
+			switch (Entry.Type)
+			{
+			case ECirrovaInputContractValueType::Bool:
+				break;
+			case ECirrovaInputContractValueType::Int:
+			case ECirrovaInputContractValueType::Float:
+				CheckScalarInRange();
+				break;
+			case ECirrovaInputContractValueType::Vector2D:
+			case ECirrovaInputContractValueType::Vector3D:
+				if (!FMath::IsFinite(Entry.DefaultVector.X)
+					|| !FMath::IsFinite(Entry.DefaultVector.Y)
+					|| !FMath::IsFinite(Entry.DefaultVector.Z))
+				{
+					AddError(TEXT("InputContract.InvalidEntry"), TEXT("默认向量包含非有限分量。"));
+				}
+				break;
+			default:
+				AddError(TEXT("InputContract.InvalidEntry"), TEXT("值类型无效。"));
+				break;
+			}
+		}
+	}
+
+	void ValidateInputContractSources(
+		const CirrovaAuthoring::FCirrovaAuthoringSnapshot& Snapshot,
+		TArray<CirrovaAuthoring::FCirrovaAuthoringDiagnostic>& OutDiagnostics)
+	{
+		TMap<FName, const FCirrovaInputContractEntry*> ContractByName;
+		for (const FCirrovaInputContractEntry& Entry : Snapshot.InputContract)
+		{
+			if (!Entry.Name.IsNone()) { ContractByName.Add(Entry.Name, &Entry); }
+		}
+		for (const FCirrovaGraphSource& Source : Snapshot.ModuleGraph.Sources)
+		{
+			if (Source.Channel.IsNone()) { continue; }
+			if (const FCirrovaInputContractEntry* const* Found = ContractByName.Find(Source.Channel))
+			{
+				const ECirrovaInputContractValueType Type = (*Found)->Type;
+				if (Type == ECirrovaInputContractValueType::Vector2D || Type == ECirrovaInputContractValueType::Vector3D)
+				{
+					const FString TypeText = Type == ECirrovaInputContractValueType::Vector2D
+						? FString(TEXT("Vector2D"))
+						: FString(TEXT("Vector3D"));
+					CirrovaAuthoring::FCirrovaAuthoringDiagnostic Diagnostic = MakeDiagnostic(
+						ECirrovaDefinitionDiagnosticSeverity::Error,
+						FName(TEXT("InputContract.SourceTypeIncompatible")),
+						FString::Printf(
+							TEXT("模块图输入源通道 %s 的输入契约类型 %s 为向量，不能作为标量通道源。"),
+							*Source.Channel.ToString(),
+							*TypeText));
+					Diagnostic.NodeId = Source.StableId;
+					Diagnostic.ChannelName = Source.Channel;
+					Diagnostic.Expected = TEXT("Bool/Int/Float");
+					Diagnostic.Actual = TypeText;
+					Diagnostic.SuggestedAction = TEXT("将输入契约条目改为标量类型，或移除引用该通道的输入源");
+					OutDiagnostics.Add(MoveTemp(Diagnostic));
+				}
+			}
+			else
+			{
+				CirrovaAuthoring::FCirrovaAuthoringDiagnostic Diagnostic = MakeDiagnostic(
+					ECirrovaDefinitionDiagnosticSeverity::Error,
+					FName(TEXT("InputContract.SourceUnbound")),
+					FString::Printf(TEXT("模块图输入源通道 %s 未在输入契约中声明。"), *Source.Channel.ToString()));
+				Diagnostic.NodeId = Source.StableId;
+				Diagnostic.ChannelName = Source.Channel;
+				Diagnostic.Expected = TEXT("InputContract entry");
+				Diagnostic.Actual = Source.Channel.ToString();
+				Diagnostic.SuggestedAction = TEXT("在输入契约中添加该条目或修正输入源通道");
+				OutDiagnostics.Add(MoveTemp(Diagnostic));
+			}
+		}
+	}
+
+	bool ResolveSnapshotModuleDefinition(
+		const CirrovaAuthoring::FCirrovaAuthoringSnapshot& Snapshot,
+		const FCirrovaGraphModule& Module,
+		FCirrovaResolvedModuleDefinition& OutResolved,
+		FString& OutError)
+	{
+		const FCirrovaModuleNodeOverride* Override = Snapshot.ModuleNodeOverrides.FindByPredicate(
+			[&Module](const FCirrovaModuleNodeOverride& Candidate)
+			{
+				return Candidate.ModuleStableId == Module.StableId;
+			});
+		const bool bHasDefinitionRef = Override
+			&& (!Override->Definition.AssetPath.IsNull() || !Override->Definition.ClassPath.IsNull());
+		return bHasDefinitionRef
+			? FCirrovaModuleCatalog::Get().ResolveEffectiveDefinition(
+				Override->Definition, Module.TypeId, OutResolved, &OutError)
+			: FCirrovaModuleCatalog::Get().ResolveByTypeId(Module.TypeId, OutResolved, &OutError);
+	}
+
+	FName GetEffectiveModuleRoleName(const FCirrovaGraphModule& Module, const FName SlotName)
+	{
+		for (const FCirrovaModuleRoleBinding& Binding : Module.RoleBindings)
+		{
+			if (Binding.SlotName == SlotName && !Binding.RoleName.IsNone())
+			{
+				return Binding.RoleName;
+			}
+		}
+		return FName(*FString::Printf(TEXT("%s.%lld"), *SlotName.ToString(), Module.StableId));
+	}
+
+	void ValidateSnapshotRoles(
+		const CirrovaAuthoring::FCirrovaAuthoringSnapshot& Snapshot,
+		TArray<CirrovaAuthoring::FCirrovaAuthoringDiagnostic>& OutDiagnostics)
+	{
+		TSet<FName> EffectiveRoleNames;
+		for (int32 ModuleIndex = 0; ModuleIndex < Snapshot.ModuleGraph.Modules.Num(); ++ModuleIndex)
+		{
+			const FCirrovaGraphModule& Module = Snapshot.ModuleGraph.Modules[ModuleIndex];
+			FCirrovaResolvedModuleDefinition Resolved;
+			FString ResolveError;
+			if (!ResolveSnapshotModuleDefinition(Snapshot, Module, Resolved, ResolveError))
+			{
+				continue;
+			}
+			TSet<FName> SlotNames;
+			for (const auto& Slot : Resolved.RoleSlots)
+			{
+				SlotNames.Add(Slot.SlotName);
+			}
+			for (const FCirrovaModuleRoleBinding& Binding : Module.RoleBindings)
+			{
+				if (!SlotNames.Contains(Binding.SlotName))
+				{
+					CirrovaAuthoring::FCirrovaAuthoringDiagnostic Diagnostic = MakeDiagnostic(
+						ECirrovaDefinitionDiagnosticSeverity::Error,
+						FName(TEXT("Role.SlotUnknown")),
+						FString::Printf(
+							TEXT("模块 %lld 的角色绑定槽 %s 不在定义角色槽中。"),
+							Module.StableId,
+							*Binding.SlotName.ToString()));
+					Diagnostic.NodeId = Module.StableId;
+					Diagnostic.RoleName = Binding.RoleName;
+					Diagnostic.Expected = TEXT("模块定义声明的角色槽");
+					Diagnostic.Actual = Binding.SlotName.ToString();
+					Diagnostic.SuggestedAction = TEXT("修正角色槽名或移除该绑定");
+					OutDiagnostics.Add(MoveTemp(Diagnostic));
+				}
+				if (!Binding.RoleName.IsNone() && !IsValidControlName(Binding.RoleName))
+				{
+					CirrovaAuthoring::FCirrovaAuthoringDiagnostic Diagnostic = MakeDiagnostic(
+						ECirrovaDefinitionDiagnosticSeverity::Error,
+						FName(TEXT("Role.NameInvalid")),
+						FString::Printf(
+							TEXT("模块 %lld 的角色绑定名称 %s 无效。"),
+							Module.StableId,
+							*Binding.RoleName.ToString()));
+					Diagnostic.NodeId = Module.StableId;
+					Diagnostic.RoleName = Binding.RoleName;
+					Diagnostic.Expected = TEXT("非空、无空白且唯一的角色名");
+					Diagnostic.Actual = Binding.RoleName.ToString();
+					Diagnostic.SuggestedAction = TEXT("修正角色名或留空使用默认角色名");
+					OutDiagnostics.Add(MoveTemp(Diagnostic));
+				}
+			}
+			if (!Module.bEnabled) { continue; }
+			for (const auto& Slot : Resolved.RoleSlots)
+			{
+				if (Slot.SlotName.IsNone()) { continue; }
+				const FName RoleName = GetEffectiveModuleRoleName(Module, Slot.SlotName);
+				if (!IsValidControlName(RoleName))
+				{
+					CirrovaAuthoring::FCirrovaAuthoringDiagnostic Diagnostic = MakeDiagnostic(
+						ECirrovaDefinitionDiagnosticSeverity::Error,
+						FName(TEXT("Role.NameInvalid")),
+						FString::Printf(
+							TEXT("模块 %lld 的槽 %s 派生角色名 %s 无效。"),
+							Module.StableId,
+							*Slot.SlotName.ToString(),
+							*RoleName.ToString()));
+					Diagnostic.NodeId = Module.StableId;
+					Diagnostic.RoleName = RoleName;
+					Diagnostic.Expected = TEXT("非空、无空白且唯一的角色名");
+					Diagnostic.Actual = RoleName.ToString();
+					Diagnostic.SuggestedAction = TEXT("修正角色槽名或角色名");
+					OutDiagnostics.Add(MoveTemp(Diagnostic));
+					continue;
+				}
+				if (EffectiveRoleNames.Contains(RoleName))
+				{
+					CirrovaAuthoring::FCirrovaAuthoringDiagnostic Diagnostic = MakeDiagnostic(
+						ECirrovaDefinitionDiagnosticSeverity::Error,
+						FName(TEXT("Role.Duplicate")),
+						FString::Printf(
+							TEXT("模块 %lld 派生的角色名 %s 与其他模块槽位重复。"),
+							Module.StableId,
+							*RoleName.ToString()));
+					Diagnostic.NodeId = Module.StableId;
+					Diagnostic.RoleName = RoleName;
+					Diagnostic.Expected = TEXT("唯一的有效角色名");
+					Diagnostic.Actual = RoleName.ToString();
+					Diagnostic.SuggestedAction = TEXT("为其中一个模块槽位设置不同的角色名");
+					OutDiagnostics.Add(MoveTemp(Diagnostic));
+					continue;
+				}
+				EffectiveRoleNames.Add(RoleName);
+			}
+		}
+	}
+
+	bool IsSnapshotCoveredDefinitionDiagnosticCode(const FName Code)
+	{
+		return Code == FName(TEXT("Definition.ModuleGraphInvalid"))
+			|| Code == FName(TEXT("Definition.InputContractInvalid"))
+			|| Code == FName(TEXT("Definition.InputContractDuplicate"))
+			|| Code == FName(TEXT("Definition.InputSourceUnknown"))
+			|| Code == FName(TEXT("Definition.InputSourceTypeIncompatible"))
+			|| Code == FName(TEXT("Definition.RoleDuplicate"));
+	}
+
+	void ValidateModuleNodeOverrides(
+		const CirrovaAuthoring::FCirrovaAuthoringSnapshot& Snapshot,
+		TArray<CirrovaAuthoring::FCirrovaAuthoringDiagnostic>& OutDiagnostics)
+	{
+		if (Snapshot.ModuleNodeOverrides.IsEmpty()) { return; }
+		TSet<int64> SeenModuleIds;
+		for (int32 Index = 0; Index < Snapshot.ModuleNodeOverrides.Num(); ++Index)
+		{
+			const FCirrovaModuleNodeOverride& Override = Snapshot.ModuleNodeOverrides[Index];
+			const int64 ModuleId = Override.ModuleStableId;
+			if (ModuleId <= 0)
+			{
+				CirrovaAuthoring::FCirrovaAuthoringDiagnostic Diagnostic = MakeDiagnostic(
+					ECirrovaDefinitionDiagnosticSeverity::Error,
+					FName(TEXT("Module.OverrideOrphan")),
+					FString::Printf(TEXT("模块节点覆盖 %d 的 ModuleStableId=%lld 无效（必须为正数）。"), Index, ModuleId));
+				Diagnostic.NodeId = ModuleId;
+				Diagnostic.Expected = TEXT("存在的模块节点 StableId（> 0）");
+				Diagnostic.Actual = FString::Printf(TEXT("%lld"), ModuleId);
+				Diagnostic.SuggestedAction = TEXT("修正或移除该覆盖条目");
+				OutDiagnostics.Add(MoveTemp(Diagnostic));
+				continue;
+			}
+			if (SeenModuleIds.Contains(ModuleId))
+			{
+				CirrovaAuthoring::FCirrovaAuthoringDiagnostic Diagnostic = MakeDiagnostic(
+					ECirrovaDefinitionDiagnosticSeverity::Error,
+					FName(TEXT("Module.OverrideDuplicate")),
+					FString::Printf(TEXT("模块节点 %lld 存在重复的节点覆盖条目。"), ModuleId));
+				Diagnostic.NodeId = ModuleId;
+				Diagnostic.Expected = TEXT("每个模块节点最多一个覆盖条目");
+				Diagnostic.Actual = FString::Printf(TEXT("重复 %lld"), ModuleId);
+				Diagnostic.SuggestedAction = TEXT("合并或移除非法的重复覆盖条目");
+				OutDiagnostics.Add(MoveTemp(Diagnostic));
+				continue;
+			}
+			SeenModuleIds.Add(ModuleId);
+			const FCirrovaGraphModule* Module = Snapshot.ModuleGraph.Modules.FindByPredicate(
+				[ModuleId](const FCirrovaGraphModule& Candidate) { return Candidate.StableId == ModuleId; });
+			if (!Module)
+			{
+				CirrovaAuthoring::FCirrovaAuthoringDiagnostic Diagnostic = MakeDiagnostic(
+					ECirrovaDefinitionDiagnosticSeverity::Error,
+					FName(TEXT("Module.OverrideOrphan")),
+					FString::Printf(TEXT("模块节点覆盖引用的模块 %lld 不存在。"), ModuleId));
+				Diagnostic.NodeId = ModuleId;
+				Diagnostic.Expected = TEXT("模块图中的模块节点 StableId");
+				Diagnostic.Actual = FString::Printf(TEXT("%lld"), ModuleId);
+				Diagnostic.SuggestedAction = TEXT("移除孤儿覆盖条目或恢复对应模块节点");
+				OutDiagnostics.Add(MoveTemp(Diagnostic));
+				continue;
+			}
+			const bool bHasDefinitionRef = !Override.Definition.AssetPath.IsNull() || !Override.Definition.ClassPath.IsNull();
+			FCirrovaResolvedModuleDefinition Resolved;
+			FString ResolveError;
+			const bool bResolved = bHasDefinitionRef
+				? FCirrovaModuleCatalog::Get().ResolveEffectiveDefinition(Override.Definition, Module->TypeId, Resolved, &ResolveError)
+				: FCirrovaModuleCatalog::Get().ResolveByTypeId(Module->TypeId, Resolved, &ResolveError);
+			if (!bResolved)
+			{
+				CirrovaAuthoring::FCirrovaAuthoringDiagnostic Diagnostic = MakeDiagnostic(
+					ECirrovaDefinitionDiagnosticSeverity::Error,
+					FName(TEXT("Module.DefinitionMissing")),
+					FString::Printf(TEXT("模块 %lld 的定义覆盖无法解析：%s"), ModuleId,
+						ResolveError.IsEmpty() ? TEXT("定义缺失") : *ResolveError));
+				Diagnostic.NodeId = ModuleId;
+				Diagnostic.Expected = TEXT("可解析的模块定义引用或目录定义");
+				Diagnostic.Actual = ResolveError;
+				Diagnostic.SuggestedAction = TEXT("检查定义资产/类路径，或清除无效的覆盖引用");
+				OutDiagnostics.Add(MoveTemp(Diagnostic));
+				continue;
+			}
+			if (Resolved.TypeId != Module->TypeId)
+			{
+				CirrovaAuthoring::FCirrovaAuthoringDiagnostic Diagnostic = MakeDiagnostic(
+					ECirrovaDefinitionDiagnosticSeverity::Error,
+					FName(TEXT("Module.DefinitionTypeMismatch")),
+					FString::Printf(TEXT("模块 %lld 的类型 %s 与覆盖定义类型 %s 不一致。"),
+						ModuleId, *Module->TypeId.ToString(), *Resolved.TypeId.ToString()));
+				Diagnostic.NodeId = ModuleId;
+				Diagnostic.Expected = Module->TypeId.ToString();
+				Diagnostic.Actual = Resolved.TypeId.ToString();
+				Diagnostic.SuggestedAction = TEXT("选择与模块节点 TypeId 一致的定义，或修改模块节点类型");
+				OutDiagnostics.Add(MoveTemp(Diagnostic));
+			}
+			FString ParameterError;
+			if (!CirrovaModuleDefinitionValidation::ValidateParameterOverrides(Resolved.Parameters, Module->Parameters, ParameterError))
+			{
+				CirrovaAuthoring::FCirrovaAuthoringDiagnostic Diagnostic = MakeDiagnostic(
+					ECirrovaDefinitionDiagnosticSeverity::Error,
+					FName(TEXT("Module.ParameterInvalid")),
+					FString::Printf(TEXT("模块 %lld 的参数不符合覆盖定义 schema：%s"), ModuleId, *ParameterError));
+				Diagnostic.NodeId = ModuleId;
+				Diagnostic.Expected = TEXT("符合定义参数 schema 的类型化值");
+				Diagnostic.Actual = ParameterError;
+				Diagnostic.SuggestedAction = TEXT("修正参数或重置为定义默认值");
+				OutDiagnostics.Add(MoveTemp(Diagnostic));
+			}
+		}
+	}
+
+	void ValidateSnapshotExtensions(
+		const CirrovaAuthoring::FCirrovaAuthoringSnapshot& Snapshot,
+		TArray<CirrovaAuthoring::FCirrovaAuthoringDiagnostic>& OutDiagnostics)
+	{
+		ValidateModuleNodeOverrides(Snapshot, OutDiagnostics);
+		ValidateInputContractEntries(Snapshot.InputContract, OutDiagnostics);
+		ValidateInputContractSources(Snapshot, OutDiagnostics);
+		ValidateSnapshotRoles(Snapshot, OutDiagnostics);
+	}
+
+	int32 FindModuleIndex(const FCirrovaModuleGraphDocument& Document, const int64 ModuleId)
+	{
+		return Document.Modules.IndexOfByPredicate([ModuleId](const FCirrovaGraphModule& Module)
+		{
+			return Module.StableId == ModuleId;
+		});
+	}
+
+	void RemoveEmptyModuleNodeOverride(TArray<FCirrovaModuleNodeOverride>& Overrides, const int32 Index)
+	{
+		if (!Overrides.IsValidIndex(Index)) { return; }
+		const FCirrovaModuleNodeOverride& Entry = Overrides[Index];
+		const bool bHasDefinitionRef = !Entry.Definition.AssetPath.IsNull() || !Entry.Definition.ClassPath.IsNull();
+		if (!bHasDefinitionRef && Entry.BehaviorOverrides.IsEmpty() && Entry.PresentationOverrides.IsEmpty())
+		{
+			Overrides.RemoveAt(Index);
+		}
+	}
+
+	int32 RenameChannelReferences(
+		CirrovaAuthoring::FCirrovaAuthoringSnapshot& Candidate,
+		const FName OldChannel,
+		const FName NewChannel)
+	{
+		int32 RenamedCount = 0;
+		for (FCirrovaGraphSource& Source : Candidate.ModuleGraph.Sources)
+		{
+			if (Source.Channel == OldChannel) { Source.Channel = NewChannel; ++RenamedCount; }
+		}
+		for (FCirrovaInputContractEntry& Entry : Candidate.InputContract)
+		{
+			if (Entry.Name == OldChannel) { Entry.Name = NewChannel; ++RenamedCount; }
+		}
+		return RenamedCount;
+	}
+
+	bool IsFiniteAuthoringTransform(const FTransform& Transform)
+	{
+		const FVector Translation = Transform.GetTranslation();
+		const FQuat Rotation = Transform.GetRotation();
+		const FVector Scale = Transform.GetScale3D();
+		return FMath::IsFinite(Translation.X) && FMath::IsFinite(Translation.Y) && FMath::IsFinite(Translation.Z)
+			&& FMath::IsFinite(Rotation.X) && FMath::IsFinite(Rotation.Y)
+			&& FMath::IsFinite(Rotation.Z) && FMath::IsFinite(Rotation.W)
+			&& FMath::IsFinite(Scale.X) && FMath::IsFinite(Scale.Y) && FMath::IsFinite(Scale.Z);
+	}
+
 }
 
 namespace CirrovaAuthoring
@@ -457,16 +797,162 @@ namespace CirrovaAuthoring
 		);
 	}
 
+	namespace
+	{
+		FString DescribeParameterValueType(const ECirrovaParameterValueType Type)
+		{
+			switch (Type)
+			{
+			case ECirrovaParameterValueType::Bool: return TEXT("Bool");
+			case ECirrovaParameterValueType::Int32: return TEXT("Int32");
+			case ECirrovaParameterValueType::Float: return TEXT("Float");
+			case ECirrovaParameterValueType::Enum: return TEXT("Enum");
+			case ECirrovaParameterValueType::Vector: return TEXT("Vector");
+			case ECirrovaParameterValueType::Curve: return TEXT("Curve");
+			default: return TEXT("Unknown");
+			}
+		}
+
+		FString DescribeParameterDefault(const FCirrovaParameterTypeInfo& Parameter)
+		{
+			switch (Parameter.ValueType)
+			{
+			case ECirrovaParameterValueType::Bool:
+				return Parameter.DefaultTypedValue.BoolValue ? TEXT("true") : TEXT("false");
+			case ECirrovaParameterValueType::Int32:
+				return FString::FromInt(Parameter.DefaultTypedValue.IntValue);
+			case ECirrovaParameterValueType::Float:
+				return FString::Printf(TEXT("%g"), Parameter.DefaultValue);
+			case ECirrovaParameterValueType::Enum:
+				return Parameter.DefaultTypedValue.EnumValue.ToString();
+			case ECirrovaParameterValueType::Vector:
+				return FString::Printf(TEXT("(%g, %g, %g)"),
+					Parameter.DefaultTypedValue.VectorValue.X,
+					Parameter.DefaultTypedValue.VectorValue.Y,
+					Parameter.DefaultTypedValue.VectorValue.Z);
+			case ECirrovaParameterValueType::Curve:
+				return FString::Printf(TEXT("曲线（%d 点）"), Parameter.DefaultTypedValue.CurvePoints.Num());
+			default:
+				return FString();
+			}
+		}
+
+		void FillPortAndModeTypeInfo(
+			FCirrovaModuleTypeInfo& Info,
+			const TArray<FCirrovaPortSchema>& Ports,
+			const TArray<FCirrovaModeSchema>& Modes)
+		{
+			for (int32 PortIndex = 0; PortIndex < Ports.Num(); ++PortIndex)
+			{
+				const FCirrovaPortSchema& Port = Ports[PortIndex];
+				FCirrovaPortTypeInfo PortInfo;
+				PortInfo.Name = Port.Name;
+				PortInfo.Domain = Port.Domain;
+				PortInfo.Direction = Port.Direction;
+				PortInfo.MaxConnections = Port.MaxConnections;
+				PortInfo.DirectionText = DescribeDirection(Port.Direction);
+				PortInfo.DomainText = DescribeDomain(Port.Domain);
+				if (Port.Domain == CirrovaContainer::EDomain::SignalScalar)
+				{
+					PortInfo.UnitText = TEXT("标量 [0,1]（无单位）");
+					PortInfo.Semantics = TEXT("控制/触发信号输入或输出，按标量域连接");
+				}
+				else if (Port.Domain == CirrovaContainer::EDomain::Rotational1D)
+				{
+					PortInfo.UnitText = TEXT("角速度 rad/s / 扭矩 N·m / 转角 rad（轴连接）");
+					PortInfo.Semantics = TEXT("一维旋转轴端口；动力源或传动模块可作为轴源，模块接收轴负载/转速");
+				}
+				else
+				{
+					PortInfo.UnitText = DescribeDomain(Port.Domain);
+					PortInfo.Semantics = TEXT("按类型域连接");
+				}
+				for (const FCirrovaModeSchema& Mode : Modes)
+				{
+					if (Mode.RequiredPorts.Contains(PortIndex)) { PortInfo.bRequiredByMode = true; }
+					if (Mode.ForbiddenPorts.Contains(PortIndex)) { PortInfo.bForbiddenByMode = true; }
+				}
+				Info.Ports.Add(MoveTemp(PortInfo));
+			}
+			for (const FCirrovaModeSchema& Mode : Modes)
+			{
+				FCirrovaModeTypeInfo ModeInfo;
+				ModeInfo.ModeId = Mode.ModeId;
+				ModeInfo.Priority = Mode.Priority;
+				ModeInfo.ClassMask = Mode.ClassMask;
+				ModeInfo.RequiredCapabilities = Mode.RequiredCapabilities;
+				for (const int32 PortIndex : Mode.RequiredPorts)
+				{
+					if (Ports.IsValidIndex(PortIndex)) { ModeInfo.RequiredPorts.Add(Ports[PortIndex].Name); }
+				}
+				for (const int32 PortIndex : Mode.ForbiddenPorts)
+				{
+					if (Ports.IsValidIndex(PortIndex)) { ModeInfo.ForbiddenPorts.Add(Ports[PortIndex].Name); }
+				}
+				Info.Modes.Add(MoveTemp(ModeInfo));
+			}
+		}
+
+		void FillOutputTypeInfo(FCirrovaModuleTypeInfo& Info, const TArray<FCirrovaModuleOutputSchema>& Outputs)
+		{
+			for (const FCirrovaModuleOutputSchema& Output : Outputs)
+			{
+				FCirrovaOutputTypeInfo OutputInfo;
+				OutputInfo.Key = Output.Key;
+				OutputInfo.Phase = Output.Phase;
+				OutputInfo.Unit = Output.Unit;
+				OutputInfo.bContinuous = Output.bContinuous;
+				OutputInfo.bRequiresConnection = Output.bRequiresConnection;
+				OutputInfo.Semantics = Output.Semantics;
+				Info.Outputs.Add(MoveTemp(OutputInfo));
+			}
+		}
+	}
+
 	FString FCirrovaParameterTypeInfo::RangeText() const
 	{
-		return FString::Printf(TEXT("%s%g, %g%s"), bExclusiveMin ? TEXT("(") : TEXT("["),
-			MinValue, MaxValue, bExclusiveMax ? TEXT(")") : TEXT("]"));
+		switch (ValueType)
+		{
+		case ECirrovaParameterValueType::Bool:
+			return TEXT("[false, true]");
+		case ECirrovaParameterValueType::Int32:
+			return FString::Printf(TEXT("%s%d, %d%s"), bExclusiveMin ? TEXT("(") : TEXT("["),
+				MinTypedValue.IntValue, MaxTypedValue.IntValue, bExclusiveMax ? TEXT(")") : TEXT("]"));
+		case ECirrovaParameterValueType::Enum:
+		{
+			TArray<FString> Options;
+			for (const FName Option : EnumOptions) { Options.Add(Option.ToString()); }
+			return FString::Printf(TEXT("枚举{%s}"), *FString::Join(Options, TEXT(", ")));
+		}
+		case ECirrovaParameterValueType::Vector:
+			return TEXT("向量");
+		case ECirrovaParameterValueType::Curve:
+			return TEXT("曲线");
+		case ECirrovaParameterValueType::Float:
+		default:
+			return FString::Printf(TEXT("%s%g, %g%s"), bExclusiveMin ? TEXT("(") : TEXT("["),
+				MinValue, MaxValue, bExclusiveMax ? TEXT(")") : TEXT("]"));
+		}
 	}
 
 	FString FCirrovaParameterTypeInfo::Describe() const
 	{
-		return FString::Printf(TEXT("参数 %s | 默认=%g | 范围=%s | 单位=%s | %s"),
-			*Name.ToString(), DefaultValue, *RangeText(), *Unit, *Description);
+		FString Text;
+		if (ValueType == ECirrovaParameterValueType::Float)
+		{
+			Text = FString::Printf(TEXT("参数 %s | 默认=%g | 范围=%s | 单位=%s | %s"),
+				*Name.ToString(), DefaultValue, *RangeText(), *Unit, *Description);
+		}
+		else
+		{
+			Text = FString::Printf(TEXT("参数 %s | 类型=%s | 默认=%s | 范围=%s | 单位=%s | %s"),
+				*Name.ToString(), *DescribeParameterValueType(ValueType), *DescribeParameterDefault(*this),
+				*RangeText(), *Unit, *Description);
+		}
+		if (!DisplayName.IsEmpty()) { Text = FString::Printf(TEXT("显示名：%s | "), *DisplayName.ToString()) + Text; }
+		if (!Category.IsEmpty()) { Text += FString::Printf(TEXT(" | 分类：%s"), *Category); }
+		if (bReadOnly) { Text += TEXT(" | 只读"); }
+		return Text;
 	}
 
 	FString FCirrovaOutputTypeInfo::Describe() const
@@ -480,11 +966,26 @@ namespace CirrovaAuthoring
 	{
 		FString Text = FString::Printf(TEXT("模块类型 %s（GraphTypeId=%llu，执行类别：%s）\n"),
 			*TypeId.ToString(), GraphTypeId, *ExecutionClassText);
+		TArray<FString> Meta;
+		if (!DisplayName.IsEmpty()) { Meta.Add(FString::Printf(TEXT("显示名：%s"), *DisplayName.ToString())); }
+		if (!Category.IsNone()) { Meta.Add(FString::Printf(TEXT("类别：%s"), *Category.ToString())); }
+		if (bIsBuiltIn) { Meta.Add(TEXT("内置")); }
+		if (bHasPhysicsExecutor) { Meta.Add(TEXT("物理执行器")); }
+		if (!Meta.IsEmpty()) { Text += TEXT("  ") + FString::Join(Meta, TEXT(" | ")) + TEXT("\n"); }
+		if (!Description.IsEmpty()) { Text += FString::Printf(TEXT("  描述：%s\n"), *Description.ToString()); }
 		for (const FCirrovaPortTypeInfo& Port : Ports) { Text += TEXT("  ") + Port.Describe() + TEXT("\n"); }
 		for (const FCirrovaModeTypeInfo& Mode : Modes) { Text += TEXT("  ") + Mode.Describe() + TEXT("\n"); }
 		for (const FCirrovaParameterTypeInfo& Parameter : Parameters) { Text += TEXT("  ") + Parameter.Describe() + TEXT("\n"); }
 		for (const FCirrovaOutputTypeInfo& Output : Outputs) { Text += TEXT("  ") + Output.Describe() + TEXT("\n"); }
+		for (const FCirrovaRoleSlotTypeInfo& RoleSlot : RoleSlots) { Text += TEXT("  ") + RoleSlot.Describe() + TEXT("\n"); }
 		return Text;
+	}
+
+	FString FCirrovaRoleSlotTypeInfo::Describe() const
+	{
+		return FString::Printf(TEXT("角色槽 %s | 类型：%s"),
+			*SlotName.ToString(),
+			*RoleTypeText);
 	}
 
 	FCirrovaModuleTypeInfo BuildModuleTypeInfo(const FCirrovaModuleTypeDescriptor& Descriptor)
@@ -494,55 +995,7 @@ namespace CirrovaAuthoring
 		Info.GraphTypeId = Descriptor.GraphTypeId;
 		Info.ExecutionClass = Descriptor.ExecutionClass;
 		Info.ExecutionClassText = DescribeExecutionClass(Descriptor.ExecutionClass);
-		for (int32 PortIndex = 0; PortIndex < Descriptor.Ports.Num(); ++PortIndex)
-		{
-			const FCirrovaPortSchema& Port = Descriptor.Ports[PortIndex];
-			FCirrovaPortTypeInfo PortInfo;
-			PortInfo.Name = Port.Name;
-			PortInfo.Domain = Port.Domain;
-			PortInfo.Direction = Port.Direction;
-			PortInfo.MaxConnections = Port.MaxConnections;
-			PortInfo.DirectionText = DescribeDirection(Port.Direction);
-			PortInfo.DomainText = DescribeDomain(Port.Domain);
-			if (Port.Domain == CirrovaContainer::EDomain::SignalScalar)
-			{
-				PortInfo.UnitText = TEXT("标量 [0,1]（无单位）");
-				PortInfo.Semantics = TEXT("控制/触发信号输入或输出，按标量域连接");
-			}
-			else if (Port.Domain == CirrovaContainer::EDomain::Rotational1D)
-			{
-				PortInfo.UnitText = TEXT("角速度 rad/s / 扭矩 N·m / 转角 rad（轴连接）");
-				PortInfo.Semantics = TEXT("一维旋转轴端口；锚点或动力源可作为轴源，模块接收轴负载/转速");
-			}
-			else
-			{
-				PortInfo.UnitText = DescribeDomain(Port.Domain);
-				PortInfo.Semantics = TEXT("按类型域连接");
-			}
-			for (const FCirrovaModeSchema& Mode : Descriptor.Modes)
-			{
-				if (Mode.RequiredPorts.Contains(PortIndex)) { PortInfo.bRequiredByMode = true; }
-				if (Mode.ForbiddenPorts.Contains(PortIndex)) { PortInfo.bForbiddenByMode = true; }
-			}
-			Info.Ports.Add(MoveTemp(PortInfo));
-		}
-		for (const FCirrovaModeSchema& Mode : Descriptor.Modes)
-		{
-			FCirrovaModeTypeInfo ModeInfo;
-			ModeInfo.ModeId = Mode.ModeId;
-			ModeInfo.Priority = Mode.Priority;
-			ModeInfo.ClassMask = Mode.ClassMask;
-			ModeInfo.RequiredCapabilities = Mode.RequiredCapabilities;
-			for (const int32 PortIndex : Mode.RequiredPorts)
-			{
-				if (Descriptor.Ports.IsValidIndex(PortIndex)) { ModeInfo.RequiredPorts.Add(Descriptor.Ports[PortIndex].Name); }
-			}
-			for (const int32 PortIndex : Mode.ForbiddenPorts)
-			{
-				if (Descriptor.Ports.IsValidIndex(PortIndex)) { ModeInfo.ForbiddenPorts.Add(Descriptor.Ports[PortIndex].Name); }
-			}
-			Info.Modes.Add(MoveTemp(ModeInfo));
-		}
+		FillPortAndModeTypeInfo(Info, Descriptor.Ports, Descriptor.Modes);
 		for (const FCirrovaParameterSchema& Parameter : Descriptor.Parameters)
 		{
 			FCirrovaParameterTypeInfo ParamInfo;
@@ -554,45 +1007,94 @@ namespace CirrovaAuthoring
 			ParamInfo.bExclusiveMax = Parameter.bExclusiveMax;
 			ParamInfo.Unit = Parameter.Unit;
 			ParamInfo.Description = Parameter.Description;
+			ParamInfo.ValueType = ECirrovaParameterValueType::Float;
+			ParamInfo.DefaultTypedValue = FCirrovaParameterValue::MakeFloat(Parameter.DefaultValue);
+			ParamInfo.MinTypedValue = FCirrovaParameterValue::MakeFloat(Parameter.MinValue);
+			ParamInfo.MaxTypedValue = FCirrovaParameterValue::MakeFloat(Parameter.MaxValue);
 			Info.Parameters.Add(MoveTemp(ParamInfo));
 		}
-		for (const FCirrovaModuleOutputSchema& Output : Descriptor.Outputs)
+		FillOutputTypeInfo(Info, Descriptor.Outputs);
+		return Info;
+	}
+
+	FCirrovaModuleTypeInfo BuildModuleTypeInfo(const FCirrovaResolvedModuleDefinition& Resolved)
+	{
+		FCirrovaModuleTypeInfo Info;
+		Info.TypeId = Resolved.TypeId;
+		Info.GraphTypeId = Resolved.GraphTypeId;
+		Info.ExecutionClass = Resolved.ExecutionClass;
+		Info.ExecutionClassText = DescribeExecutionClass(Resolved.ExecutionClass);
+		Info.DisplayName = Resolved.DisplayName;
+		Info.Description = Resolved.Description;
+		if (const UEnum* CategoryEnum = StaticEnum<ECirrovaModuleCategory>())
 		{
-			FCirrovaOutputTypeInfo OutputInfo;
-			OutputInfo.Key = Output.Key;
-			OutputInfo.Phase = Output.Phase;
-			OutputInfo.Unit = Output.Unit;
-			OutputInfo.bContinuous = Output.bContinuous;
-			OutputInfo.bRequiresConnection = Output.bRequiresConnection;
-			OutputInfo.Semantics = Output.Semantics;
-			Info.Outputs.Add(MoveTemp(OutputInfo));
+			Info.Category = FName(*CategoryEnum->GetDisplayNameTextByValue(static_cast<int64>(Resolved.Category)).ToString());
+		}
+		Info.SourcePath = Resolved.SourcePath;
+		Info.ContentSignature = Resolved.ContentSignature;
+		Info.ExecutorId = Resolved.ExecutorId;
+		Info.bHasPhysicsExecutor = Resolved.bHasPhysicsExecutor;
+		Info.bIsBuiltIn = Resolved.bIsBuiltIn;
+		FillPortAndModeTypeInfo(Info, Resolved.Ports, Resolved.Modes);
+		for (const FCirrovaDefinitionParameterSchema& Parameter : Resolved.Parameters)
+		{
+			FCirrovaParameterTypeInfo ParamInfo;
+			ParamInfo.Name = Parameter.Name;
+			ParamInfo.DefaultValue = Parameter.DefaultValue.GetNumeric(0.0f);
+			ParamInfo.MinValue = Parameter.MinValue.GetNumeric(0.0f);
+			ParamInfo.MaxValue = Parameter.MaxValue.GetNumeric(0.0f);
+			ParamInfo.bExclusiveMin = Parameter.bExclusiveMin;
+			ParamInfo.bExclusiveMax = Parameter.bExclusiveMax;
+			ParamInfo.Unit = Parameter.Unit;
+			ParamInfo.Description = Parameter.Description.ToString();
+			ParamInfo.ValueType = Parameter.Type;
+			ParamInfo.DefaultTypedValue = Parameter.DefaultValue;
+			ParamInfo.MinTypedValue = Parameter.MinValue;
+			ParamInfo.MaxTypedValue = Parameter.MaxValue;
+			ParamInfo.EnumOptions = Parameter.EnumOptions;
+			ParamInfo.bReadOnly = Parameter.bReadOnly;
+			ParamInfo.DisplayName = Parameter.DisplayName;
+			ParamInfo.Category = Parameter.Category;
+			Info.Parameters.Add(MoveTemp(ParamInfo));
+		}
+		FillOutputTypeInfo(Info, Resolved.Outputs);
+		for (const auto& Slot : Resolved.RoleSlots)
+		{
+			FCirrovaRoleSlotTypeInfo& SlotInfo = Info.RoleSlots.AddDefaulted_GetRef();
+			SlotInfo.SlotName = Slot.SlotName;
+			SlotInfo.RoleType = Slot.RoleType;
+			SlotInfo.RoleTypeText = CirrovaRoleContract::GetRoleTypeName(Slot.RoleType).ToString();
 		}
 		return Info;
 	}
 
 	FCirrovaModuleTypeInfo BuildModuleTypeInfo(const FName TypeId)
 	{
-		FCirrovaModuleTypeDescriptor Descriptor;
-		if (!FCirrovaModuleRegistry::Get().GetDescriptor(TypeId, Descriptor))
+		FCirrovaResolvedModuleDefinition Resolved;
+		if (!FCirrovaModuleCatalog::Get().ResolveByTypeId(TypeId, Resolved))
 		{
 			FCirrovaModuleTypeInfo Info;
 			Info.TypeId = TypeId;
 			Info.ExecutionClassText = TEXT("未注册");
 			return Info;
 		}
-		return BuildModuleTypeInfo(Descriptor);
+		return BuildModuleTypeInfo(Resolved);
 	}
 
 	TArray<FCirrovaModuleTypeInfo> GetModuleLibrary()
 	{
-		TArray<FName> Types;
-		FCirrovaModuleRegistry::Get().GetRegisteredTypes(Types);
-		Types.Sort([](const FName& A, const FName& B) { return A.ToString() < B.ToString(); });
+		TArray<FCirrovaResolvedModuleDefinition> Definitions;
+		FCirrovaModuleCatalog::Get().GetEffectiveLibrary(Definitions);
 		TArray<FCirrovaModuleTypeInfo> Library;
-		for (const FName Type : Types)
+		Library.Reserve(Definitions.Num());
+		for (const FCirrovaResolvedModuleDefinition& Resolved : Definitions)
 		{
-			Library.Add(BuildModuleTypeInfo(Type));
+			Library.Add(BuildModuleTypeInfo(Resolved));
 		}
+		Library.Sort([](const FCirrovaModuleTypeInfo& A, const FCirrovaModuleTypeInfo& B)
+		{
+			return A.TypeId.ToString() < B.TypeId.ToString();
+		});
 		return Library;
 	}
 
@@ -631,12 +1133,34 @@ namespace CirrovaAuthoring
 			Catalog.Entries.Add(MoveTemp(Entry));
 		};
 
-		AddEntry(TEXT("RoleType"), CirrovaRoleContract::GetRoleTypeName(ECirrovaRoleType::Wheel),
-			TEXT("车轮角色"), TEXT("包含多个角色字段"), TEXT("角色逻辑身份；提供者映射解析为具体车轮或模块"));
-		for (const FCirrovaRoleFieldDescriptor& Field : CirrovaRoleContract::GetWheelFieldDescriptors())
+		for (const FCirrovaRoleTypeDescriptor& RoleType : CirrovaRoleContract::GetRoleTypeDescriptors())
 		{
-			const FName Key(DescribeRoleFieldName(Field.Field));
-			AddEntry(TEXT("RoleField"), Key, *Field.Name.ToString(), *DescribeRoleUnit(Field.Unit), *Field.Semantics);
+			FString UnitText;
+			FString Semantics;
+			if (RoleType.Type == ECirrovaRoleType::Wheel)
+			{
+				UnitText = TEXT("包含多个角色字段");
+				Semantics = TEXT("角色逻辑身份；提供者映射解析为具体车轮或模块");
+			}
+			else if (RoleType.bDynamicFields)
+			{
+				UnitText = TEXT("字段由模块输出动态决定");
+				Semantics = TEXT("角色逻辑身份；提供者映射解析为具体模块输出");
+			}
+			else
+			{
+				UnitText = TEXT("包含多个角色字段");
+				Semantics = TEXT("角色逻辑身份；提供者映射解析为具体模块");
+			}
+			AddEntry(TEXT("RoleType"), RoleType.TypeName,
+				RoleType.DisplayName + TEXT("角色"), UnitText, Semantics);
+			for (const FCirrovaRoleFieldInfo& Field : RoleType.Fields)
+			{
+				const FString DisplayName = RoleType.Type == ECirrovaRoleType::Wheel
+					? Field.Name.ToString()
+					: (Field.DisplayName.IsEmpty() ? Field.Name.ToString() : Field.DisplayName);
+				AddEntry(TEXT("RoleField"), Field.Name, DisplayName, DescribeRoleUnit(Field.Unit), Field.Semantics);
+			}
 		}
 
 		AddEntry(TEXT("ControlChannel"), CirrovaInput::Throttle(), TEXT("油门"), TEXT("[0,1]"), TEXT("驾驶/行为控制通道；标量输入"));
@@ -656,15 +1180,8 @@ namespace CirrovaAuthoring
 		AddEntry(TEXT("ControlChannel"), CirrovaInput::EngineEnabled(), TEXT("动力启用"), TEXT("布尔"), TEXT("驾驶/行为控制通道；启停动力"));
 		AddEntry(TEXT("ControlChannel"), CirrovaInput::LeftTrackRatio(), TEXT("左履带比"), TEXT("[-1,1]"), TEXT("履带控制通道"));
 		AddEntry(TEXT("ControlChannel"), CirrovaInput::RightTrackRatio(), TEXT("右履带比"), TEXT("[-1,1]"), TEXT("履带控制通道"));
-		AddEntry(TEXT("ControlChannel"), FName(TEXT("Module.<TriggerChannel>")), TEXT("模块命名触发通道"), TEXT("[0,1]"),
-			TEXT("模块图 Sources 中的命名通道；与模块 Trigger 输入边连接，由控制图/行为/驾驶输入写入"));
-
-		AddEntry(TEXT("ControlGraphType"), CirrovaControlGraph::TypeInput, TEXT("控制图输入"), TEXT("见运算"), TEXT("读取宿主输入/遥测/传感器"));
-		AddEntry(TEXT("ControlGraphType"), CirrovaControlGraph::TypeConstant, TEXT("控制图常量"), TEXT("标量"), TEXT("输出参数 Value"));
-		AddEntry(TEXT("ControlGraphType"), CirrovaControlGraph::TypeMath, TEXT("控制图数学"), TEXT("标量"), TEXT("Add/Subtract/Multiply/Min/Max/Divide/Clamp/Abs/Sin/Cos/Remap/Curve"));
-		AddEntry(TEXT("ControlGraphType"), CirrovaControlGraph::TypeLogic, TEXT("控制图逻辑"), TEXT("标量/布尔"), TEXT("Compare/Select/And/Or/Not/Hysteresis/Latch/Timer/Counter/Sequencer"));
-		AddEntry(TEXT("ControlGraphType"), CirrovaControlGraph::TypeControl, TEXT("控制图控制"), TEXT("标量/状态"), TEXT("PID/Delay/Memory/RateLimit/Filter/StateMachine；反馈环必须经过 Delay 或 Memory"));
-		AddEntry(TEXT("ControlGraphType"), CirrovaControlGraph::TypeOutput, TEXT("控制图输出"), TEXT("[0,1]"), TEXT("按 Channel 写入物理图命名触发通道"));
+		AddEntry(TEXT("ControlChannel"), FName(TEXT("Module.<Channel>")), TEXT("模块命名触发通道"), TEXT("[0,1]"),
+			TEXT("模块图输入源通道；引用输入契约条目并连接到模块标量输入"));
 
 		AddEntry(TEXT("Observation"), FName(TEXT("RotationalOmega")), TEXT("旋转角速度观测"), TEXT("rad/s"), DescribeObservationKind(CirrovaTopology::EObservationKind::RotationalOmega));
 		AddEntry(TEXT("Observation"), FName(TEXT("RotationalAngle")), TEXT("旋转角度观测"), TEXT("rad"), DescribeObservationKind(CirrovaTopology::EObservationKind::RotationalAngle));
@@ -697,14 +1214,117 @@ namespace CirrovaAuthoring
 		return Catalog;
 	}
 
-	TArray<FName> GetStandardHostAnchors()
+
+	namespace
 	{
-		return { FName(TEXT("Pto1")), FName(TEXT("Pto2")), FName(TEXT("Pto3")) };
+		FCirrovaModuleTypeDescriptor BuildDescriptorFromResolved(const FCirrovaResolvedModuleDefinition& Resolved)
+		{
+			FCirrovaModuleTypeDescriptor Descriptor;
+			Descriptor.TypeId = Resolved.TypeId;
+			Descriptor.GraphTypeId = Resolved.GraphTypeId;
+			Descriptor.ExecutionClass = Resolved.ExecutionClass;
+			Descriptor.Ports = Resolved.Ports;
+			Descriptor.Modes = Resolved.Modes;
+			Descriptor.Outputs = Resolved.Outputs;
+			for (const FCirrovaDefinitionParameterSchema& Schema : Resolved.Parameters)
+			{
+				if (Schema.Type != ECirrovaParameterValueType::Float) { continue; }
+				FCirrovaParameterSchema Converted;
+				Converted.Name = Schema.Name;
+				Converted.Type = ECirrovaParameterType::Float;
+				Converted.DefaultValue = Schema.DefaultValue.GetNumeric(0.0f);
+				Converted.MinValue = Schema.MinValue.GetNumeric(0.0f);
+				Converted.MaxValue = Schema.MaxValue.GetNumeric(0.0f);
+				Converted.bExclusiveMin = Schema.bExclusiveMin;
+				Converted.bExclusiveMax = Schema.bExclusiveMax;
+				Converted.Unit = Schema.Unit;
+				Converted.Description = Schema.Description.ToString();
+				Descriptor.Parameters.Add(MoveTemp(Converted));
+			}
+			return Descriptor;
+		}
+
+		bool ResolveAuthoringModuleMode(
+			const FCirrovaModuleTypeDescriptor& Descriptor,
+			const FCirrovaModuleGraphDocument& Document,
+			const FCirrovaGraphModule& Module,
+			const uint64 HostCapabilities,
+			uint32& OutModeId,
+			uint32& OutClassMask)
+		{
+			TSet<int32> ConnectedIndices;
+			for (const FCirrovaGraphEdge& Edge : Document.Edges)
+			{
+				if (Edge.Target.NodeId != Module.StableId) { continue; }
+				const int32 PortIndex = Descriptor.Ports.IndexOfByPredicate(
+					[&Edge](const FCirrovaPortSchema& Port) { return Port.Name == Edge.Target.Port; });
+				if (PortIndex != INDEX_NONE) { ConnectedIndices.Add(PortIndex); }
+			}
+			const uint32 ExecutionClassBit = static_cast<uint32>(Descriptor.ExecutionClass) < 8u
+				? (1u << static_cast<uint32>(Descriptor.ExecutionClass))
+				: 0u;
+			if (ConnectedIndices.IsEmpty())
+			{
+				OutModeId = 0;
+				OutClassMask = ExecutionClassBit;
+				return true;
+			}
+			TArray<const FCirrovaModeSchema*> Candidates;
+			for (const FCirrovaModeSchema& Mode : Descriptor.Modes)
+			{
+				bool bPortOk = true;
+				for (const int32 PortIndex : Mode.RequiredPorts)
+				{
+					if (!ConnectedIndices.Contains(PortIndex)) { bPortOk = false; break; }
+				}
+				if (!bPortOk) { continue; }
+				for (const int32 PortIndex : Mode.ForbiddenPorts)
+				{
+					if (ConnectedIndices.Contains(PortIndex)) { bPortOk = false; break; }
+				}
+				if (!bPortOk) { continue; }
+				if ((Mode.RequiredCapabilities & ~HostCapabilities) != 0) { continue; }
+				Candidates.Add(&Mode);
+			}
+			if (Candidates.IsEmpty())
+			{
+				if (Descriptor.Modes.IsEmpty())
+				{
+					OutModeId = 0;
+					OutClassMask = ExecutionClassBit;
+					return true;
+				}
+				return false;
+			}
+			int32 MaxSpecificity = 0;
+			for (const FCirrovaModeSchema* Mode : Candidates)
+			{
+				MaxSpecificity = FMath::Max(MaxSpecificity, Mode->RequiredPorts.Num());
+			}
+			TArray<const FCirrovaModeSchema*> TopSpecificity;
+			for (const FCirrovaModeSchema* Mode : Candidates)
+			{
+				if (Mode->RequiredPorts.Num() == MaxSpecificity) { TopSpecificity.Add(Mode); }
+			}
+			int32 MaxPriority = TopSpecificity[0]->Priority;
+			for (const FCirrovaModeSchema* Mode : TopSpecificity)
+			{
+				MaxPriority = FMath::Max(MaxPriority, Mode->Priority);
+			}
+			TArray<const FCirrovaModeSchema*> Tied;
+			for (const FCirrovaModeSchema* Mode : TopSpecificity)
+			{
+				if (Mode->Priority == MaxPriority) { Tied.Add(Mode); }
+			}
+			if (Tied.Num() != 1) { return false; }
+			OutModeId = Tied[0]->ModeId;
+			OutClassMask = Tied[0]->ClassMask;
+			return true;
+		}
 	}
 
 	FCirrovaModuleGraphValidationResult ValidateModuleGraphForHost(
-		const FCirrovaModuleGraphDocument& Document,
-		const TArray<FName>& HostAnchors
+		const FCirrovaModuleGraphDocument& Document
 	)
 	{
 		FCirrovaModuleGraphValidationResult Result;
@@ -713,7 +1333,9 @@ namespace CirrovaAuthoring
 		int64 StructureNodeId = 0;
 		int64 StructureEdgeId = 0;
 		FName StructurePort;
-		if (!Document.ValidateWithDiagnostic(StructureError, &StructureCode, &StructureNodeId, &StructurePort, &StructureEdgeId))
+		const CirrovaModuleGraph::FCirrovaModuleValidationResolver Resolver =
+			FCirrovaModuleCatalog::Get().MakeValidationResolver();
+		if (!Document.ValidateWithDiagnostic(StructureError, &StructureCode, &StructureNodeId, &StructurePort, &StructureEdgeId, Resolver))
 		{
 			FCirrovaAuthoringDiagnostic Diagnostic = Diagnostics::MakeError(
 				StructureCode.IsNone() ? FName(TEXT("Graph.Invalid")) : StructureCode,
@@ -730,62 +1352,37 @@ namespace CirrovaAuthoring
 			return Result;
 		}
 
-		TSet<FName> HostAnchorSet;
-		for (const FName Anchor : HostAnchors) { HostAnchorSet.Add(Anchor); }
-		for (const FCirrovaGraphAnchor& Anchor : Document.Anchors)
-		{
-			if (HostAnchorSet.Contains(Anchor.Anchor)) { continue; }
-			FCirrovaAuthoringDiagnostic Diagnostic = Diagnostics::MakeError(
-				FName(TEXT("Host.AnchorMissing")),
-				FString::Printf(TEXT("模块图锚点 %s（节点 %lld）未在宿主可用锚点中注册。"),
-					*Anchor.Anchor.ToString(), Anchor.StableId));
-			Diagnostic.NodeId = Anchor.StableId;
-			Diagnostic.Expected = TEXT("宿主锚点之一：") + JoinNameList(HostAnchors);
-			Diagnostic.Actual = Anchor.Anchor.ToString();
-			Diagnostic.SuggestedAction = TEXT("选择宿主提供的锚点（例如 Pto1/Pto2/Pto3）或先在车体拓扑注册该锚点");
-			Result.Diagnostics.Add(MoveTemp(Diagnostic));
-			Result.bValid = false;
-		}
-		if (Result.HasErrors())
-		{
-			Result.RuntimeCompileError = Result.Diagnostics[0].Message;
-			return Result;
-		}
-
 		// 使用与运行时 FCirrovaModuleAssembly::Submit 完全相同的编译路径做预览校验。
 		FCirrovaModuleAssembly Preview;
 		Preview.SetInitialRevision(1);
-		CirrovaContainer::FGraph& BaseGraph = Preview.GetBase()->Graph();
-		const int32 AnchorCount = FMath::Max(1, HostAnchors.Num());
-		const CirrovaContainer::FNodeId AnchorNode =
-			BaseGraph.AddNode(std::make_shared<CirrovaContainer::FAxle>(static_cast<size_t>(AnchorCount), 0.1f));
-		if (!AnchorNode.IsValid())
+		TArray<FCirrovaResolvedModuleDefinition> PreviewDefinitions;
+		PreviewDefinitions.Reserve(Document.Modules.Num());
+		for (const FCirrovaGraphModule& Module : Document.Modules)
 		{
-			FCirrovaAuthoringDiagnostic Diagnostic = Diagnostics::MakeError(
-				FName(TEXT("Compile.PreviewSetupFailed")), TEXT("无法创建预览锚点节点。"));
-			Diagnostic.Expected = TEXT("可编译的临时锚点拓扑");
-			Diagnostic.Actual = TEXT("AddNode 失败");
-			Diagnostic.SuggestedAction = TEXT("检查容器模块状态");
-			Result.Diagnostics.Add(MoveTemp(Diagnostic));
-			Result.bValid = false;
-			return Result;
-		}
-		for (int32 Index = 0; Index < HostAnchors.Num(); ++Index)
-		{
-			const CirrovaContainer::FPortId Port =
-				BaseGraph.GetNodePort(AnchorNode, CirrovaContainer::FAxle::OutputPort(static_cast<size_t>(Index)));
-			if (Port.IsValid())
+			FCirrovaResolvedModuleDefinition ResolvedDefinition;
+			if (!FCirrovaModuleCatalog::Get().ResolveByTypeId(Module.TypeId, ResolvedDefinition))
 			{
-				Preview.SetAnchorPort(HostAnchors[Index], Port);
+				FCirrovaAuthoringDiagnostic Diagnostic = Diagnostics::MakeError(
+					FName(TEXT("Compile.ModuleDefinitionMissing")),
+					FString::Printf(TEXT("模块 %lld 的类型 %s 缺少可解析的模块定义。"), Module.StableId, *Module.TypeId.ToString()));
+				Diagnostic.NodeId = Module.StableId;
+				Diagnostic.Expected = TEXT("可解析的模块定义");
+				Diagnostic.Actual = Module.TypeId.ToString();
+				Diagnostic.SuggestedAction = TEXT("检查模块定义资产或内置模块类型");
+				Result.Diagnostics.Add(MoveTemp(Diagnostic));
+				Result.bValid = false;
+				return Result;
 			}
+			PreviewDefinitions.Add(MoveTemp(ResolvedDefinition));
 		}
+
 		FString CompileError;
-		if (!Preview.Submit(Document, false, CompileError))
+		if (!Preview.Submit(Document, PreviewDefinitions, false, CompileError))
 		{
 			FCirrovaAuthoringDiagnostic Diagnostic = Diagnostics::MakeError(
 				FName(TEXT("Compile.Failed")),
 				CompileError.IsEmpty() ? TEXT("模块图编译失败。") : CompileError);
-			Diagnostic.Expected = TEXT("运行时模块装配编译通过（锚点、模式必需端口、宿主能力与参数有效）");
+			Diagnostic.Expected = TEXT("运行时模块装配编译通过（端口、模式必需端口、宿主能力与参数有效）");
 			Diagnostic.Actual = CompileError;
 			Diagnostic.SuggestedAction = TEXT("检查端口方向/类型域、模式要求与禁止端口、宿主能力及参数范围；使用连接建议查看冲突原因");
 			Result.Diagnostics.Add(MoveTemp(Diagnostic));
@@ -796,11 +1393,20 @@ namespace CirrovaAuthoring
 
 		Result.bValid = true;
 		Result.PreviewRevision = Preview.GetPlan().IsValid() ? Preview.GetPlan()->Revision : 0;
+		const uint64 HostCapabilities = Preview.GetPlan().IsValid() ? Preview.GetPlan()->HostCapabilities : 0;
 		for (const FCirrovaGraphModule& Module : Document.Modules)
 		{
+			if (!Module.bEnabled) { continue; }
 			uint32 ModeId = 0;
 			uint32 ClassMask = 0;
-			if (!Preview.GetResolvedMode(Module.StableId, ModeId, ClassMask)) { continue; }
+			bool bResolvedMode = false;
+			FCirrovaResolvedModuleDefinition ResolvedDefinition;
+			if (FCirrovaModuleCatalog::Get().ResolveByTypeId(Module.TypeId, ResolvedDefinition))
+			{
+				const FCirrovaModuleTypeDescriptor Descriptor = BuildDescriptorFromResolved(ResolvedDefinition);
+				bResolvedMode = ResolveAuthoringModuleMode(Descriptor, Document, Module, HostCapabilities, ModeId, ClassMask);
+			}
+			if (!bResolvedMode && !Preview.GetResolvedMode(Module.StableId, ModeId, ClassMask)) { continue; }
 			FCirrovaResolvedModuleMode Resolved;
 			Resolved.StableId = Module.StableId;
 			Resolved.ModeId = ModeId;
@@ -819,17 +1425,50 @@ namespace CirrovaAuthoring
 	TArray<FCirrovaConnectionSuggestion> SuggestModuleConnections(
 		const FCirrovaModuleGraphDocument& Document,
 		const int64 SourceNodeId,
-		const FName SourcePort,
-		const TArray<FName>& HostAnchors
+		const FName SourcePort
 	)
 	{
 		TArray<FCirrovaConnectionSuggestion> Suggestions;
-		FName CanonicalSourcePort;
-		const bool bSource = Document.Sources.ContainsByPredicate([SourceNodeId](const FCirrovaGraphSource& Source) { return Source.StableId == SourceNodeId; });
-		const bool bAnchor = Document.Anchors.ContainsByPredicate([SourceNodeId](const FCirrovaGraphAnchor& Anchor) { return Anchor.StableId == SourceNodeId; });
-		if (!bSource && !bAnchor) { return Suggestions; }
-		CanonicalSourcePort = bSource ? CirrovaModuleGraph::SourcePort : CirrovaModuleGraph::ShaftPort;
-		const FCirrovaModuleRegistry& Registry = FCirrovaModuleRegistry::Get();
+		struct FSourceEndpoint
+		{
+			FName Port;
+			CirrovaContainer::EDomain Domain = CirrovaContainer::EDomain::SignalScalar;
+		};
+		TArray<FSourceEndpoint> SourceEndpoints;
+		if (Document.Sources.ContainsByPredicate([SourceNodeId](const FCirrovaGraphSource& Source) { return Source.StableId == SourceNodeId; }))
+		{
+			const FName Port = SourcePort.IsNone() ? CirrovaModuleGraph::SourcePort : SourcePort;
+			if (Port == CirrovaModuleGraph::SourcePort)
+			{
+				FSourceEndpoint Endpoint;
+				Endpoint.Port = Port;
+				Endpoint.Domain = CirrovaContainer::EDomain::SignalScalar;
+				SourceEndpoints.Add(Endpoint);
+			}
+		}
+		else if (const FCirrovaGraphModule* SourceModule = Document.Modules.FindByPredicate(
+			[SourceNodeId](const FCirrovaGraphModule& Module) { return Module.StableId == SourceNodeId; }))
+		{
+			FCirrovaResolvedModuleDefinition SourceResolved;
+			if (FCirrovaModuleCatalog::Get().ResolveByTypeId(SourceModule->TypeId, SourceResolved))
+			{
+				for (const FCirrovaPortSchema& Port : SourceResolved.Ports)
+				{
+					if (Port.Direction != CirrovaContainer::EDirection::Output
+						&& Port.Direction != CirrovaContainer::EDirection::Bidirectional)
+					{
+						continue;
+					}
+					if (!SourcePort.IsNone() && Port.Name != SourcePort) { continue; }
+					FSourceEndpoint Endpoint;
+					Endpoint.Port = Port.Name;
+					Endpoint.Domain = Port.Domain;
+					SourceEndpoints.Add(Endpoint);
+					if (!SourcePort.IsNone()) { break; }
+				}
+			}
+		}
+		if (SourceEndpoints.IsEmpty()) { return Suggestions; }
 		const int64 ProposedEdgeId = [&Document]()
 		{
 			int64 MaxId = 0;
@@ -839,110 +1478,127 @@ namespace CirrovaAuthoring
 
 		for (const FCirrovaGraphModule& Module : Document.Modules)
 		{
-			const FCirrovaModuleTypeDescriptor* Descriptor = nullptr;
-			FCirrovaModuleTypeDescriptor DescriptorStorage;
-			if (!Registry.GetDescriptor(Module.TypeId, DescriptorStorage)) { continue; }
-			Descriptor = &DescriptorStorage;
-			const FCirrovaModuleTypeInfo ModuleInfo = BuildModuleTypeInfo(DescriptorStorage);
-			for (int32 PortIndex = 0; PortIndex < Descriptor->Ports.Num(); ++PortIndex)
+			if (Module.StableId == SourceNodeId) { continue; }
+			FCirrovaResolvedModuleDefinition Resolved;
+			if (!FCirrovaModuleCatalog::Get().ResolveByTypeId(Module.TypeId, Resolved)) { continue; }
+			const FCirrovaModuleTypeInfo ModuleInfo = BuildModuleTypeInfo(Resolved);
+			for (int32 PortIndex = 0; PortIndex < Resolved.Ports.Num(); ++PortIndex)
 			{
-				const FCirrovaPortSchema& Port = Descriptor->Ports[PortIndex];
-				if (Port.Direction == CirrovaContainer::EDirection::Output) { continue; }
-				const FCirrovaPortTypeInfo* PortInfo = ModuleInfo.Ports.IsValidIndex(PortIndex) ? &ModuleInfo.Ports[PortIndex] : nullptr;
-				FCirrovaConnectionSuggestion Suggestion;
-				Suggestion.SourceNodeId = SourceNodeId;
-				Suggestion.SourcePort = SourcePort.IsNone() ? CanonicalSourcePort : SourcePort;
-				Suggestion.TargetNodeId = Module.StableId;
-				Suggestion.TargetPort = Port.Name;
-				Suggestion.ProposedEdgeId = ProposedEdgeId;
-
-				FCirrovaModuleGraphDocument Candidate = Document;
-				FCirrovaGraphEdge& Edge = Candidate.Edges.AddDefaulted_GetRef();
-				Edge.StableId = ProposedEdgeId;
-				Edge.Source.NodeId = SourceNodeId;
-				Edge.Source.Port = Suggestion.SourcePort;
-				Edge.Target.NodeId = Module.StableId;
-				Edge.Target.Port = Port.Name;
-				const FCirrovaModuleGraphValidationResult Validation = ValidateModuleGraphForHost(Candidate, HostAnchors);
-				Suggestion.bValid = Validation.bValid;
-				Suggestion.Diagnostics = Validation.Diagnostics;
-				FString ResultText = Suggestion.bValid ? TEXT("可连接") : TEXT("冲突：");
-				if (!Suggestion.bValid)
+				const FCirrovaPortSchema& Port = Resolved.Ports[PortIndex];
+				if (Port.Direction != CirrovaContainer::EDirection::Input
+					&& Port.Direction != CirrovaContainer::EDirection::Bidirectional)
 				{
-					ResultText += Diagnostics::JoinText(Validation.Diagnostics, TEXT("；"));
+					continue;
 				}
-				Suggestion.SummaryText = FString::Printf(
-					TEXT("源节点 %lld.%s -> 模块 %lld（%s）.%s | 方向：%s | 类型域：%s | 单位：%s | 必需：%s | 结果：%s"),
-					SourceNodeId, *Suggestion.SourcePort.ToString(), Module.StableId, *Module.TypeId.ToString(), *Port.Name.ToString(),
-					PortInfo ? *PortInfo->DirectionText : *DescribeDirection(Port.Direction),
-					PortInfo ? *PortInfo->DomainText : *DescribeDomain(Port.Domain),
-					PortInfo ? *PortInfo->UnitText : TEXT("-"),
-					PortInfo && PortInfo->bRequiredByMode ? TEXT("是") : TEXT("否"),
-					*ResultText
-				);
-				Suggestions.Add(MoveTemp(Suggestion));
+				const FCirrovaPortTypeInfo* PortInfo = ModuleInfo.Ports.IsValidIndex(PortIndex) ? &ModuleInfo.Ports[PortIndex] : nullptr;
+				for (const FSourceEndpoint& Endpoint : SourceEndpoints)
+				{
+					if (Port.Domain != Endpoint.Domain) { continue; }
+					FCirrovaConnectionSuggestion Suggestion;
+					Suggestion.SourceNodeId = SourceNodeId;
+					Suggestion.SourcePort = Endpoint.Port;
+					Suggestion.TargetNodeId = Module.StableId;
+					Suggestion.TargetPort = Port.Name;
+					Suggestion.ProposedEdgeId = ProposedEdgeId;
+
+					FCirrovaModuleGraphDocument Candidate = Document;
+					FCirrovaGraphEdge& Edge = Candidate.Edges.AddDefaulted_GetRef();
+					Edge.StableId = ProposedEdgeId;
+					Edge.Source.NodeId = SourceNodeId;
+					Edge.Source.Port = Endpoint.Port;
+					Edge.Target.NodeId = Module.StableId;
+					Edge.Target.Port = Port.Name;
+					const FCirrovaModuleGraphValidationResult Validation = ValidateModuleGraphForHost(Candidate);
+					Suggestion.bValid = Validation.bValid;
+					Suggestion.Diagnostics = Validation.Diagnostics;
+					FString ResultText = Suggestion.bValid ? TEXT("可连接") : TEXT("冲突：");
+					if (!Suggestion.bValid)
+					{
+						ResultText += Diagnostics::JoinText(Validation.Diagnostics, TEXT("；"));
+					}
+					Suggestion.SummaryText = FString::Printf(
+						TEXT("源节点 %lld.%s -> 模块 %lld（%s）.%s | 方向：%s | 类型域：%s | 单位：%s | 必需：%s | 结果：%s"),
+						SourceNodeId, *Suggestion.SourcePort.ToString(), Module.StableId, *Module.TypeId.ToString(), *Port.Name.ToString(),
+						PortInfo ? *PortInfo->DirectionText : *DescribeDirection(Port.Direction),
+						PortInfo ? *PortInfo->DomainText : *DescribeDomain(Port.Domain),
+						PortInfo ? *PortInfo->UnitText : TEXT("-"),
+						PortInfo && PortInfo->bRequiredByMode ? TEXT("是") : TEXT("否"),
+						*ResultText
+					);
+					Suggestions.Add(MoveTemp(Suggestion));
+				}
 			}
 		}
 		return Suggestions;
+	}
+
+	bool FCirrovaDefinitionEditorValidation::HasErrors() const
+	{
+		return Diagnostics::HasError(Diagnostics) || ModuleGraph.HasErrors();
+	}
+
+	FCirrovaDefinitionEditorValidation ValidateDefinitionForEditor(
+		const FCirrovaAuthoringSnapshot& Snapshot)
+	{
+		FCirrovaDefinitionEditorValidation Result;
+		Result.ModuleGraph = ValidateModuleGraphForHost(Snapshot.ModuleGraph);
+		Result.Diagnostics.Append(Result.ModuleGraph.Diagnostics);
+		Result.ResolvedModes = Result.ModuleGraph.ResolvedModes;
+		ValidateSnapshotExtensions(Snapshot, Result.Diagnostics);
+		UCirrovaVehicleDefinition* Temp = NewObject<UCirrovaVehicleDefinition>(GetTransientPackage());
+		ApplySnapshotToDefinition(Snapshot, Temp);
+		TArray<FCirrovaDefinitionDiagnostic> DefinitionDiagnostics;
+		FCirrovaDefinitionCompiler::ValidateStatic(Temp, DefinitionDiagnostics);
+		for (const FCirrovaDefinitionDiagnostic& Source : DefinitionDiagnostics)
+		{
+			if (IsSnapshotCoveredDefinitionDiagnosticCode(Source.Code))
+			{
+				continue;
+			}
+			FCirrovaAuthoringDiagnostic Diagnostic;
+			Diagnostic.Severity = Source.Severity;
+			Diagnostic.Code = Source.Code;
+			Diagnostic.Message = Source.Message;
+			Diagnostic.Expected = Source.Expected;
+			Diagnostic.Actual = Source.Actual;
+			Diagnostic.SuggestedAction = Source.SuggestedAction;
+			Diagnostic.RoleName = Source.RoleName;
+			Diagnostic.AssetPath = Source.AssetPath;
+			Result.Diagnostics.Add(MoveTemp(Diagnostic));
+		}
+		return Result;
 	}
 
 	FCirrovaAuthoringSnapshot CaptureDefinitionSnapshot(const UCirrovaVehicleDefinition* Definition)
 	{
 		FCirrovaAuthoringSnapshot Snapshot;
 		if (!Definition) { return Snapshot; }
-		Snapshot.SchemaVersion = Definition->SchemaVersion;
-		Snapshot.ContractFamily = Definition->ContractFamily;
-		Snapshot.ContractVersion = Definition->ContractVersion;
-		Snapshot.Preset = Definition->Preset;
-		Snapshot.RoleDeclarations = Definition->RoleDeclarations;
-		Snapshot.RoleProviderBindings = Definition->RoleProviderBindings;
-		Snapshot.WheelConfigs = Definition->WheelConfigs;
-		Snapshot.Axles = Definition->Axles;
-		Snapshot.DriveLayout = Definition->DriveLayout;
-		Snapshot.bUseModuleGraph = Definition->bUseModuleGraph;
 		Snapshot.ModuleGraph = Definition->ModuleGraph;
-		Snapshot.bUseControlGraph = Definition->bUseControlGraph;
-		Snapshot.ControlGraph = Definition->ControlGraph;
+		Snapshot.ModuleNodeOverrides = Definition->ModuleNodeOverrides;
+		Snapshot.InputContract = Definition->InputContract;
 		return Snapshot;
 	}
 
 	void ApplySnapshotToDefinition(const FCirrovaAuthoringSnapshot& Snapshot, UCirrovaVehicleDefinition* Definition)
 	{
 		if (!Definition) { return; }
-		Definition->SchemaVersion = Snapshot.SchemaVersion;
-		Definition->ContractFamily = Snapshot.ContractFamily;
-		Definition->ContractVersion = Snapshot.ContractVersion;
-		Definition->Preset = Snapshot.Preset;
-		Definition->RoleDeclarations = Snapshot.RoleDeclarations;
-		Definition->RoleProviderBindings = Snapshot.RoleProviderBindings;
-		Definition->WheelConfigs = Snapshot.WheelConfigs;
-		Definition->Axles = Snapshot.Axles;
-		Definition->DriveLayout = Snapshot.DriveLayout;
-		Definition->bUseModuleGraph = Snapshot.bUseModuleGraph;
 		Definition->ModuleGraph = Snapshot.ModuleGraph;
-		Definition->bUseControlGraph = Snapshot.bUseControlGraph;
-		Definition->ControlGraph = Snapshot.ControlGraph;
+		Definition->ModuleNodeOverrides = Snapshot.ModuleNodeOverrides;
+		Definition->InputContract = Snapshot.InputContract;
 	}
 
 	bool SerializeSnapshotCanonical(const FCirrovaAuthoringSnapshot& Snapshot, FString& OutText, FString& OutError)
 	{
 		OutText.Reset();
 		OutError.Reset();
-		FString Text = FString::Printf(
-			TEXT("cirrova_snapshot_v1\nschema=%d\ncontract_family=%s\ncontract_version=%d\npreset=%d\ndrive_layout=%d\nuse_module_graph=%d\nuse_control_graph=%d\n"),
-			Snapshot.SchemaVersion,
-			*Snapshot.ContractFamily.ToString(),
-			Snapshot.ContractVersion,
-			static_cast<int32>(Snapshot.Preset),
-			static_cast<int32>(Snapshot.DriveLayout),
-			Snapshot.bUseModuleGraph ? 1 : 0,
-			Snapshot.bUseControlGraph ? 1 : 0);
-		Text += SerializeRolesAndBindings(Snapshot);
-		if (Snapshot.bUseModuleGraph || !IsDefinitionSnapshotEmptyGraph(Snapshot.ModuleGraph))
+		FString Text = TEXT("cirrova_snapshot\nsnapshot_version=3\n");
+		if (!IsDefinitionSnapshotEmptyGraph(Snapshot.ModuleGraph) || Snapshot.ModuleGraph.AssemblyId > 0)
 		{
 			FString GraphJson;
 			FString GraphError;
-			if (!Snapshot.ModuleGraph.ToJson(GraphJson, GraphError))
+			const CirrovaModuleGraph::FCirrovaModuleValidationResolver GraphResolver =
+				FCirrovaModuleCatalog::Get().MakeValidationResolver();
+			if (!Snapshot.ModuleGraph.ToJson(GraphJson, GraphError, &GraphResolver))
 			{
 				OutError = TEXT("module_graph: ") + GraphError;
 				return false;
@@ -953,21 +1609,17 @@ namespace CirrovaAuthoring
 		{
 			Text += TEXT("module_graph_begin\nnull\nmodule_graph_end\n");
 		}
-		if (Snapshot.bUseControlGraph)
+		FCirrovaAuthoringSnapshotExtJson Ext;
+		Ext.ModuleNodeOverrides = Snapshot.ModuleNodeOverrides;
+		Ext.InputContract = Snapshot.InputContract;
+		FString ExtJson;
+		if (!FJsonObjectConverter::UStructToJsonObjectString(
+			FCirrovaAuthoringSnapshotExtJson::StaticStruct(), &Ext, ExtJson, 0, 0, 0, nullptr, false))
 		{
-			FString ControlJson;
-			FString ControlError;
-			if (!Snapshot.ControlGraph.ToJson(ControlJson, ControlError))
-			{
-				OutError = TEXT("control_graph: ") + ControlError;
-				return false;
-			}
-			Text += TEXT("control_graph_begin\n") + ControlJson + TEXT("\ncontrol_graph_end\n");
+			OutError = TEXT("snapshot_ext: 无法序列化扩展字段。");
+			return false;
 		}
-		else
-		{
-			Text += TEXT("control_graph_begin\nnull\ncontrol_graph_end\n");
-		}
+		Text += TEXT("snapshot_ext_begin\n") + ExtJson + TEXT("\nsnapshot_ext_end\n");
 		OutText = MoveTemp(Text);
 		return true;
 	}
@@ -976,10 +1628,13 @@ namespace CirrovaAuthoring
 	{
 		OutJson.Reset();
 		OutError.Reset();
-		UCirrovaVehicleDefinition* Temp = NewObject<UCirrovaVehicleDefinition>(GetTransientPackage());
-		ApplySnapshotToDefinition(Snapshot, Temp);
+		FCirrovaAuthoringSnapshotJson Json;
+		Json.SnapshotVersion = 3;
+		Json.ModuleGraph = Snapshot.ModuleGraph;
+		Json.ModuleNodeOverrides = Snapshot.ModuleNodeOverrides;
+		Json.InputContract = Snapshot.InputContract;
 		if (!FJsonObjectConverter::UStructToJsonObjectString(
-			UCirrovaVehicleDefinition::StaticClass(), Temp, OutJson, 0, 0, 0, nullptr, false))
+			FCirrovaAuthoringSnapshotJson::StaticStruct(), &Json, OutJson, 0, 0, 0, nullptr, false))
 		{
 			OutError = TEXT("无法将定义规范快照序列化为 JSON。");
 			return false;
@@ -997,44 +1652,120 @@ namespace CirrovaAuthoring
 			OutError = TEXT("定义规范快照 JSON 解析失败。");
 			return false;
 		}
-		UCirrovaVehicleDefinition* Temp = NewObject<UCirrovaVehicleDefinition>(GetTransientPackage());
+		bool bHasVersionField = false;
+		bool bHasModuleGraphField = false;
+		bool bHasModuleNodeOverridesField = false;
+		bool bHasInputContractField = false;
+		bool bUnexpectedField = false;
+		FString UnexpectedFieldName;
+		bool bValidVersionNumber = false;
+		int32 SnapshotVersion = 0;
+		for (const TPair<FString, TSharedPtr<FJsonValue>>& Pair : JsonObject->Values)
+		{
+			if (Pair.Key.Equals(TEXT("snapshotVersion"), ESearchCase::IgnoreCase))
+			{
+				bHasVersionField = true;
+				double Number = 0.0;
+				if (Pair.Value.IsValid()
+					&& Pair.Value->TryGetNumber(Number)
+					&& FMath::IsFinite(Number)
+					&& Number == FMath::FloorToDouble(Number)
+					&& Number >= static_cast<double>(MIN_int32)
+					&& Number <= static_cast<double>(MAX_int32))
+				{
+					SnapshotVersion = static_cast<int32>(Number);
+					bValidVersionNumber = true;
+				}
+			}
+			else if (Pair.Key.Equals(TEXT("moduleGraph"), ESearchCase::IgnoreCase))
+			{
+				bHasModuleGraphField = true;
+			}
+			else if (Pair.Key.Equals(TEXT("moduleNodeOverrides"), ESearchCase::IgnoreCase))
+			{
+				bHasModuleNodeOverridesField = true;
+			}
+			else if (Pair.Key.Equals(TEXT("inputContract"), ESearchCase::IgnoreCase))
+			{
+				bHasInputContractField = true;
+			}
+			else if (!bUnexpectedField)
+			{
+				bUnexpectedField = true;
+				UnexpectedFieldName = Pair.Key;
+			}
+		}
+		if (bUnexpectedField)
+		{
+			OutError = FString::Printf(TEXT("定义规范快照 JSON 包含未知字段：%s。"), *UnexpectedFieldName);
+			return false;
+		}
+		if (!bHasVersionField || !bValidVersionNumber)
+		{
+			OutError = TEXT("不支持的定义规范快照版本：缺失或无效（需要 3）。");
+			return false;
+		}
+		if (SnapshotVersion != 3)
+		{
+			OutError = FString::Printf(
+				TEXT("不支持的定义规范快照版本：%d（需要 3）。"),
+				SnapshotVersion);
+			return false;
+		}
+		if (!bHasModuleGraphField || !bHasModuleNodeOverridesField || !bHasInputContractField)
+		{
+			OutError = TEXT("定义规范快照缺少必需字段（moduleGraph/moduleNodeOverrides/inputContract）。");
+			return false;
+		}
+		FCirrovaAuthoringSnapshotJson Parsed;
 		FText FailReason;
 		if (!FJsonObjectConverter::JsonObjectToUStruct(
-			JsonObject.ToSharedRef(), UCirrovaVehicleDefinition::StaticClass(), Temp, 0, 0, true, &FailReason))
+			JsonObject.ToSharedRef(), FCirrovaAuthoringSnapshotJson::StaticStruct(), &Parsed, 0, 0, true, &FailReason))
 		{
 			OutError = FailReason.IsEmpty()
 				? FString(TEXT("定义规范快照 JSON 反序列化失败。"))
 				: FailReason.ToString();
 			return false;
 		}
-		OutSnapshot = CaptureDefinitionSnapshot(Temp);
-		// JSON 转换器会标准化属性名大小写；按模块参数 schema 还原规范键名，保证规范数据重载不漂移。
-		const FCirrovaModuleRegistry& Registry = FCirrovaModuleRegistry::Get();
+		OutSnapshot = FCirrovaAuthoringSnapshot();
+		OutSnapshot.ModuleGraph = MoveTemp(Parsed.ModuleGraph);
+		OutSnapshot.ModuleNodeOverrides = MoveTemp(Parsed.ModuleNodeOverrides);
+		OutSnapshot.InputContract = MoveTemp(Parsed.InputContract);
+		// JSON 转换器会标准化属性名大小写；按模块定义/参数 schema 还原规范键名，保证规范数据重载不漂移。
 		for (FCirrovaGraphModule& Module : OutSnapshot.ModuleGraph.Modules)
 		{
-			FCirrovaModuleTypeDescriptor Descriptor;
-			if (!Registry.GetDescriptor(Module.TypeId, Descriptor)) { continue; }
-			TMap<FName, float> Normalized;
-			for (const TPair<FName, float>& Pair : Module.Parameters)
+			TArray<FName> SchemaNames;
+			FCirrovaResolvedModuleDefinition Resolved;
+			if (FCirrovaModuleCatalog::Get().ResolveByTypeId(Module.TypeId, Resolved))
+			{
+				for (const FCirrovaDefinitionParameterSchema& Schema : Resolved.Parameters)
+				{
+					SchemaNames.Add(Schema.Name);
+				}
+			}
+			else
+			{
+				FCirrovaModuleTypeDescriptor Descriptor;
+				if (FCirrovaModuleRegistry::Get().GetDescriptor(Module.TypeId, Descriptor))
+				{
+					for (const FCirrovaParameterSchema& Schema : Descriptor.Parameters)
+					{
+						SchemaNames.Add(Schema.Name);
+					}
+				}
+			}
+			if (SchemaNames.IsEmpty()) { continue; }
+			TMap<FName, FCirrovaParameterValue> Normalized;
+			for (const TPair<FName, FCirrovaParameterValue>& Pair : Module.Parameters)
 			{
 				FName Canonical = Pair.Key;
-				for (const FCirrovaParameterSchema& Schema : Descriptor.Parameters)
+				for (const FName SchemaName : SchemaNames)
 				{
-					if (Schema.Name == Pair.Key) { Canonical = Schema.Name; break; }
+					if (SchemaName == Pair.Key) { Canonical = SchemaName; break; }
 				}
 				Normalized.Add(Canonical, Pair.Value);
 			}
 			Module.Parameters = MoveTemp(Normalized);
-		}
-		for (FCirrovaControlGraphNode& Node : OutSnapshot.ControlGraph.Nodes)
-		{
-			TMap<FName, float> Normalized;
-			for (const TPair<FName, float>& Pair : Node.Parameters)
-			{
-				Normalized.Add(
-					CirrovaControlGraph::CanonicalParameterName(Node.Type, Node.Operation, Pair.Key), Pair.Value);
-			}
-			Node.Parameters = MoveTemp(Normalized);
 		}
 		return true;
 	}
@@ -1074,11 +1805,23 @@ namespace CirrovaAuthoring
 			if (Index < ProviderKeys.Num())
 			{
 				int64 StableId = -1;
+				bool bParsedProvider = false;
+				ECirrovaRoleProviderKind ExpectedKind = ECirrovaRoleProviderKind::Wheel;
 				if (ParsePrefixedStableId(ProviderKeys[Index], TEXT("Wheel."), StableId))
+				{
+					bParsedProvider = true;
+					ExpectedKind = ECirrovaRoleProviderKind::Wheel;
+				}
+				else if (ParsePrefixedStableId(ProviderKeys[Index], TEXT("Module."), StableId))
+				{
+					bParsedProvider = true;
+					ExpectedKind = ECirrovaRoleProviderKind::Module;
+				}
+				if (bParsedProvider)
 				{
 					for (const FCirrovaRoleProviderBinding& Binding : ProviderBindings)
 					{
-						if (Binding.ProviderKind == ECirrovaRoleProviderKind::Wheel && Binding.StableId == StableId)
+						if (Binding.ProviderKind == ExpectedKind && Binding.StableId == StableId)
 						{
 							Link.bProviderResolved = true;
 							Link.RoleName = Binding.RoleName;
@@ -1087,6 +1830,7 @@ namespace CirrovaAuthoring
 					}
 				}
 			}
+			ECirrovaRoleType DeclaredType = ECirrovaRoleType::Wheel;
 			if (!Link.RoleName.IsNone())
 			{
 				for (const FCirrovaRoleDeclaration& Declaration : RoleDeclarations)
@@ -1094,18 +1838,48 @@ namespace CirrovaAuthoring
 					if (Declaration.RoleName == Link.RoleName)
 					{
 						Link.bRoleDeclared = true;
+						DeclaredType = Declaration.Type;
 						break;
 					}
 				}
 			}
 			if (Link.bProviderResolved && Link.bRoleDeclared)
 			{
-				TArray<FString> Fields;
-				for (const FCirrovaRoleFieldDescriptor& Field : CirrovaRoleContract::GetWheelFieldDescriptors())
+				if (DeclaredType == ECirrovaRoleType::Wheel)
 				{
-					Fields.Add(FString::Printf(TEXT("%s(%s)"), *DescribeRoleFieldName(Field.Field), *DescribeRoleUnit(Field.Unit)));
+					TArray<FString> Fields;
+					for (const FCirrovaRoleFieldDescriptor& Field : CirrovaRoleContract::GetWheelFieldDescriptors())
+					{
+						Fields.Add(FString::Printf(TEXT("%s(%s)"), *DescribeRoleFieldName(Field.Field), *DescribeRoleUnit(Field.Unit)));
+					}
+					Link.FieldAvailability = TEXT("字段可用：") + FString::Join(Fields, TEXT(", "));
 				}
-				Link.FieldAvailability = TEXT("字段可用：") + FString::Join(Fields, TEXT(", "));
+				else
+				{
+					const FCirrovaRoleTypeDescriptor* RoleType = CirrovaRoleContract::FindRoleTypeDescriptor(DeclaredType);
+					const TArray<FCirrovaRoleFieldInfo>& FieldInfos = CirrovaRoleContract::GetRoleFieldInfos(DeclaredType);
+					if (!RoleType)
+					{
+						Link.FieldAvailability = TEXT("字段不可用：角色类型未注册");
+					}
+					else if (RoleType->bDynamicFields)
+					{
+						Link.FieldAvailability = TEXT("字段可用：由模块输出键动态决定");
+					}
+					else if (FieldInfos.IsEmpty())
+					{
+						Link.FieldAvailability = TEXT("字段可用：无声明字段");
+					}
+					else
+					{
+						TArray<FString> Fields;
+						for (const FCirrovaRoleFieldInfo& Field : FieldInfos)
+						{
+							Fields.Add(FString::Printf(TEXT("%s(%s)"), *Field.Name.ToString(), *DescribeRoleUnit(Field.Unit)));
+						}
+						Link.FieldAvailability = TEXT("字段可用：") + FString::Join(Fields, TEXT(", "));
+					}
+				}
 			}
 			else
 			{
@@ -1129,23 +1903,12 @@ namespace CirrovaAuthoring
 
 	FString BuildInspectionText(
 		const FCirrovaAuthoringSnapshot& Snapshot,
-		const TArray<FName>& HostAnchors,
 		const int32 AdoptedRevision,
 		const TArray<FString>& ConsumerTargets
 	)
 	{
 		FString Text = FString::Printf(TEXT("采用修订：%d\n"), AdoptedRevision);
-		FCirrovaModuleGraphValidationResult Validation;
-		const bool bSkipEmptyGraph = !Snapshot.bUseModuleGraph
-			&& IsDefinitionSnapshotEmptyGraph(Snapshot.ModuleGraph);
-		if (bSkipEmptyGraph)
-		{
-			Validation.bValid = true;
-		}
-		else
-		{
-			Validation = ValidateModuleGraphForHost(Snapshot.ModuleGraph, HostAnchors);
-		}
+		const FCirrovaModuleGraphValidationResult Validation = ValidateModuleGraphForHost(Snapshot.ModuleGraph);
 		Text += FString::Printf(TEXT("图校验：%s（预览编译修订：%llu）\n"),
 			Validation.bValid ? TEXT("通过") : TEXT("失败"), Validation.PreviewRevision);
 		TMap<int64, FString> ModeTexts;
@@ -1180,16 +1943,46 @@ namespace CirrovaAuthoring
 				Text += FString::Join(Fields, TEXT("; ")) + TEXT("\n");
 			}
 		}
-		TArray<FString> ProviderKeys;
-		for (const FCirrovaRoleProviderBinding& Binding : Snapshot.RoleProviderBindings)
+		TArray<FCirrovaRoleDeclaration> DerivedDeclarations;
+		TArray<FCirrovaRoleProviderBinding> DerivedBindings;
+		for (const FCirrovaGraphModule& Module : Snapshot.ModuleGraph.Modules)
 		{
-			if (Binding.ProviderKind == ECirrovaRoleProviderKind::Wheel && Binding.StableId >= 0)
+			if (!Module.bEnabled) { continue; }
+			FCirrovaResolvedModuleDefinition Resolved;
+			FString ResolveError;
+			if (!ResolveSnapshotModuleDefinition(Snapshot, Module, Resolved, ResolveError)) { continue; }
+			for (const auto& Slot : Resolved.RoleSlots)
+			{
+				if (Slot.SlotName.IsNone()) { continue; }
+				const FName RoleName = GetEffectiveModuleRoleName(Module, Slot.SlotName);
+				FCirrovaRoleDeclaration Declaration;
+				Declaration.RoleName = RoleName;
+				Declaration.Type = Slot.RoleType;
+				DerivedDeclarations.Add(Declaration);
+				FCirrovaRoleProviderBinding Binding;
+				Binding.RoleName = RoleName;
+				Binding.ProviderKind = Slot.RoleType == ECirrovaRoleType::Wheel
+					? ECirrovaRoleProviderKind::Wheel
+					: ECirrovaRoleProviderKind::Module;
+				Binding.StableId = Module.StableId;
+				DerivedBindings.Add(Binding);
+			}
+		}
+		TArray<FString> ProviderKeys;
+		for (const FCirrovaRoleProviderBinding& Binding : DerivedBindings)
+		{
+			if (Binding.StableId < 0) { continue; }
+			if (Binding.ProviderKind == ECirrovaRoleProviderKind::Wheel)
 			{
 				ProviderKeys.Add(FString::Printf(TEXT("Wheel.%lld"), Binding.StableId));
 			}
+			else if (Binding.ProviderKind == ECirrovaRoleProviderKind::Module)
+			{
+				ProviderKeys.Add(FString::Printf(TEXT("Module.%lld"), Binding.StableId));
+			}
 		}
 		const TArray<FCirrovaRoleLinkInfo> Links = BuildRoleLinks(
-			Snapshot.RoleDeclarations, Snapshot.RoleProviderBindings,
+			DerivedDeclarations, DerivedBindings,
 			ProviderKeys, ConsumerTargets, ConsumerTargets.Num());
 		for (const FCirrovaRoleLinkInfo& Link : Links)
 		{
@@ -1204,22 +1997,13 @@ namespace CirrovaAuthoring
 
 	FCirrovaAuthoringSession::FCirrovaAuthoringSession()
 	{
-		Snapshot.SchemaVersion = 1;
-		Snapshot.ContractFamily = FName(TEXT("Cirrova.Default"));
-		Snapshot.ContractVersion = 1;
-		Snapshot.bUseModuleGraph = true;
-		Snapshot.ModuleGraph.SchemaVersion = CirrovaModuleGraph::SchemaVersion;
 		Snapshot.ModuleGraph.AssemblyId = 1;
-		Snapshot.ControlGraph.SchemaVersion = CirrovaControlGraph::SchemaVersion;
-		HostAnchors = GetStandardHostAnchors();
 	}
 
 	void FCirrovaAuthoringSession::InitializeFromSnapshot(const FCirrovaAuthoringSnapshot& InSnapshot)
 	{
 		Snapshot = InSnapshot;
-		Snapshot.ModuleGraph.SchemaVersion = CirrovaModuleGraph::SchemaVersion;
 		if (Snapshot.ModuleGraph.AssemblyId <= 0) { Snapshot.ModuleGraph.AssemblyId = 1; }
-		if (Snapshot.ControlGraph.SchemaVersion < 0) { Snapshot.ControlGraph.SchemaVersion = CirrovaControlGraph::SchemaVersion; }
 		LastDiagnostics.Reset();
 		Clipboard = FClipboard();
 		ClearHistory();
@@ -1230,16 +2014,27 @@ namespace CirrovaAuthoring
 		InitializeFromSnapshot(CaptureDefinitionSnapshot(Definition));
 	}
 
+	void FCirrovaAuthoringSession::InitializeFromDefinitionPreservingClipboard(const UCirrovaVehicleDefinition* Definition)
+	{
+		FClipboard SavedClipboard = MoveTemp(Clipboard);
+		InitializeFromDefinition(Definition);
+		Clipboard = MoveTemp(SavedClipboard);
+	}
+
 	FCirrovaModuleGraphValidationResult FCirrovaAuthoringSession::ValidateGraph() const
 	{
-		return ValidateModuleGraphForHost(Snapshot.ModuleGraph, HostAnchors);
+		return ValidateModuleGraphForHost(Snapshot.ModuleGraph);
+	}
+
+	FCirrovaDefinitionEditorValidation FCirrovaAuthoringSession::ValidateAll() const
+	{
+		return ValidateDefinitionForEditor(Snapshot);
 	}
 
 	int64 FCirrovaAuthoringSession::NextNodeId() const
 	{
 		int64 MaxId = 0;
 		for (const FCirrovaGraphSource& Source : Snapshot.ModuleGraph.Sources) { MaxId = FMath::Max(MaxId, Source.StableId); }
-		for (const FCirrovaGraphAnchor& Anchor : Snapshot.ModuleGraph.Anchors) { MaxId = FMath::Max(MaxId, Anchor.StableId); }
 		for (const FCirrovaGraphModule& Module : Snapshot.ModuleGraph.Modules) { MaxId = FMath::Max(MaxId, Module.StableId); }
 		return MaxId + 1;
 	}
@@ -1254,7 +2049,6 @@ namespace CirrovaAuthoring
 	bool FCirrovaAuthoringSession::NodeExists(const int64 NodeId) const
 	{
 		if (Snapshot.ModuleGraph.Sources.ContainsByPredicate([NodeId](const FCirrovaGraphSource& S) { return S.StableId == NodeId; })) { return true; }
-		if (Snapshot.ModuleGraph.Anchors.ContainsByPredicate([NodeId](const FCirrovaGraphAnchor& A) { return A.StableId == NodeId; })) { return true; }
 		return Snapshot.ModuleGraph.Modules.ContainsByPredicate([NodeId](const FCirrovaGraphModule& M) { return M.StableId == NodeId; });
 	}
 
@@ -1271,7 +2065,17 @@ namespace CirrovaAuthoring
 		FCirrovaModuleGraphValidationResult& OutValidation
 	) const
 	{
-		OutValidation = ValidateModuleGraphForHost(Candidate.ModuleGraph, HostAnchors);
+		OutValidation = ValidateModuleGraphForHost(Candidate.ModuleGraph);
+		TArray<FCirrovaAuthoringDiagnostic> ExtensionDiagnostics;
+		ValidateSnapshotExtensions(Candidate, ExtensionDiagnostics);
+		if (!ExtensionDiagnostics.IsEmpty())
+		{
+			OutValidation.Diagnostics.Append(MoveTemp(ExtensionDiagnostics));
+			if (Diagnostics::HasError(OutValidation.Diagnostics))
+			{
+				OutValidation.bValid = false;
+			}
+		}
 		return OutValidation.bValid;
 	}
 
@@ -1286,9 +2090,12 @@ namespace CirrovaAuthoring
 			LastDiagnostics = Validation.Diagnostics;
 			return false;
 		}
-		UndoStack.Add(Snapshot);
-		if (UndoStack.Num() > 64) { UndoStack.RemoveAt(0); }
-		RedoStack.Reset();
+		if (bTrackHistory)
+		{
+			UndoStack.Add(Snapshot);
+			if (UndoStack.Num() > 64) { UndoStack.RemoveAt(0); }
+			RedoStack.Reset();
+		}
 		Snapshot = Candidate;
 		if (Snapshot.ModuleGraph.AssemblyId <= 0) { Snapshot.ModuleGraph.AssemblyId = 1; }
 		LastDiagnostics = bRequireValid ? Validation.Diagnostics : TArray<FCirrovaAuthoringDiagnostic>();
@@ -1300,58 +2107,42 @@ namespace CirrovaAuthoring
 		LastDiagnostics = Validation.Diagnostics;
 	}
 
-	bool FCirrovaAuthoringSession::CreateSource(const FName Channel, const int64 PreferredId)
+	bool FCirrovaAuthoringSession::CreateSource(const FName Channel, const int64 PreferredId, int64* OutCreatedId)
 	{
+		if (OutCreatedId) { *OutCreatedId = 0; }
 		if (Channel.IsNone())
 		{
-			LastDiagnostics = { Diagnostics::MakeError(FName(TEXT("Graph.SourceInvalid")), TEXT("控制源通道名不能为空。")) };
+			LastDiagnostics = { Diagnostics::MakeError(FName(TEXT("Graph.SourceInvalid")), TEXT("输入源通道名不能为空。")) };
 			return false;
 		}
 		if (Snapshot.ModuleGraph.Sources.ContainsByPredicate([Channel](const FCirrovaGraphSource& Source) { return Source.Channel == Channel; }))
 		{
-			LastDiagnostics = { Diagnostics::MakeError(FName(TEXT("Graph.SourceInvalid")), TEXT("控制源通道名已存在。")) };
+			LastDiagnostics = { Diagnostics::MakeError(FName(TEXT("Graph.SourceInvalid")), TEXT("输入源通道名已存在。")) };
 			return false;
 		}
 		FCirrovaAuthoringSnapshot Candidate = Snapshot;
 		FCirrovaGraphSource& Source = Candidate.ModuleGraph.Sources.AddDefaulted_GetRef();
-		Source.StableId = PreferredId > 0 ? PreferredId : Snapshot.ModuleGraph.Modules.Num() + Snapshot.ModuleGraph.Anchors.Num() + Snapshot.ModuleGraph.Sources.Num() + 1;
+		Source.StableId = PreferredId > 0 ? PreferredId : Snapshot.ModuleGraph.Modules.Num() + Snapshot.ModuleGraph.Sources.Num() + 1;
 		if (NodeExists(Source.StableId) || Candidate.ModuleGraph.Sources.ContainsByPredicate([&Source](const FCirrovaGraphSource& S) { return S.StableId == Source.StableId && &S != &Source; }))
 		{
 			Source.StableId = FMath::Max(NextNodeId(), Source.StableId + 1);
 		}
 		Source.Channel = Channel;
-		Candidate.bUseModuleGraph = true;
-		return CommitCandidate(Candidate, false);
+		if (!CommitCandidate(Candidate, false)) { return false; }
+		if (OutCreatedId) { *OutCreatedId = Source.StableId; }
+		return true;
 	}
 
-	bool FCirrovaAuthoringSession::CreateAnchor(const FName AnchorName, const int64 PreferredId)
+	bool FCirrovaAuthoringSession::CreateModule(
+		const FName TypeId,
+		const int64 PreferredId,
+		const FTransform& LocalTransform,
+		int64* OutCreatedId
+	)
 	{
-		if (AnchorName.IsNone())
-		{
-			LastDiagnostics = { Diagnostics::MakeError(FName(TEXT("Graph.AnchorInvalid")), TEXT("锚点名不能为空。")) };
-			return false;
-		}
-		if (Snapshot.ModuleGraph.Anchors.ContainsByPredicate([AnchorName](const FCirrovaGraphAnchor& Anchor) { return Anchor.Anchor == AnchorName; }))
-		{
-			LastDiagnostics = { Diagnostics::MakeError(FName(TEXT("Graph.AnchorInvalid")), TEXT("锚点名已存在。")) };
-			return false;
-		}
-		FCirrovaAuthoringSnapshot Candidate = Snapshot;
-		FCirrovaGraphAnchor& Anchor = Candidate.ModuleGraph.Anchors.AddDefaulted_GetRef();
-		Anchor.StableId = PreferredId > 0 ? PreferredId : FMath::Max(NextNodeId(), 1LL);
-		if (NodeExists(Anchor.StableId) || Candidate.ModuleGraph.Anchors.ContainsByPredicate([&Anchor](const FCirrovaGraphAnchor& A) { return A.StableId == Anchor.StableId && &A != &Anchor; }))
-		{
-			Anchor.StableId = FMath::Max(NextNodeId(), Anchor.StableId + 1);
-		}
-		Anchor.Anchor = AnchorName;
-		Candidate.bUseModuleGraph = true;
-		return CommitCandidate(Candidate, false);
-	}
-
-	bool FCirrovaAuthoringSession::CreateModule(const FName TypeId, const int64 PreferredId, const FTransform& LocalTransform)
-	{
-		FCirrovaModuleTypeDescriptor Descriptor;
-		if (!FCirrovaModuleRegistry::Get().GetDescriptor(TypeId, Descriptor))
+		if (OutCreatedId) { *OutCreatedId = 0; }
+		FCirrovaResolvedModuleDefinition Resolved;
+		if (!FCirrovaModuleCatalog::Get().ResolveByTypeId(TypeId, Resolved))
 		{
 			LastDiagnostics = { Diagnostics::MakeError(FName(TEXT("Module.UnknownType")),
 				FString::Printf(TEXT("模块类型 %s 未注册。"), *TypeId.ToString())) };
@@ -1365,11 +2156,11 @@ namespace CirrovaAuthoring
 			Module.StableId = FMath::Max(NextNodeId(), Module.StableId + 1);
 		}
 		Module.TypeId = TypeId;
-		Module.TypeVersion = CirrovaModuleGraph::EffectorTypeVersion;
 		Module.bEnabled = true;
 		Module.LocalTransform = LocalTransform;
-		Candidate.bUseModuleGraph = true;
-		return CommitCandidate(Candidate, false);
+		if (!CommitCandidate(Candidate, false)) { return false; }
+		if (OutCreatedId) { *OutCreatedId = Module.StableId; }
+		return true;
 	}
 
 	bool FCirrovaAuthoringSession::CreateEdge(
@@ -1377,9 +2168,11 @@ namespace CirrovaAuthoring
 		const FName SourcePort,
 		const int64 TargetNodeId,
 		const FName TargetPort,
-		const int64 PreferredId
+		const int64 PreferredId,
+		int64* OutCreatedId
 	)
 	{
+		if (OutCreatedId) { *OutCreatedId = 0; }
 		FCirrovaAuthoringSnapshot Candidate = Snapshot;
 		FCirrovaGraphEdge& Edge = Candidate.ModuleGraph.Edges.AddDefaulted_GetRef();
 		Edge.StableId = PreferredId > 0 ? PreferredId : NextEdgeId();
@@ -1388,15 +2181,12 @@ namespace CirrovaAuthoring
 			Edge.StableId = NextEdgeId() + 1;
 		}
 		Edge.Source.NodeId = SourceNodeId;
-		const bool bAnchorSource = Candidate.ModuleGraph.Anchors.ContainsByPredicate(
-			[SourceNodeId](const FCirrovaGraphAnchor& Anchor) { return Anchor.StableId == SourceNodeId; });
-		Edge.Source.Port = SourcePort.IsNone()
-			? (bAnchorSource ? CirrovaModuleGraph::ShaftPort : CirrovaModuleGraph::SourcePort)
-			: SourcePort;
+		Edge.Source.Port = SourcePort.IsNone() ? CirrovaModuleGraph::SourcePort : SourcePort;
 		Edge.Target.NodeId = TargetNodeId;
 		Edge.Target.Port = TargetPort;
-		Candidate.bUseModuleGraph = true;
-		return CommitCandidate(Candidate, true);
+		if (!CommitCandidate(Candidate, true)) { return false; }
+		if (OutCreatedId) { *OutCreatedId = Edge.StableId; }
+		return true;
 	}
 
 	bool FCirrovaAuthoringSession::DeleteNode(const int64 NodeId)
@@ -1404,10 +2194,9 @@ namespace CirrovaAuthoring
 		if (!NodeExists(NodeId)) { return false; }
 		FCirrovaAuthoringSnapshot Candidate = Snapshot;
 		Candidate.ModuleGraph.Sources.RemoveAll([NodeId](const FCirrovaGraphSource& S) { return S.StableId == NodeId; });
-		Candidate.ModuleGraph.Anchors.RemoveAll([NodeId](const FCirrovaGraphAnchor& A) { return A.StableId == NodeId; });
 		Candidate.ModuleGraph.Modules.RemoveAll([NodeId](const FCirrovaGraphModule& M) { return M.StableId == NodeId; });
 		Candidate.ModuleGraph.Edges.RemoveAll([NodeId](const FCirrovaGraphEdge& E) { return E.Source.NodeId == NodeId || E.Target.NodeId == NodeId; });
-		Candidate.bUseModuleGraph = true;
+		Candidate.ModuleNodeOverrides.RemoveAll([NodeId](const FCirrovaModuleNodeOverride& Override) { return Override.ModuleStableId == NodeId; });
 		return CommitCandidate(Candidate, false);
 	}
 
@@ -1416,7 +2205,6 @@ namespace CirrovaAuthoring
 		if (!Snapshot.ModuleGraph.Edges.ContainsByPredicate([EdgeId](const FCirrovaGraphEdge& E) { return E.StableId == EdgeId; })) { return false; }
 		FCirrovaAuthoringSnapshot Candidate = Snapshot;
 		Candidate.ModuleGraph.Edges.RemoveAll([EdgeId](const FCirrovaGraphEdge& E) { return E.StableId == EdgeId; });
-		Candidate.bUseModuleGraph = true;
 		return CommitCandidate(Candidate, false);
 	}
 
@@ -1436,8 +2224,533 @@ namespace CirrovaAuthoring
 		Edge.Source.Port = NewSourcePort;
 		Edge.Target.NodeId = NewTargetNodeId;
 		Edge.Target.Port = NewTargetPort;
-		Candidate.bUseModuleGraph = true;
 		return CommitCandidate(Candidate, true);
+	}
+
+	bool FCirrovaAuthoringSession::SetSourceChannel(const int64 SourceId, const FName Channel)
+	{
+		const int32 SourceIndex = Snapshot.ModuleGraph.Sources.IndexOfByPredicate(
+			[SourceId](const FCirrovaGraphSource& Source) { return Source.StableId == SourceId; });
+		if (SourceIndex == INDEX_NONE)
+		{
+			LastDiagnostics = { Diagnostics::MakeError(FName(TEXT("Graph.SourceNotFound")),
+				FString::Printf(TEXT("输入源节点 %lld 不存在。"), SourceId)) };
+			return false;
+		}
+		if (Channel.IsNone())
+		{
+			LastDiagnostics = { Diagnostics::MakeError(FName(TEXT("Graph.SourceInvalid")), TEXT("输入源通道名不能为空。")) };
+			return false;
+		}
+		if (Snapshot.ModuleGraph.Sources.ContainsByPredicate([SourceId, Channel](const FCirrovaGraphSource& Source)
+		{
+			return Source.StableId != SourceId && Source.Channel == Channel;
+		}))
+		{
+			LastDiagnostics = { Diagnostics::MakeError(FName(TEXT("Graph.SourceInvalid")), TEXT("输入源通道名已存在。")) };
+			return false;
+		}
+		FCirrovaAuthoringSnapshot Candidate = Snapshot;
+		Candidate.ModuleGraph.Sources[SourceIndex].Channel = Channel;
+		return CommitCandidate(Candidate, false);
+	}
+
+	bool FCirrovaAuthoringSession::SetModuleEnabled(const int64 ModuleId, const bool bEnabled)
+	{
+		const int32 ModuleIndex = Snapshot.ModuleGraph.Modules.IndexOfByPredicate(
+			[ModuleId](const FCirrovaGraphModule& Module) { return Module.StableId == ModuleId; });
+		if (ModuleIndex == INDEX_NONE)
+		{
+			LastDiagnostics = { Diagnostics::MakeError(FName(TEXT("Module.NotFound")),
+				FString::Printf(TEXT("模块节点 %lld 不存在。"), ModuleId)) };
+			return false;
+		}
+		FCirrovaAuthoringSnapshot Candidate = Snapshot;
+		Candidate.ModuleGraph.Modules[ModuleIndex].bEnabled = bEnabled;
+		return CommitCandidate(Candidate, false);
+	}
+
+	bool FCirrovaAuthoringSession::SetModuleTransform(const int64 ModuleId, const FTransform& LocalTransform)
+	{
+		const int32 ModuleIndex = Snapshot.ModuleGraph.Modules.IndexOfByPredicate(
+			[ModuleId](const FCirrovaGraphModule& Module) { return Module.StableId == ModuleId; });
+		if (ModuleIndex == INDEX_NONE)
+		{
+			LastDiagnostics = { Diagnostics::MakeError(FName(TEXT("Module.NotFound")),
+				FString::Printf(TEXT("模块节点 %lld 不存在。"), ModuleId)) };
+			return false;
+		}
+		if (!IsFiniteAuthoringTransform(LocalTransform))
+		{
+			FCirrovaAuthoringDiagnostic Diagnostic = Diagnostics::MakeError(FName(TEXT("Module.TransformInvalid")),
+				TEXT("模块本地变换包含非有限分量。"));
+			Diagnostic.NodeId = ModuleId;
+			LastDiagnostics = { Diagnostic };
+			return false;
+		}
+		FCirrovaAuthoringSnapshot Candidate = Snapshot;
+		Candidate.ModuleGraph.Modules[ModuleIndex].LocalTransform = LocalTransform;
+		return CommitCandidate(Candidate, false);
+	}
+
+	bool FCirrovaAuthoringSession::SetModuleParameter(const int64 ModuleId, const FName Parameter, const float Value)
+	{
+		return SetModuleTypedParameter(ModuleId, Parameter, FCirrovaParameterValue(Value));
+	}
+
+	bool FCirrovaAuthoringSession::SetModuleTypedParameter(
+		const int64 ModuleId,
+		const FName Parameter,
+		const FCirrovaParameterValue& Value
+	)
+	{
+		const int32 ModuleIndex = FindModuleIndex(Snapshot.ModuleGraph, ModuleId);
+		if (ModuleIndex == INDEX_NONE)
+		{
+			LastDiagnostics = { Diagnostics::MakeError(FName(TEXT("Module.NotFound")),
+				FString::Printf(TEXT("模块节点 %lld 不存在。"), ModuleId)) };
+			return false;
+		}
+		const FCirrovaGraphModule& Module = Snapshot.ModuleGraph.Modules[ModuleIndex];
+		if (Parameter.IsNone() || !Value.IsFinite())
+		{
+			FCirrovaAuthoringDiagnostic Diagnostic = Diagnostics::MakeError(FName(TEXT("Module.ParameterInvalid")),
+				TEXT("模块参数名无效或参数值非有限。"));
+			Diagnostic.NodeId = ModuleId;
+			LastDiagnostics = { Diagnostic };
+			return false;
+		}
+		FCirrovaResolvedModuleDefinition Resolved;
+		FString ResolveError;
+		const FCirrovaModuleNodeOverride* NodeOverride = Snapshot.ModuleNodeOverrides.FindByPredicate(
+			[ModuleId](const FCirrovaModuleNodeOverride& Candidate)
+			{
+				return Candidate.ModuleStableId == ModuleId;
+			});
+		const bool bHasExplicitDefinition = NodeOverride
+			&& (!NodeOverride->Definition.AssetPath.IsNull() || !NodeOverride->Definition.ClassPath.IsNull());
+		const bool bResolved = bHasExplicitDefinition
+			? FCirrovaModuleCatalog::Get().ResolveEffectiveDefinition(
+				NodeOverride->Definition, Module.TypeId, Resolved, &ResolveError)
+			: FCirrovaModuleCatalog::Get().ResolveByTypeId(Module.TypeId, Resolved, &ResolveError);
+		if (!bResolved)
+		{
+			FCirrovaAuthoringDiagnostic Diagnostic = Diagnostics::MakeError(FName(TEXT("Module.ParameterInvalid")),
+				ResolveError.IsEmpty()
+					? FString::Printf(TEXT("模块类型 %s 无法解析定义。"), *Module.TypeId.ToString())
+					: ResolveError);
+			Diagnostic.NodeId = ModuleId;
+			LastDiagnostics = { Diagnostic };
+			return false;
+		}
+		TMap<FName, FCirrovaParameterValue> Merged = Module.Parameters;
+		Merged.Add(Parameter, Value);
+		FString Error;
+		if (!CirrovaModuleDefinitionValidation::ValidateParameterOverrides(Resolved.Parameters, Merged, Error))
+		{
+			FCirrovaAuthoringDiagnostic Diagnostic = Diagnostics::MakeError(FName(TEXT("Module.ParameterInvalid")),
+				Error.IsEmpty() ? TEXT("模块参数不符合 schema。") : Error);
+			Diagnostic.NodeId = ModuleId;
+			LastDiagnostics = { Diagnostic };
+			return false;
+		}
+		FCirrovaAuthoringSnapshot Candidate = Snapshot;
+		Candidate.ModuleGraph.Modules[ModuleIndex].Parameters = MoveTemp(Merged);
+		return CommitCandidate(Candidate, false);
+	}
+
+	bool FCirrovaAuthoringSession::SetModuleNodeDefinition(
+		const int64 ModuleId,
+		const FCirrovaModuleDefinitionRef& Definition
+	)
+	{
+		const int32 ModuleIndex = FindModuleIndex(Snapshot.ModuleGraph, ModuleId);
+		if (ModuleIndex == INDEX_NONE)
+		{
+			LastDiagnostics = { Diagnostics::MakeError(FName(TEXT("Module.NotFound")),
+				FString::Printf(TEXT("模块节点 %lld 不存在。"), ModuleId)) };
+			return false;
+		}
+		const FName ModuleTypeId = Snapshot.ModuleGraph.Modules[ModuleIndex].TypeId;
+		const bool bHasDefinitionRef = !Definition.AssetPath.IsNull() || !Definition.ClassPath.IsNull();
+		FCirrovaResolvedModuleDefinition Resolved;
+		if (bHasDefinitionRef)
+		{
+			FString ResolveError;
+			if (!FCirrovaModuleCatalog::Get().ResolveEffectiveDefinition(Definition, ModuleTypeId, Resolved, &ResolveError))
+			{
+				FCirrovaAuthoringDiagnostic Diagnostic = Diagnostics::MakeError(FName(TEXT("Module.DefinitionMissing")),
+					ResolveError.IsEmpty() ? TEXT("模块节点覆盖定义无法解析。") : ResolveError);
+				Diagnostic.NodeId = ModuleId;
+				LastDiagnostics = { Diagnostic };
+				return false;
+			}
+			if (Resolved.TypeId != ModuleTypeId)
+			{
+				FCirrovaAuthoringDiagnostic Diagnostic = Diagnostics::MakeError(FName(TEXT("Module.DefinitionTypeMismatch")),
+					FString::Printf(TEXT("模块 %lld 的类型 %s 与覆盖定义类型 %s 不一致。"),
+						ModuleId, *ModuleTypeId.ToString(), *Resolved.TypeId.ToString()));
+				Diagnostic.NodeId = ModuleId;
+				Diagnostic.Expected = ModuleTypeId.ToString();
+				Diagnostic.Actual = Resolved.TypeId.ToString();
+				LastDiagnostics = { Diagnostic };
+				return false;
+			}
+			FString ParameterError;
+			if (!CirrovaModuleDefinitionValidation::ValidateParameterOverrides(
+				Resolved.Parameters, Snapshot.ModuleGraph.Modules[ModuleIndex].Parameters, ParameterError))
+			{
+				FCirrovaAuthoringDiagnostic Diagnostic = Diagnostics::MakeError(FName(TEXT("Module.ParameterInvalid")),
+					ParameterError.IsEmpty() ? TEXT("模块参数不符合覆盖定义 schema。") : ParameterError);
+				Diagnostic.NodeId = ModuleId;
+				LastDiagnostics = { Diagnostic };
+				return false;
+			}
+		}
+		FCirrovaAuthoringSnapshot Candidate = Snapshot;
+		int32 OverrideIndex = Candidate.ModuleNodeOverrides.IndexOfByPredicate(
+			[ModuleId](const FCirrovaModuleNodeOverride& Entry) { return Entry.ModuleStableId == ModuleId; });
+		if (OverrideIndex == INDEX_NONE)
+		{
+			FCirrovaModuleNodeOverride& Entry = Candidate.ModuleNodeOverrides.AddDefaulted_GetRef();
+			Entry.ModuleStableId = ModuleId;
+			OverrideIndex = Candidate.ModuleNodeOverrides.Num() - 1;
+		}
+		Candidate.ModuleNodeOverrides[OverrideIndex].Definition = Definition;
+		RemoveEmptyModuleNodeOverride(Candidate.ModuleNodeOverrides, OverrideIndex);
+		return CommitCandidate(Candidate, false);
+	}
+
+	bool FCirrovaAuthoringSession::SetModuleRoleName(
+		const int64 ModuleId,
+		const FName SlotName,
+		const FName RoleName
+	)
+	{
+		const int32 ModuleIndex = FindModuleIndex(Snapshot.ModuleGraph, ModuleId);
+		if (ModuleIndex == INDEX_NONE)
+		{
+			LastDiagnostics = { Diagnostics::MakeError(FName(TEXT("Module.NotFound")),
+				FString::Printf(TEXT("模块节点 %lld 不存在。"), ModuleId)) };
+			return false;
+		}
+		if (!IsValidControlName(SlotName))
+		{
+			FCirrovaAuthoringDiagnostic Diagnostic = Diagnostics::MakeError(FName(TEXT("Role.SlotInvalid")),
+				FString::Printf(TEXT("模块 %lld 的角色槽名 %s 无效。"), ModuleId, *SlotName.ToString()));
+			Diagnostic.NodeId = ModuleId;
+			Diagnostic.Expected = TEXT("模块定义声明的角色槽名");
+			Diagnostic.Actual = SlotName.ToString();
+			LastDiagnostics = { Diagnostic };
+			return false;
+		}
+		FCirrovaAuthoringSnapshot Candidate = Snapshot;
+		FCirrovaGraphModule& Module = Candidate.ModuleGraph.Modules[ModuleIndex];
+		const int32 BindingIndex = Module.RoleBindings.IndexOfByPredicate(
+			[SlotName](const FCirrovaModuleRoleBinding& Binding) { return Binding.SlotName == SlotName; });
+		if (RoleName.IsNone())
+		{
+			if (BindingIndex == INDEX_NONE)
+			{
+				LastDiagnostics.Reset();
+				return true;
+			}
+			Module.RoleBindings.RemoveAt(BindingIndex);
+			return CommitCandidate(Candidate, false);
+		}
+		if (BindingIndex != INDEX_NONE && Module.RoleBindings[BindingIndex].RoleName == RoleName)
+		{
+			LastDiagnostics.Reset();
+			return true;
+		}
+		if (!IsValidControlName(RoleName))
+		{
+			FCirrovaAuthoringDiagnostic Diagnostic = Diagnostics::MakeError(FName(TEXT("Role.NameInvalid")),
+				FString::Printf(TEXT("模块 %lld 的角色名 %s 无效。"), ModuleId, *RoleName.ToString()));
+			Diagnostic.NodeId = ModuleId;
+			Diagnostic.RoleName = RoleName;
+			Diagnostic.Expected = TEXT("非空、无空白且唯一的角色名");
+			Diagnostic.Actual = RoleName.ToString();
+			LastDiagnostics = { Diagnostic };
+			return false;
+		}
+		FCirrovaResolvedModuleDefinition Resolved;
+		FString ResolveError;
+		if (!ResolveSnapshotModuleDefinition(Snapshot, Snapshot.ModuleGraph.Modules[ModuleIndex], Resolved, ResolveError))
+		{
+			FCirrovaAuthoringDiagnostic Diagnostic = Diagnostics::MakeError(FName(TEXT("Module.DefinitionMissing")),
+				ResolveError.IsEmpty()
+					? FString::Printf(TEXT("模块类型 %s 无法解析定义。"), *Snapshot.ModuleGraph.Modules[ModuleIndex].TypeId.ToString())
+					: ResolveError);
+			Diagnostic.NodeId = ModuleId;
+			LastDiagnostics = { Diagnostic };
+			return false;
+		}
+		bool bSlotExists = false;
+		for (const auto& Slot : Resolved.RoleSlots)
+		{
+			if (Slot.SlotName == SlotName) { bSlotExists = true; break; }
+		}
+		if (!bSlotExists)
+		{
+			FCirrovaAuthoringDiagnostic Diagnostic = Diagnostics::MakeError(FName(TEXT("Role.SlotUnknown")),
+				FString::Printf(TEXT("模块 %lld 的角色槽 %s 不在定义角色槽中。"), ModuleId, *SlotName.ToString()));
+			Diagnostic.NodeId = ModuleId;
+			Diagnostic.RoleName = RoleName;
+			Diagnostic.Expected = TEXT("模块定义声明的角色槽");
+			Diagnostic.Actual = SlotName.ToString();
+			LastDiagnostics = { Diagnostic };
+			return false;
+		}
+		if (BindingIndex != INDEX_NONE)
+		{
+			Module.RoleBindings[BindingIndex].RoleName = RoleName;
+		}
+		else
+		{
+			FCirrovaModuleRoleBinding& Binding = Module.RoleBindings.AddDefaulted_GetRef();
+			Binding.SlotName = SlotName;
+			Binding.RoleName = RoleName;
+		}
+		return CommitCandidate(Candidate, false);
+	}
+
+	bool FCirrovaAuthoringSession::SetModuleBehaviorOverride(
+		const int64 ModuleId,
+		const FCirrovaModuleBehaviorOverride& Override
+	)
+	{
+		if (ModuleId <= 0 || FindModuleIndex(Snapshot.ModuleGraph, ModuleId) == INDEX_NONE)
+		{
+			FCirrovaAuthoringDiagnostic Diagnostic = Diagnostics::MakeError(FName(TEXT("Module.NotFound")),
+				FString::Printf(TEXT("模块节点 %lld 不存在，无法设置行为覆盖。"), ModuleId));
+			Diagnostic.NodeId = ModuleId;
+			LastDiagnostics = { Diagnostic };
+			return false;
+		}
+		if (Override.BehaviorId.IsNone())
+		{
+			FCirrovaAuthoringDiagnostic Diagnostic = Diagnostics::MakeError(FName(TEXT("Module.OverrideInvalid")),
+				TEXT("行为覆盖的 BehaviorId 不能为空。"));
+			Diagnostic.NodeId = ModuleId;
+			LastDiagnostics = { Diagnostic };
+			return false;
+		}
+		FCirrovaAuthoringSnapshot Candidate = Snapshot;
+		int32 EntryIndex = Candidate.ModuleNodeOverrides.IndexOfByPredicate(
+			[ModuleId](const FCirrovaModuleNodeOverride& Entry) { return Entry.ModuleStableId == ModuleId; });
+		if (EntryIndex == INDEX_NONE)
+		{
+			FCirrovaModuleNodeOverride& Entry = Candidate.ModuleNodeOverrides.AddDefaulted_GetRef();
+			Entry.ModuleStableId = ModuleId;
+			EntryIndex = Candidate.ModuleNodeOverrides.Num() - 1;
+		}
+		TArray<FCirrovaModuleBehaviorOverride>& List = Candidate.ModuleNodeOverrides[EntryIndex].BehaviorOverrides;
+		const int32 Existing = List.IndexOfByPredicate(
+			[&Override](const FCirrovaModuleBehaviorOverride& Item) { return Item.BehaviorId == Override.BehaviorId; });
+		if (Existing != INDEX_NONE) { List[Existing] = Override; }
+		else { List.Add(Override); }
+		return CommitCandidate(Candidate, false);
+	}
+
+	bool FCirrovaAuthoringSession::RemoveModuleBehaviorOverride(const int64 ModuleId, const FName BehaviorId)
+	{
+		if (ModuleId <= 0 || FindModuleIndex(Snapshot.ModuleGraph, ModuleId) == INDEX_NONE)
+		{
+			FCirrovaAuthoringDiagnostic Diagnostic = Diagnostics::MakeError(FName(TEXT("Module.NotFound")),
+				FString::Printf(TEXT("模块节点 %lld 不存在，无法移除行为覆盖。"), ModuleId));
+			Diagnostic.NodeId = ModuleId;
+			LastDiagnostics = { Diagnostic };
+			return false;
+		}
+		FCirrovaAuthoringSnapshot Candidate = Snapshot;
+		const int32 EntryIndex = Candidate.ModuleNodeOverrides.IndexOfByPredicate(
+			[ModuleId](const FCirrovaModuleNodeOverride& Entry) { return Entry.ModuleStableId == ModuleId; });
+		if (EntryIndex == INDEX_NONE)
+		{
+			LastDiagnostics.Reset();
+			return true;
+		}
+		TArray<FCirrovaModuleBehaviorOverride>& List = Candidate.ModuleNodeOverrides[EntryIndex].BehaviorOverrides;
+		const int32 Removed = List.RemoveAll(
+			[BehaviorId](const FCirrovaModuleBehaviorOverride& Item) { return Item.BehaviorId == BehaviorId; });
+		if (Removed == 0)
+		{
+			LastDiagnostics.Reset();
+			return true;
+		}
+		RemoveEmptyModuleNodeOverride(Candidate.ModuleNodeOverrides, EntryIndex);
+		return CommitCandidate(Candidate, false);
+	}
+
+	bool FCirrovaAuthoringSession::SetModulePresentationOverride(
+		const int64 ModuleId,
+		const FCirrovaPresentationRuleOverride& Override
+	)
+	{
+		if (ModuleId <= 0 || FindModuleIndex(Snapshot.ModuleGraph, ModuleId) == INDEX_NONE)
+		{
+			FCirrovaAuthoringDiagnostic Diagnostic = Diagnostics::MakeError(FName(TEXT("Module.NotFound")),
+				FString::Printf(TEXT("模块节点 %lld 不存在，无法设置表现覆盖。"), ModuleId));
+			Diagnostic.NodeId = ModuleId;
+			LastDiagnostics = { Diagnostic };
+			return false;
+		}
+		if (Override.RuleId.IsNone())
+		{
+			FCirrovaAuthoringDiagnostic Diagnostic = Diagnostics::MakeError(FName(TEXT("Module.OverrideInvalid")),
+				TEXT("表现覆盖的 RuleId 不能为空。"));
+			Diagnostic.NodeId = ModuleId;
+			LastDiagnostics = { Diagnostic };
+			return false;
+		}
+		FCirrovaAuthoringSnapshot Candidate = Snapshot;
+		int32 EntryIndex = Candidate.ModuleNodeOverrides.IndexOfByPredicate(
+			[ModuleId](const FCirrovaModuleNodeOverride& Entry) { return Entry.ModuleStableId == ModuleId; });
+		if (EntryIndex == INDEX_NONE)
+		{
+			FCirrovaModuleNodeOverride& Entry = Candidate.ModuleNodeOverrides.AddDefaulted_GetRef();
+			Entry.ModuleStableId = ModuleId;
+			EntryIndex = Candidate.ModuleNodeOverrides.Num() - 1;
+		}
+		TArray<FCirrovaPresentationRuleOverride>& List = Candidate.ModuleNodeOverrides[EntryIndex].PresentationOverrides;
+		const int32 Existing = List.IndexOfByPredicate(
+			[&Override](const FCirrovaPresentationRuleOverride& Item) { return Item.RuleId == Override.RuleId; });
+		if (Existing != INDEX_NONE) { List[Existing] = Override; }
+		else { List.Add(Override); }
+		return CommitCandidate(Candidate, false);
+	}
+
+	bool FCirrovaAuthoringSession::RemoveModulePresentationOverride(const int64 ModuleId, const FName RuleId)
+	{
+		if (ModuleId <= 0 || FindModuleIndex(Snapshot.ModuleGraph, ModuleId) == INDEX_NONE)
+		{
+			FCirrovaAuthoringDiagnostic Diagnostic = Diagnostics::MakeError(FName(TEXT("Module.NotFound")),
+				FString::Printf(TEXT("模块节点 %lld 不存在，无法移除表现覆盖。"), ModuleId));
+			Diagnostic.NodeId = ModuleId;
+			LastDiagnostics = { Diagnostic };
+			return false;
+		}
+		FCirrovaAuthoringSnapshot Candidate = Snapshot;
+		const int32 EntryIndex = Candidate.ModuleNodeOverrides.IndexOfByPredicate(
+			[ModuleId](const FCirrovaModuleNodeOverride& Entry) { return Entry.ModuleStableId == ModuleId; });
+		if (EntryIndex == INDEX_NONE)
+		{
+			LastDiagnostics.Reset();
+			return true;
+		}
+		TArray<FCirrovaPresentationRuleOverride>& List = Candidate.ModuleNodeOverrides[EntryIndex].PresentationOverrides;
+		const int32 Removed = List.RemoveAll(
+			[RuleId](const FCirrovaPresentationRuleOverride& Item) { return Item.RuleId == RuleId; });
+		if (Removed == 0)
+		{
+			LastDiagnostics.Reset();
+			return true;
+		}
+		RemoveEmptyModuleNodeOverride(Candidate.ModuleNodeOverrides, EntryIndex);
+		return CommitCandidate(Candidate, false);
+	}
+
+	bool FCirrovaAuthoringSession::SetInputContract(const TArray<FCirrovaInputContractEntry>& Entries)
+	{
+		TArray<FCirrovaAuthoringDiagnostic> ContractDiagnostics;
+		ValidateInputContractEntries(Entries, ContractDiagnostics);
+		if (Diagnostics::HasError(ContractDiagnostics))
+		{
+			LastDiagnostics = MoveTemp(ContractDiagnostics);
+			return false;
+		}
+		FCirrovaAuthoringSnapshot Candidate = Snapshot;
+		Candidate.InputContract = Entries;
+		return CommitCandidate(Candidate, false);
+	}
+
+	bool FCirrovaAuthoringSession::AddInputContractEntry(const FCirrovaInputContractEntry& Entry)
+	{
+		TArray<FCirrovaInputContractEntry> Entries = Snapshot.InputContract;
+		Entries.Add(Entry);
+		TArray<FCirrovaAuthoringDiagnostic> ContractDiagnostics;
+		ValidateInputContractEntries(Entries, ContractDiagnostics);
+		if (Diagnostics::HasError(ContractDiagnostics))
+		{
+			LastDiagnostics = MoveTemp(ContractDiagnostics);
+			return false;
+		}
+		FCirrovaAuthoringSnapshot Candidate = Snapshot;
+		Candidate.InputContract = MoveTemp(Entries);
+		return CommitCandidate(Candidate, false);
+	}
+
+	bool FCirrovaAuthoringSession::RemoveInputContractEntry(const FName Name)
+	{
+		const int32 EntryIndex = Snapshot.InputContract.IndexOfByPredicate(
+			[Name](const FCirrovaInputContractEntry& Entry) { return Entry.Name == Name; });
+		if (EntryIndex == INDEX_NONE)
+		{
+			FCirrovaAuthoringDiagnostic Diagnostic = Diagnostics::MakeError(FName(TEXT("InputContract.InvalidEntry")),
+				FString::Printf(TEXT("输入契约条目 %s 不存在。"), *Name.ToString()));
+			Diagnostic.ChannelName = Name;
+			LastDiagnostics = { Diagnostic };
+			return false;
+		}
+		FCirrovaAuthoringSnapshot Candidate = Snapshot;
+		Candidate.InputContract.RemoveAt(EntryIndex);
+		return CommitCandidate(Candidate, false);
+	}
+
+	bool FCirrovaAuthoringSession::RenameInputContractEntry(const FName OldName, const FName NewName)
+	{
+		if (!IsValidControlName(NewName))
+		{
+			LastDiagnostics = { Diagnostics::MakeError(FName(TEXT("InputContract.InvalidEntry")),
+				TEXT("新契约名无效或包含空白字符。")) };
+			return false;
+		}
+		const int32 EntryIndex = Snapshot.InputContract.IndexOfByPredicate(
+			[OldName](const FCirrovaInputContractEntry& Entry) { return Entry.Name == OldName; });
+		if (EntryIndex == INDEX_NONE)
+		{
+			FCirrovaAuthoringDiagnostic Diagnostic = Diagnostics::MakeError(FName(TEXT("InputContract.InvalidEntry")),
+				FString::Printf(TEXT("输入契约条目 %s 不存在。"), *OldName.ToString()));
+			Diagnostic.ChannelName = OldName;
+			LastDiagnostics = { Diagnostic };
+			return false;
+		}
+		if (OldName == NewName)
+		{
+			LastDiagnostics.Reset();
+			return true;
+		}
+		if (Snapshot.InputContract.ContainsByPredicate(
+			[NewName](const FCirrovaInputContractEntry& Entry) { return Entry.Name == NewName; }))
+		{
+			FCirrovaAuthoringDiagnostic Diagnostic = Diagnostics::MakeError(FName(TEXT("InputContract.DuplicateName")),
+				FString::Printf(TEXT("输入契约条目 %s 已存在。"), *NewName.ToString()));
+			Diagnostic.ChannelName = NewName;
+			LastDiagnostics = { Diagnostic };
+			return false;
+		}
+		return RenameChannelInternal(OldName, NewName);
+	}
+
+	bool FCirrovaAuthoringSession::ResetModuleParameter(const int64 ModuleId, const FName Parameter)
+	{
+		const int32 ModuleIndex = Snapshot.ModuleGraph.Modules.IndexOfByPredicate(
+			[ModuleId](const FCirrovaGraphModule& Module) { return Module.StableId == ModuleId; });
+		if (ModuleIndex == INDEX_NONE)
+		{
+			LastDiagnostics = { Diagnostics::MakeError(FName(TEXT("Module.NotFound")),
+				FString::Printf(TEXT("模块节点 %lld 不存在。"), ModuleId)) };
+			return false;
+		}
+		if (!Snapshot.ModuleGraph.Modules[ModuleIndex].Parameters.Contains(Parameter))
+		{
+			LastDiagnostics.Reset();
+			return true;
+		}
+		FCirrovaAuthoringSnapshot Candidate = Snapshot;
+		Candidate.ModuleGraph.Modules[ModuleIndex].Parameters.Remove(Parameter);
+		return CommitCandidate(Candidate, false);
 	}
 
 	bool FCirrovaAuthoringSession::CopyNodes(const TArray<int64>& NodeIds)
@@ -1456,15 +2769,7 @@ namespace CirrovaAuthoring
 				NewClipboard.Nodes.Add(Copied);
 				continue;
 			}
-			if (const FCirrovaGraphAnchor* Anchor = Snapshot.ModuleGraph.Anchors.FindByPredicate([NodeId](const FCirrovaGraphAnchor& A) { return A.StableId == NodeId; }))
-			{
-				Copied.NodeKind = 1;
-				Copied.AnchorIndex = NewClipboard.Anchors.Num();
-				NewClipboard.Anchors.Add(*Anchor);
-				NewClipboard.OriginalIds.Add(NodeId);
-				NewClipboard.Nodes.Add(Copied);
-				continue;
-			}
+
 			if (const FCirrovaGraphModule* Module = Snapshot.ModuleGraph.Modules.FindByPredicate([NodeId](const FCirrovaGraphModule& M) { return M.StableId == NodeId; }))
 			{
 				Copied.NodeKind = 2;
@@ -1496,7 +2801,6 @@ namespace CirrovaAuthoring
 		if (Candidate.ModuleGraph.AssemblyId <= 0) { Candidate.ModuleGraph.AssemblyId = 1; }
 		int64 MaxId = 0;
 		for (const FCirrovaGraphSource& S : Candidate.ModuleGraph.Sources) { MaxId = FMath::Max(MaxId, S.StableId); }
-		for (const FCirrovaGraphAnchor& A : Candidate.ModuleGraph.Anchors) { MaxId = FMath::Max(MaxId, A.StableId); }
 		for (const FCirrovaGraphModule& M : Candidate.ModuleGraph.Modules) { MaxId = FMath::Max(MaxId, M.StableId); }
 		int64 NextNode = MaxId + 1;
 		int64 MaxEdge = 0;
@@ -1519,20 +2823,7 @@ namespace CirrovaAuthoring
 				Candidate.ModuleGraph.Sources.Add(Source);
 				CreatedIds.Add(Source.StableId);
 			}
-			else if (Copied.NodeKind == 1 && Clipboard.Anchors.IsValidIndex(Copied.AnchorIndex))
-			{
-				FCirrovaGraphAnchor Anchor = Clipboard.Anchors[Copied.AnchorIndex];
-				const int64 OldId = Anchor.StableId;
-				if (const FCirrovaGraphAnchor* Existing = Candidate.ModuleGraph.Anchors.FindByPredicate([&](const FCirrovaGraphAnchor& A) { return A.Anchor == Anchor.Anchor; }))
-				{
-					OldToNew.Add(OldId, Existing->StableId);
-					continue;
-				}
-				Anchor.StableId = NextNode++;
-				OldToNew.Add(OldId, Anchor.StableId);
-				Candidate.ModuleGraph.Anchors.Add(Anchor);
-				CreatedIds.Add(Anchor.StableId);
-			}
+
 			else if (Copied.NodeKind == 2 && Clipboard.Modules.IsValidIndex(Copied.ModuleIndex))
 			{
 				FCirrovaGraphModule Module = Clipboard.Modules[Copied.ModuleIndex];
@@ -1561,42 +2852,52 @@ namespace CirrovaAuthoring
 		return CreatedIds;
 	}
 
-	bool FCirrovaAuthoringSession::RenameRole(const FName OldRoleName, const FName NewRoleName)
+	bool FCirrovaAuthoringSession::RenameChannel(const FName OldChannel, const FName NewChannel)
 	{
-		if (OldRoleName.IsNone() || NewRoleName.IsNone())
+		return RenameChannelInternal(OldChannel, NewChannel);
+	}
+
+	bool FCirrovaAuthoringSession::RenameChannelInternal(const FName OldChannel, const FName NewChannel)
+	{
+		if (OldChannel.IsNone() || !IsValidControlName(NewChannel))
 		{
-			LastDiagnostics = { Diagnostics::MakeError(FName(TEXT("Role.NameInvalid")), TEXT("角色名不能为空。")) };
+			LastDiagnostics = { Diagnostics::MakeError(FName(TEXT("Channel.Invalid")),
+				TEXT("通道名无效或包含空白字符。")) };
 			return false;
 		}
-		if (OldRoleName == NewRoleName)
+		if (OldChannel == NewChannel)
 		{
+			LastDiagnostics.Reset();
 			return true;
 		}
-		if (!Snapshot.RoleDeclarations.ContainsByPredicate([OldRoleName](const FCirrovaRoleDeclaration& D) { return D.RoleName == OldRoleName; }))
+		const bool bDuplicate = Snapshot.ModuleGraph.Sources.ContainsByPredicate([NewChannel](const FCirrovaGraphSource& Source)
 		{
-			LastDiagnostics = { Diagnostics::MakeError(FName(TEXT("Role.NotFound")), FString::Printf(TEXT("角色 %s 未声明。"), *OldRoleName.ToString())) };
-			return false;
-		}
-		if (Snapshot.RoleDeclarations.ContainsByPredicate([NewRoleName](const FCirrovaRoleDeclaration& D) { return D.RoleName == NewRoleName; }))
+			return Source.Channel == NewChannel;
+		})
+			|| Snapshot.InputContract.ContainsByPredicate([NewChannel](const FCirrovaInputContractEntry& Entry)
+			{
+				return Entry.Name == NewChannel;
+			});
+		if (bDuplicate)
 		{
-			LastDiagnostics = { Diagnostics::MakeError(FName(TEXT("Role.Duplicate")), FString::Printf(TEXT("角色 %s 已存在。"), *NewRoleName.ToString())) };
+			LastDiagnostics = { Diagnostics::MakeError(FName(TEXT("Channel.Duplicate")),
+				FString::Printf(TEXT("通道 %s 已存在。"), *NewChannel.ToString())) };
 			return false;
 		}
 		FCirrovaAuthoringSnapshot Candidate = Snapshot;
-		for (FCirrovaRoleDeclaration& Declaration : Candidate.RoleDeclarations)
+		const int32 RenamedCount = RenameChannelReferences(Candidate, OldChannel, NewChannel);
+		if (RenamedCount == 0)
 		{
-			if (Declaration.RoleName == OldRoleName) { Declaration.RoleName = NewRoleName; }
-		}
-		for (FCirrovaRoleProviderBinding& Binding : Candidate.RoleProviderBindings)
-		{
-			if (Binding.RoleName == OldRoleName) { Binding.RoleName = NewRoleName; }
+			LastDiagnostics = { Diagnostics::MakeError(FName(TEXT("Channel.NotFound")),
+				FString::Printf(TEXT("通道 %s 不存在。"), *OldChannel.ToString())) };
+			return false;
 		}
 		return CommitCandidate(Candidate, false);
 	}
 
 	bool FCirrovaAuthoringSession::Undo()
 	{
-		if (UndoStack.IsEmpty()) { return false; }
+		if (!bTrackHistory || UndoStack.IsEmpty()) { return false; }
 		RedoStack.Add(Snapshot);
 		Snapshot = UndoStack.Pop();
 		LastDiagnostics.Reset();
@@ -1605,7 +2906,7 @@ namespace CirrovaAuthoring
 
 	bool FCirrovaAuthoringSession::Redo()
 	{
-		if (RedoStack.IsEmpty()) { return false; }
+		if (!bTrackHistory || RedoStack.IsEmpty()) { return false; }
 		UndoStack.Add(Snapshot);
 		Snapshot = RedoStack.Pop();
 		LastDiagnostics.Reset();
@@ -1623,7 +2924,7 @@ namespace CirrovaAuthoring
 		const FName SourcePort
 	) const
 	{
-		return SuggestModuleConnections(Snapshot.ModuleGraph, SourceNodeId, SourcePort, HostAnchors);
+		return SuggestModuleConnections(Snapshot.ModuleGraph, SourceNodeId, SourcePort);
 	}
 
 	FCirrovaDiagnosticJumpTarget FCirrovaAuthoringSession::ResolveJumpTarget(const FCirrovaAuthoringDiagnostic& Diagnostic) const
@@ -1633,50 +2934,74 @@ namespace CirrovaAuthoring
 		{
 			if (Snapshot.ModuleGraph.Sources.ContainsByPredicate([&](const FCirrovaGraphSource& S) { return S.StableId == Diagnostic.NodeId; }))
 			{
-				Target.bResolved = true; Target.FocusKind = FName(TEXT("SourceNode")); Target.NodeId = Diagnostic.NodeId;
+				Target.bResolved = true; Target.FocusKind = FName(TEXT("SourceNode")); Target.GraphKind = FName(TEXT("ModuleGraph")); Target.NodeId = Diagnostic.NodeId;
 				Target.PortName = Diagnostic.PortName;
-				Target.Label = FString::Printf(TEXT("模块图控制源节点 %lld"), Diagnostic.NodeId);
+				Target.Label = FString::Printf(TEXT("模块图输入源节点 %lld"), Diagnostic.NodeId);
 				return Target;
 			}
-			if (Snapshot.ModuleGraph.Anchors.ContainsByPredicate([&](const FCirrovaGraphAnchor& A) { return A.StableId == Diagnostic.NodeId; }))
+			if (const FCirrovaGraphModule* Module = Snapshot.ModuleGraph.Modules.FindByPredicate(
+				[&](const FCirrovaGraphModule& M) { return M.StableId == Diagnostic.NodeId; }))
 			{
-				Target.bResolved = true; Target.FocusKind = FName(TEXT("AnchorNode")); Target.NodeId = Diagnostic.NodeId;
+				Target.bResolved = true; Target.FocusKind = FName(TEXT("ModuleNode")); Target.GraphKind = FName(TEXT("ModuleGraph")); Target.NodeId = Diagnostic.NodeId;
 				Target.PortName = Diagnostic.PortName;
-				Target.Label = FString::Printf(TEXT("模块图锚点节点 %lld"), Diagnostic.NodeId);
-				return Target;
-			}
-			if (Snapshot.ModuleGraph.Modules.ContainsByPredicate([&](const FCirrovaGraphModule& M) { return M.StableId == Diagnostic.NodeId; }))
-			{
-				Target.bResolved = true; Target.FocusKind = FName(TEXT("ModuleNode")); Target.NodeId = Diagnostic.NodeId;
-				Target.PortName = Diagnostic.PortName;
-				Target.Label = FString::Printf(TEXT("模块节点 %lld（%s）"), Diagnostic.NodeId,
-					*Snapshot.ModuleGraph.Modules.FindByPredicate([&](const FCirrovaGraphModule& M) { return M.StableId == Diagnostic.NodeId; })->TypeId.ToString());
+				Target.Label = FString::Printf(TEXT("模块节点 %lld（%s）"), Diagnostic.NodeId, *Module->TypeId.ToString());
 				return Target;
 			}
 		}
 		if (Diagnostic.EdgeId > 0 && Snapshot.ModuleGraph.Edges.ContainsByPredicate([&](const FCirrovaGraphEdge& E) { return E.StableId == Diagnostic.EdgeId; }))
 		{
-			Target.bResolved = true; Target.FocusKind = FName(TEXT("Edge")); Target.EdgeId = Diagnostic.EdgeId;
+			Target.bResolved = true; Target.FocusKind = FName(TEXT("Edge")); Target.GraphKind = FName(TEXT("ModuleGraph")); Target.EdgeId = Diagnostic.EdgeId;
 			Target.PortName = Diagnostic.PortName;
 			Target.Label = FString::Printf(TEXT("模块图边 %lld"), Diagnostic.EdgeId);
 			return Target;
 		}
-		if (!Diagnostic.RoleName.IsNone() && Snapshot.RoleDeclarations.ContainsByPredicate([&](const FCirrovaRoleDeclaration& D) { return D.RoleName == Diagnostic.RoleName; }))
+		if (!Diagnostic.RoleName.IsNone())
 		{
-			Target.bResolved = true; Target.FocusKind = FName(TEXT("Role")); Target.RoleName = Diagnostic.RoleName;
+			for (const FCirrovaGraphModule& Module : Snapshot.ModuleGraph.Modules)
+			{
+				for (const FCirrovaModuleRoleBinding& Binding : Module.RoleBindings)
+				{
+					if (Binding.RoleName == Diagnostic.RoleName)
+					{
+						Target.bResolved = true; Target.FocusKind = FName(TEXT("Role")); Target.GraphKind = FName(TEXT("ModuleGraph"));
+						Target.NodeId = Module.StableId; Target.RoleName = Diagnostic.RoleName; Target.PortName = Diagnostic.PortName;
+						Target.Label = FString::Printf(TEXT("模块 %lld 角色槽 %s（%s）"), Module.StableId, *Binding.SlotName.ToString(), *Diagnostic.RoleName.ToString());
+						return Target;
+					}
+				}
+				FCirrovaResolvedModuleDefinition Resolved;
+				FString ResolveError;
+				if (!ResolveSnapshotModuleDefinition(Snapshot, Module, Resolved, ResolveError)) { continue; }
+				for (const auto& Slot : Resolved.RoleSlots)
+				{
+					if (Slot.SlotName.IsNone() || GetEffectiveModuleRoleName(Module, Slot.SlotName) != Diagnostic.RoleName) { continue; }
+					Target.bResolved = true; Target.FocusKind = FName(TEXT("Role")); Target.GraphKind = FName(TEXT("ModuleGraph"));
+					Target.NodeId = Module.StableId; Target.RoleName = Diagnostic.RoleName; Target.PortName = Diagnostic.PortName;
+					Target.Label = FString::Printf(TEXT("模块 %lld 角色槽 %s（%s）"), Module.StableId, *Slot.SlotName.ToString(), *Diagnostic.RoleName.ToString());
+					return Target;
+				}
+			}
+			Target.bResolved = true; Target.FocusKind = FName(TEXT("Role")); Target.GraphKind = FName(TEXT("Role")); Target.RoleName = Diagnostic.RoleName;
 			Target.PortName = Diagnostic.PortName;
 			Target.Label = FString::Printf(TEXT("角色 %s"), *Diagnostic.RoleName.ToString());
 			return Target;
 		}
 		if (!Diagnostic.ChannelName.IsNone())
 		{
-			const bool bChannel = Snapshot.ModuleGraph.Sources.ContainsByPredicate([&](const FCirrovaGraphSource& S) { return S.Channel == Diagnostic.ChannelName; })
-				|| Snapshot.ControlGraph.Nodes.ContainsByPredicate([&](const FCirrovaControlGraphNode& N) { return N.Channel == Diagnostic.ChannelName; });
-			if (bChannel)
+			if (Snapshot.ModuleGraph.Sources.ContainsByPredicate(
+				[&](const FCirrovaGraphSource& S) { return S.Channel == Diagnostic.ChannelName; }))
 			{
-				Target.bResolved = true; Target.FocusKind = FName(TEXT("Channel")); Target.ChannelName = Diagnostic.ChannelName;
+				Target.bResolved = true; Target.FocusKind = FName(TEXT("Channel")); Target.GraphKind = FName(TEXT("ModuleGraph")); Target.ChannelName = Diagnostic.ChannelName;
 				Target.PortName = Diagnostic.PortName;
-				Target.Label = FString::Printf(TEXT("通道 %s"), *Diagnostic.ChannelName.ToString());
+				Target.Label = FString::Printf(TEXT("输入源通道 %s"), *Diagnostic.ChannelName.ToString());
+				return Target;
+			}
+			if (Snapshot.InputContract.ContainsByPredicate(
+				[&](const FCirrovaInputContractEntry& Entry) { return Entry.Name == Diagnostic.ChannelName; }))
+			{
+				Target.bResolved = true; Target.FocusKind = FName(TEXT("Channel")); Target.GraphKind = FName(TEXT("InputContract")); Target.ChannelName = Diagnostic.ChannelName;
+				Target.PortName = Diagnostic.PortName;
+				Target.Label = FString::Printf(TEXT("输入契约条目 %s"), *Diagnostic.ChannelName.ToString());
 				return Target;
 			}
 		}
@@ -1704,555 +3029,7 @@ namespace CirrovaAuthoring
 		return Text;
 	}
 
-	// ---- 旧车只读导入预览 ----
-
-	FCirrovaLegacyImportPreview PreviewLegacyVehicleImport(const UCirrovaVehicleComponent* LegacyComponent)
-	{
-		FCirrovaLegacyImportPreview Preview;
-		if (!LegacyComponent)
-		{
-			Preview.Diagnostics.Add(Diagnostics::MakeError(FName(TEXT("Import.SourceMissing")), TEXT("旧车组件为空，无法导入预览。")));
-			return Preview;
-		}
-		Preview.SourceComponentPath = LegacyComponent->GetPathName();
-		Preview.SourceActorPath = LegacyComponent->GetOwner() ? LegacyComponent->GetOwner()->GetPathName() : FString(TEXT("<transient-or-no-owner>"));
-
-		FCirrovaAuthoringSnapshot& Candidate = Preview.Candidate;
-		Candidate.SchemaVersion = 1;
-		Candidate.ContractFamily = FName(TEXT("Cirrova.Default"));
-		Candidate.ContractVersion = 1;
-		Candidate.Preset = ECirrovaVehiclePreset::Wheeled;
-		Candidate.RoleDeclarations = LegacyComponent->RoleDeclarations;
-		Candidate.RoleProviderBindings = LegacyComponent->RoleProviderBindings;
-		Candidate.WheelConfigs = LegacyComponent->WheelConfigs;
-		Candidate.Axles = LegacyComponent->Axles;
-		Candidate.DriveLayout = LegacyComponent->DriveLayout;
-
-		const FCirrovaModuleRegistry& Registry = FCirrovaModuleRegistry::Get();
-		const auto AddItem = [&Preview](const TCHAR* Category, const FString& Key, const TCHAR* Status, const FString& Detail)
-		{
-			FCirrovaLegacyImportItem Item;
-			Item.Category = Category;
-			Item.Key = Key;
-			Item.Status = Status;
-			Item.Detail = Detail;
-			Preview.Items.Add(MoveTemp(Item));
-		};
-		const auto AddDiff = [&Preview](const TCHAR* Path, const TCHAR* Change, const FString& Before, const FString& After)
-		{
-			FCirrovaDefinitionDiffEntry Entry;
-			Entry.Path = Path;
-			Entry.Change = Change;
-			Entry.Before = Before;
-			Entry.After = After;
-			Preview.Diff.Add(MoveTemp(Entry));
-		};
-
-		// 1) 已接受显式模块图优先；否则由旧模块列表转换。
-		bool bUsedAcceptedModuleGraph = false;
-		FString AcceptedModuleJson;
-		FString AcceptedModuleError;
-		if (LegacyComponent->TrySaveModuleGraphJson(AcceptedModuleJson, AcceptedModuleError) && !AcceptedModuleJson.IsEmpty())
-		{
-			FCirrovaModuleGraphDocument ParsedGraph;
-			if (FCirrovaModuleGraphDocument::FromJson(AcceptedModuleJson, ParsedGraph, AcceptedModuleError))
-			{
-				Candidate.ModuleGraph = ParsedGraph;
-				Candidate.bUseModuleGraph = true;
-				bUsedAcceptedModuleGraph = true;
-				AddItem(TEXT("ModuleGraph"), TEXT("Accepted"), TEXT("Converted"), TEXT("使用组件已接受的显式模块图"));
-			}
-			else
-			{
-				Preview.Diagnostics.Add(Diagnostics::MakeWarning(FName(TEXT("Import.AcceptedModuleGraphParseFailed")), AcceptedModuleError));
-			}
-		}
-
-		TMap<FName, TArray<int64>> ChannelToModules;
-		TMap<int64, FName> ModuleTriggerPorts;
-		TMap<int64, bool> ModulePresent;
-		TMap<int64, FName> ModuleTypeById;
-		TArray<FName> LegacyNamedChannels;
-		if (bUsedAcceptedModuleGraph)
-		{
-			for (const FCirrovaGraphSource& Source : Candidate.ModuleGraph.Sources)
-			{
-				LegacyNamedChannels.AddUnique(Source.Channel);
-			}
-			for (const FCirrovaGraphModule& Module : Candidate.ModuleGraph.Modules)
-			{
-				ModulePresent.Add(Module.StableId, true);
-				ModuleTypeById.Add(Module.StableId, Module.TypeId);
-			}
-		}
-		else
-		{
-			Candidate.ModuleGraph = FCirrovaModuleGraphDocument();
-			Candidate.ModuleGraph.SchemaVersion = CirrovaModuleGraph::SchemaVersion;
-			Candidate.ModuleGraph.AssemblyId = 7001;
-			TSet<int64> UsedModuleIds;
-			int64 NextAssignedId = 1001;
-			for (const FCirrovaModuleConfig& Module : LegacyComponent->Modules)
-			{
-				if (Module.StableId > NextAssignedId) { NextAssignedId = Module.StableId; }
-			}
-			++NextAssignedId;
-			TArray<int64> AssignedIds;
-			AssignedIds.Reserve(LegacyComponent->Modules.Num());
-			for (int32 Index = 0; Index < LegacyComponent->Modules.Num(); ++Index)
-			{
-				const FCirrovaModuleConfig& Config = LegacyComponent->Modules[Index];
-				int64 StableId = Config.StableId > 0 ? Config.StableId : 0;
-				if (StableId <= 0 || UsedModuleIds.Contains(StableId))
-				{
-					StableId = NextAssignedId++;
-					Preview.Diagnostics.Add(Diagnostics::MakeWarning(
-						FName(TEXT("Import.ModuleStableIdAssigned")),
-						FString::Printf(TEXT("旧模块索引 %d（%s）缺少唯一稳定 ID，导入候选分配为 %lld。"),
-							Index, *Config.TypeId.ToString(), StableId)));
-				}
-				UsedModuleIds.Add(StableId);
-				AssignedIds.Add(StableId);
-
-				FCirrovaModuleTypeDescriptor Descriptor;
-				if (!Registry.GetDescriptor(Config.TypeId, Descriptor))
-				{
-					AddItem(TEXT("Module"), FString::Printf(TEXT("%s(%lld)"), *Config.TypeId.ToString(), StableId),
-						TEXT("Unmatched"), TEXT("模块类型未注册，未加入候选模块图"));
-					Preview.Diagnostics.Add(Diagnostics::MakeWarning(
-						FName(TEXT("Import.UnmatchedModuleType")),
-						FString::Printf(TEXT("旧模块 %lld 的类型 %s 未注册，已列为未匹配项。"), StableId, *Config.TypeId.ToString())));
-					Preview.UnmatchedKeys.Add(Config.TypeId);
-					ModulePresent.Add(StableId, false);
-					ModuleTypeById.Add(StableId, Config.TypeId);
-					continue;
-				}
-
-				FCirrovaGraphModule& GraphModule = Candidate.ModuleGraph.Modules.AddDefaulted_GetRef();
-				GraphModule.StableId = StableId;
-				GraphModule.TypeId = Config.TypeId;
-				GraphModule.TypeVersion = CirrovaModuleGraph::EffectorTypeVersion;
-				GraphModule.bEnabled = Config.bEnabled;
-				GraphModule.LocalTransform = Config.LocalTransform;
-				GraphModule.Parameters = Config.Parameters;
-				ModulePresent.Add(StableId, true);
-				ModuleTypeById.Add(StableId, Config.TypeId);
-
-				for (const TPair<FName, float>& Parameter : Config.Parameters)
-				{
-					TMap<FName, float> Single;
-					Single.Add(Parameter.Key, Parameter.Value);
-					FString SingleError;
-					const bool bSingleOk = Registry.ValidateParameters(Config.TypeId, Single, SingleError);
-					AddItem(TEXT("ModuleParameter"),
-						FString::Printf(TEXT("%s.%s"), *Config.TypeId.ToString(), *Parameter.Key.ToString()),
-						bSingleOk ? TEXT("Valid") : TEXT("Invalid"),
-						FString::Printf(TEXT("值=%g %s"), Parameter.Value, *SingleError));
-					if (!bSingleOk)
-					{
-						Preview.Diagnostics.Add(Diagnostics::MakeError(
-							FName(TEXT("Import.ModuleParameterInvalid")),
-							FString::Printf(TEXT("模块 %lld（%s）参数 %s 非法：%s"),
-								StableId, *Config.TypeId.ToString(), *Parameter.Key.ToString(), *SingleError)));
-					}
-				}
-				if (Config.Parameters.IsEmpty())
-				{
-					AddItem(TEXT("ModuleParameter"), Config.TypeId.ToString(), TEXT("Defaults"), TEXT("未覆写参数，使用 schema 默认值"));
-				}
-
-				FName TriggerChannel = Config.TriggerChannel;
-				if (TriggerChannel.IsNone())
-				{
-					TriggerChannel = FName(*FString::Printf(TEXT("LegacyTrigger.%lld"), StableId));
-					AddItem(TEXT("ControlChannel"), TriggerChannel.ToString(), TEXT("Synthesized"),
-						FString::Printf(TEXT("模块 %lld 未命名触发通道，已生成候选命名通道"), StableId));
-				}
-				else
-				{
-					LegacyNamedChannels.AddUnique(TriggerChannel);
-					AddItem(TEXT("ControlChannel"), TriggerChannel.ToString(), TEXT("Named"),
-						FString::Printf(TEXT("模块 %lld 的命名触发通道"), StableId));
-				}
-				ChannelToModules.FindOrAdd(TriggerChannel).Add(StableId);
-				ModuleTriggerPorts.Add(StableId, Descriptor.Ports.IsEmpty() ? FName(TEXT("Trigger")) : Descriptor.Ports[0].Name);
-
-				for (const FCirrovaPortSchema& Port : Descriptor.Ports)
-				{
-					if (Port.Domain == CirrovaContainer::EDomain::Rotational1D)
-					{
-						AddItem(TEXT("MechanicalPort"), FString::Printf(TEXT("%s.%s"), *Config.TypeId.ToString(), *Port.Name.ToString()),
-							TEXT("ManualWiringRequired"), TEXT("旧模块轴端口未携带锚点接线，需在新模块图中手动连接"));
-						Preview.ManualFollowUps.Add(FString::Printf(TEXT("模块 %lld（%s）轴端口 %s 需要手动连接宿主锚点"),
-							StableId, *Config.TypeId.ToString(), *Port.Name.ToString()));
-					}
-				}
-			}
-
-			TSet<int64> UsedNodeIds;
-			for (const FCirrovaGraphModule& Module : Candidate.ModuleGraph.Modules) { UsedNodeIds.Add(Module.StableId); }
-			int64 NextSourceId = 1;
-			int64 NextEdgeId = 1;
-			for (const TPair<FName, TArray<int64>>& Pair : ChannelToModules)
-			{
-				while (UsedNodeIds.Contains(NextSourceId)) { ++NextSourceId; }
-				FCirrovaGraphSource& Source = Candidate.ModuleGraph.Sources.AddDefaulted_GetRef();
-				Source.StableId = NextSourceId++;
-				Source.Channel = Pair.Key;
-				UsedNodeIds.Add(Source.StableId);
-				for (const int64 ModuleId : Pair.Value)
-				{
-					FCirrovaGraphEdge& Edge = Candidate.ModuleGraph.Edges.AddDefaulted_GetRef();
-					Edge.StableId = NextEdgeId++;
-					Edge.Source.NodeId = Source.StableId;
-					Edge.Source.Port = CirrovaModuleGraph::SourcePort;
-					Edge.Target.NodeId = ModuleId;
-					Edge.Target.Port = ModuleTriggerPorts.FindRef(ModuleId);
-				}
-				AddItem(TEXT("ControlChannel"), Pair.Key.ToString(), TEXT("MappedToModuleTrigger"),
-					FString::Printf(TEXT("源节点 %lld 连接 %d 个模块 Trigger"), Source.StableId, Pair.Value.Num()));
-			}
-			Candidate.bUseModuleGraph = !Candidate.ModuleGraph.Modules.IsEmpty() || !Candidate.ModuleGraph.Sources.IsEmpty();
-			if (IsDefinitionSnapshotEmptyGraph(Candidate.ModuleGraph))
-			{
-				Candidate.ModuleGraph.AssemblyId = 1;
-				Candidate.bUseModuleGraph = false;
-			}
-		}
-
-		// 2) 已接受控制图（只读 JSON）。
-		FString ControlJson;
-		FString ControlError;
-		if (LegacyComponent->TrySaveControlGraphJson(ControlJson, ControlError) && !ControlJson.IsEmpty())
-		{
-			FCirrovaControlGraphDocument ParsedControl;
-			if (FCirrovaControlGraphDocument::FromJson(ControlJson, ParsedControl, ControlError))
-			{
-				Candidate.ControlGraph = ParsedControl;
-				Candidate.bUseControlGraph = true;
-				AddItem(TEXT("ControlGraph"), TEXT("Accepted"), TEXT("Converted"),
-					FString::Printf(TEXT("%d 个节点，%d 条边"), ParsedControl.Nodes.Num(), ParsedControl.Edges.Num()));
-			}
-			else
-			{
-				Preview.Diagnostics.Add(Diagnostics::MakeWarning(FName(TEXT("Import.ControlGraphParseFailed")), ControlError));
-			}
-		}
-		else
-		{
-			AddItem(TEXT("ControlGraph"), TEXT("None"), TEXT("Absent"), TEXT("未找到已接受控制图，保持无控制图"));
-		}
-
-		// 命名控制通道与模块触发源/控制图输出匹配检查。
-		TSet<FName> GraphSourceChannels;
-		for (const FCirrovaGraphSource& Source : Candidate.ModuleGraph.Sources) { GraphSourceChannels.Add(Source.Channel); }
-		if (Candidate.bUseControlGraph)
-		{
-			TSet<FName> ControlOutputChannels;
-			for (const FCirrovaControlGraphNode& Node : Candidate.ControlGraph.Nodes)
-			{
-				if (Node.Type != CirrovaControlGraph::TypeOutput || Node.Channel.IsNone()) { continue; }
-				ControlOutputChannels.Add(Node.Channel);
-				if (GraphSourceChannels.Contains(Node.Channel))
-				{
-					AddItem(TEXT("ControlChannel"), Node.Channel.ToString(), TEXT("MatchedControlGraph"),
-						TEXT("控制图 Output 通道匹配到模块触发源"));
-				}
-				else
-				{
-					AddItem(TEXT("ControlChannel"), Node.Channel.ToString(), TEXT("UnmatchedControlGraph"),
-						TEXT("控制图 Output 通道没有对应模块触发源"));
-					Preview.Diagnostics.Add(Diagnostics::MakeWarning(
-						FName(TEXT("Import.ControlChannelUnmatched")),
-						FString::Printf(TEXT("控制图输出通道 %s 未匹配到模块图控制源。"), *Node.Channel.ToString())));
-					Preview.UnmatchedKeys.Add(Node.Channel);
-				}
-			}
-			for (const FName Channel : GraphSourceChannels)
-			{
-				if (!ControlOutputChannels.Contains(Channel))
-				{
-					AddItem(TEXT("ControlChannel"), Channel.ToString(), TEXT("NoControlGraphOutput"),
-						TEXT("命名通道由宿主输入/行为直接写入，无控制图输出"));
-				}
-			}
-		}
-		else
-		{
-			for (const FName Channel : LegacyNamedChannels)
-			{
-				AddItem(TEXT("ControlChannel"), Channel.ToString(), TEXT("NamedModuleTrigger"),
-					TEXT("无控制图；命名通道作为模块触发源"));
-			}
-		}
-
-		// 3) 旧视觉键、骨骼、碰撞策略与角色链检查。
-		TMap<int64, int32> WheelIdToIndex;
-		for (int32 Index = 0; Index < Candidate.WheelConfigs.Num(); ++Index)
-		{
-			const FCirrovaWheelConfig& Wheel = Candidate.WheelConfigs[Index];
-			const int64 WheelId = ResolveLegacyWheelStableId(Wheel, Index);
-			if (!WheelIdToIndex.Contains(WheelId)) { WheelIdToIndex.Add(WheelId, Index); }
-			if (Wheel.StableId < 0)
-			{
-				AddItem(TEXT("Wheel"), FString::Printf(TEXT("index:%d"), Index), TEXT("DefaultStableId"),
-					FString::Printf(TEXT("按索引解析稳定 ID 为 %lld"), WheelId));
-			}
-		}
-
-		TMap<int64, FName> ProviderWheelToRole;
-		for (const FCirrovaRoleProviderBinding& Binding : Candidate.RoleProviderBindings)
-		{
-			if (Binding.ProviderKind == ECirrovaRoleProviderKind::Wheel && Binding.StableId >= 0)
-			{
-				ProviderWheelToRole.Add(Binding.StableId, Binding.RoleName);
-			}
-		}
-		TMap<FName, TArray<FString>> RoleConsumers;
-		const TArray<FCirrovaVisualBinding>& VisualBindings = LegacyComponent->GetVisualBindings();
-		int32 BoneReferenceCount = 0;
-		int32 CollisionPolicyCount = 0;
-		for (int32 BindingIndex = 0; BindingIndex < VisualBindings.Num(); ++BindingIndex)
-		{
-			const FCirrovaVisualBinding& Binding = VisualBindings[BindingIndex];
-			const FString TargetKey = Binding.TargetKey.ToString();
-			const FString ConsumerName = FString::Printf(TEXT("VisualBinding[%d]"), BindingIndex);
-			int64 StableId = -1;
-			if (ParsePrefixedStableId(TargetKey, TEXT("Wheel."), StableId))
-			{
-				if (WheelIdToIndex.Contains(StableId))
-				{
-					const FName ProviderKey(*FString::Printf(TEXT("Wheel.%lld"), StableId));
-					const FName* Role = ProviderWheelToRole.Find(StableId);
-					AddItem(TEXT("VisualKey"), TargetKey, TEXT("MatchedWheel"),
-						FString::Printf(TEXT("%s -> 角色 %s -> %s"), *ProviderKey.ToString(),
-							Role ? *Role->ToString() : TEXT("<未解析>"), *ConsumerName));
-					if (!Role)
-					{
-						Preview.Diagnostics.Add(Diagnostics::MakeWarning(
-							FName(TEXT("Import.RoleUnresolved")),
-							FString::Printf(TEXT("视觉键 %s 对应的车轮提供者没有角色映射。"), *TargetKey)));
-						Preview.ManualFollowUps.Add(FString::Printf(TEXT("为 %s 补充角色声明与提供者映射"), *TargetKey));
-					}
-					RoleConsumers.FindOrAdd(Role ? *Role : NAME_None).Add(ConsumerName + TEXT(":") + TargetKey);
-				}
-				else
-				{
-					AddItem(TEXT("VisualKey"), TargetKey, TEXT("Unmatched"), TEXT("车轮稳定 ID 未匹配到轮配置"));
-					Preview.Diagnostics.Add(Diagnostics::MakeWarning(
-						FName(TEXT("Import.UnmatchedVisualKey")),
-						FString::Printf(TEXT("视觉键 %s 未匹配到任何轮配置。"), *TargetKey)));
-					Preview.UnmatchedKeys.AddUnique(Binding.TargetKey);
-				}
-			}
-			else if (ParsePrefixedStableId(TargetKey, TEXT("Module."), StableId))
-			{
-				if (ModulePresent.Contains(StableId) && ModulePresent[StableId])
-				{
-					AddItem(TEXT("VisualKey"), TargetKey, TEXT("MatchedModule"),
-						FString::Printf(TEXT("Module.%lld -> 模块类型 %s -> %s"),
-							StableId, *ModuleTypeById.FindRef(StableId).ToString(), *ConsumerName));
-				}
-				else
-				{
-					AddItem(TEXT("VisualKey"), TargetKey, TEXT("Unmatched"), TEXT("模块稳定 ID 未匹配到候选模块"));
-					Preview.Diagnostics.Add(Diagnostics::MakeWarning(
-						FName(TEXT("Import.UnmatchedVisualKey")),
-						FString::Printf(TEXT("视觉键 %s 未匹配到已转换模块。"), *TargetKey)));
-					Preview.UnmatchedKeys.AddUnique(Binding.TargetKey);
-				}
-			}
-			else
-			{
-				AddItem(TEXT("VisualKey"), TargetKey, TEXT("Unmatched"), TEXT("不是 Wheel.<id>/Module.<id> 旧视觉键"));
-				Preview.Diagnostics.Add(Diagnostics::MakeWarning(
-					FName(TEXT("Import.UnmatchedVisualKey")),
-					FString::Printf(TEXT("视觉键 %s 格式未匹配。"), *TargetKey)));
-				Preview.UnmatchedKeys.AddUnique(Binding.TargetKey);
-			}
-
-			if (!Binding.BoneName.IsNone())
-			{
-				++BoneReferenceCount;
-				AddItem(TEXT("Bone"), TargetKey, TEXT("PreservedOnInstance"),
-					FString::Printf(TEXT("骨骼=%s（定义资产无表现目标引用，保留在实例侧）"), *Binding.BoneName.ToString()));
-				Preview.ManualFollowUps.Add(FString::Printf(TEXT("视觉目标 %s 的骨骼 %s 需在实例表现迁移中保留/校验"),
-					*TargetKey, *Binding.BoneName.ToString()));
-			}
-			if (!Binding.bEnabled)
-			{
-				AddItem(TEXT("VisualBindingState"), TargetKey, TEXT("DisabledOnInstance"),
-					TEXT("旧视觉绑定已禁用；候选定义不包含视觉目标引用"));
-			}
-			{
-				++CollisionPolicyCount;
-				AddItem(TEXT("CollisionPolicy"), TargetKey, TEXT("PreservedOnInstance"),
-					FString::Printf(TEXT("碰撞策略=%s；抑制启用模式=%s；保留在实例碰撞策略侧"),
-						*DescribeCollisionMode(Binding.CollisionMode),
-						*DescribeCollisionEnabled(Binding.SuppressedCollisionMode)));
-				Preview.ManualFollowUps.Add(FString::Printf(TEXT("视觉目标 %s 的碰撞策略（%s）需在实例侧保留（定义资产不保存场景组件/碰撞引用）"),
-					*TargetKey, *DescribeCollisionMode(Binding.CollisionMode)));
-			}
-		}
-
-		// 角色链与字段可用性文本。
-		TSet<FName> LinkRoles;
-		for (const FCirrovaRoleProviderBinding& Binding : Candidate.RoleProviderBindings)
-		{
-			if (Binding.ProviderKind != ECirrovaRoleProviderKind::Wheel || Binding.StableId < 0) { continue; }
-			const FString ProviderKey = FString::Printf(TEXT("Wheel.%lld"), Binding.StableId);
-			TArray<FString> Consumers = RoleConsumers.FindRef(Binding.RoleName);
-			if (Consumers.IsEmpty()) { Consumers.Add(TEXT("RoleBinding")); }
-			for (const FString& Consumer : Consumers)
-			{
-				const TArray<FCirrovaRoleLinkInfo> Links = BuildRoleLinks(
-					Candidate.RoleDeclarations, Candidate.RoleProviderBindings,
-					{ ProviderKey }, { Consumer }, 1);
-				for (const FCirrovaRoleLinkInfo& Link : Links)
-				{
-					Preview.RoleLinkLines.Add(Link.Describe());
-					LinkRoles.Add(Link.RoleName);
-				}
-			}
-		}
-		for (const FCirrovaRoleDeclaration& Declaration : Candidate.RoleDeclarations)
-		{
-			if (!LinkRoles.Contains(Declaration.RoleName))
-			{
-				Preview.RoleLinkLines.Add(FString::Printf(TEXT("提供者 <无> -> 角色 %s -> 消费者 <无> | 字段不可用：无提供者映射"),
-					*Declaration.RoleName.ToString()));
-			}
-		}
-
-		// 4) 差异报告。
-		AddDiff(TEXT("SchemaVersion"), TEXT("Migrated"), TEXT("LegacyComponent"), TEXT("1"));
-		AddDiff(TEXT("Preset"), TEXT("Set"), TEXT("-"), TEXT("Wheeled"));
-		AddDiff(TEXT("DriveLayout"), TEXT("Copied"), FString::FromInt(static_cast<int32>(LegacyComponent->DriveLayout)),
-			FString::FromInt(static_cast<int32>(Candidate.DriveLayout)));
-		AddDiff(TEXT("RoleDeclarations"), TEXT("Copied"),
-			FString::FromInt(LegacyComponent->RoleDeclarations.Num()), FString::FromInt(Candidate.RoleDeclarations.Num()));
-		AddDiff(TEXT("RoleProviderBindings"), TEXT("Copied"),
-			FString::FromInt(LegacyComponent->RoleProviderBindings.Num()), FString::FromInt(Candidate.RoleProviderBindings.Num()));
-		AddDiff(TEXT("WheelConfigs"), TEXT("Copied"),
-			FString::FromInt(LegacyComponent->WheelConfigs.Num()), FString::FromInt(Candidate.WheelConfigs.Num()));
-		AddDiff(TEXT("Axles"), TEXT("Copied"),
-			FString::FromInt(LegacyComponent->Axles.Num()), FString::FromInt(Candidate.Axles.Num()));
-		AddDiff(TEXT("Modules"), TEXT("Converted"),
-			FString::FromInt(LegacyComponent->Modules.Num()), FString::FromInt(Candidate.ModuleGraph.Modules.Num()));
-		AddDiff(TEXT("ControlChannels"), TEXT("Converted"),
-			JoinNameList(LegacyNamedChannels), JoinNameList([&Candidate]()
-			{
-				TArray<FName> Channels;
-				for (const FCirrovaGraphSource& Source : Candidate.ModuleGraph.Sources) { Channels.AddUnique(Source.Channel); }
-				return Channels;
-			}()));
-		AddDiff(TEXT("ControlGraph"), TEXT("Checked"),
-			LegacyComponent->GetLastControlGraphError().IsEmpty() ? TEXT("CheckAccepted") : TEXT("CheckAcceptedWithError"),
-			Candidate.bUseControlGraph ? TEXT("Converted") : TEXT("Absent"));
-		AddDiff(TEXT("VisualBindings"), TEXT("NotPersistedInDefinition"),
-			FString::FromInt(VisualBindings.Num()), TEXT("0（保留在实例表现侧）"));
-		AddDiff(TEXT("BoneReferences"), TEXT("PreservedOnInstance"),
-			FString::FromInt(BoneReferenceCount), FString::FromInt(BoneReferenceCount));
-		AddDiff(TEXT("CollisionPolicies"), TEXT("PreservedOnInstance"),
-			FString::FromInt(CollisionPolicyCount), FString::FromInt(CollisionPolicyCount));
-		AddDiff(TEXT("Unmatched"), TEXT("Reported"), TEXT("0"), FString::FromInt(Preview.UnmatchedKeys.Num()));
-
-		// 5) 候选校验（模块图共享编译校验 + 定义静态校验）。
-		if (Candidate.bUseModuleGraph)
-		{
-			Preview.CandidateValidation = ValidateModuleGraphForHost(Candidate.ModuleGraph, GetStandardHostAnchors());
-			Preview.Diagnostics.Append(Preview.CandidateValidation.Diagnostics);
-		}
-		UCirrovaVehicleDefinition* TransientDefinition = NewObject<UCirrovaVehicleDefinition>(GetTransientPackage());
-		ApplySnapshotToDefinition(Candidate, TransientDefinition);
-		TArray<FCirrovaDefinitionDiagnostic> DefinitionDiagnostics;
-		FCirrovaDefinitionCompiler::ValidateStatic(TransientDefinition, DefinitionDiagnostics);
-		Diagnostics::AppendConverted(Preview.Diagnostics, DefinitionDiagnostics);
-		Preview.bCandidateValid = !Preview.HasErrors()
-			&& (!Candidate.bUseModuleGraph || Preview.CandidateValidation.bValid);
-		return Preview;
-	}
-
-	FString FCirrovaLegacyImportPreview::BuildCandidateCanonicalText() const
-	{
-		FString Text;
-		FString Error;
-		if (!SerializeSnapshotCanonical(Candidate, Text, Error))
-		{
-			return FString::Printf(TEXT("candidate_serialization_failed: %s"), *Error);
-		}
-		return Text;
-	}
-
-	FString FCirrovaLegacyImportPreview::BuildReportText() const
-	{
-		FString Text = FString::Printf(
-			TEXT("Cirrova 旧车只读导入预览\n源 Actor：%s\n源组件：%s\n候选有效：%s\n"),
-			*SourceActorPath, *SourceComponentPath, bCandidateValid ? TEXT("是") : TEXT("否"));
-		Text += TEXT("\n== 诊断 ==\n") + (Diagnostics.IsEmpty() ? FString(TEXT("<无>\n")) : Diagnostics::JoinText(Diagnostics, TEXT("\n")) + TEXT("\n"));
-		Text += TEXT("\n== 转换条目 ==\n");
-		for (const FCirrovaLegacyImportItem& Item : Items)
-		{
-			Text += FString::Printf(TEXT("[%s] %s | %s | %s\n"), *Item.Category, *Item.Key, *Item.Status, *Item.Detail);
-		}
-		Text += TEXT("\n== 差异报告 ==\n");
-		for (const FCirrovaDefinitionDiffEntry& Entry : Diff)
-		{
-			Text += FString::Printf(TEXT("%s | %s | 旧：%s | 候选：%s\n"), *Entry.Path, *Entry.Change, *Entry.Before, *Entry.After);
-		}
-		Text += TEXT("\n== 提供者 -> 已解析角色 -> 消费者 / 字段可用性 ==\n");
-		for (const FString& Line : RoleLinkLines) { Text += Line + TEXT("\n"); }
-		Text += TEXT("\n== 未匹配项 ==\n");
-		for (const FName Key : UnmatchedKeys) { Text += Key.ToString() + TEXT("\n"); }
-		Text += TEXT("\n== 需人工/实例侧处理 ==\n");
-		for (const FString& FollowUp : ManualFollowUps) { Text += FollowUp + TEXT("\n"); }
-		return Text;
-	}
-
-	FString FCirrovaLegacyImportPreview::ToJsonText() const
-	{
-		return FString::Printf(TEXT("{\"candidate_valid\":%s,\"diagnostic_count\":%d,\"item_count\":%d,\"diff_count\":%d,\"unmatched_count\":%d,\"source\":\"%s\"}"),
-			bCandidateValid ? TEXT("true") : TEXT("false"), Diagnostics.Num(), Items.Num(), Diff.Num(), UnmatchedKeys.Num(),
-			*EscapeForJson(SourceComponentPath));
-	}
-
-	bool SaveLegacyImportExplicit(
-		const FCirrovaLegacyImportPreview& Preview,
-		const FString& OutputDirectory,
-		FString& OutCandidatePath,
-		FString& OutReportPath,
-		FString& OutError
-	)
-	{
-		OutError.Reset();
-		OutCandidatePath.Reset();
-		OutReportPath.Reset();
-		if (OutputDirectory.IsEmpty())
-		{
-			OutError = TEXT("显式另存需要非空输出目录。");
-			return false;
-		}
-		if (!IFileManager::Get().MakeDirectory(*OutputDirectory, true))
-		{
-			OutError = TEXT("无法创建输出目录：") + OutputDirectory;
-			return false;
-		}
-		OutCandidatePath = FPaths::Combine(OutputDirectory, TEXT("candidate.txt"));
-		OutReportPath = FPaths::Combine(OutputDirectory, TEXT("report.txt"));
-		if (!FFileHelper::SaveStringToFile(Preview.BuildCandidateCanonicalText(), *OutCandidatePath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
-		{
-			OutError = TEXT("无法写出候选文件：") + OutCandidatePath;
-			return false;
-		}
-		if (!FFileHelper::SaveStringToFile(Preview.BuildReportText(), *OutReportPath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
-		{
-			OutError = TEXT("无法写出差异报告：") + OutReportPath;
-			return false;
-		}
-		return true;
-	}
-
-	// ---- Cook 前校验、迁移与序列化守卫 ----
+	// Cook 前校验与序列化守卫
 
 	namespace
 	{
@@ -2310,96 +3087,17 @@ namespace CirrovaAuthoring
 		FCirrovaAuthoringDiagnostic Diagnostic = Diagnostics::MakeError(
 			FName(TEXT("Cook.ForbiddenRuntimeReference")),
 			FString::Printf(TEXT("规范序列化数据包含禁止的运行时/编辑器图节点标记：%s。"), *Token));
-		Diagnostic.Expected = TEXT("仅包含可序列化规范字段（模块图/控制图/定义/角色/参数）");
+		Diagnostic.Expected = TEXT("仅包含可序列化规范字段（模块图/输入契约/定义/参数）");
 		Diagnostic.Actual = Token;
 		Diagnostic.SuggestedAction = TEXT("从保存数据中移除 PT 指针、运行时句柄或编辑器图节点；只保存稳定 ID 与规范字段");
 		OutDiagnostics.Add(MoveTemp(Diagnostic));
 		return false;
 	}
 
-	bool MigrateSnapshotToCurrent(
-		FCirrovaAuthoringSnapshot& InOutSnapshot,
-		TArray<FCirrovaAuthoringDiagnostic>* OutDiagnostics
-	)
-	{
-		bool bOk = true;
-		if (InOutSnapshot.SchemaVersion > 1)
-		{
-			FCirrovaAuthoringDiagnostic Diag = Diagnostics::MakeError(FName(TEXT("Cook.VersionUnsupported")),
-				FString::Printf(TEXT("定义 Schema 版本 %d 高于当前支持版本 1。"), InOutSnapshot.SchemaVersion));
-			Diag.Expected = TEXT("SchemaVersion <= 1");
-			Diag.Actual = FString::FromInt(InOutSnapshot.SchemaVersion);
-			Diag.SuggestedAction = TEXT("升级 Cirrova 插件或移除不支持的版本字段");
-			if (OutDiagnostics) { OutDiagnostics->Add(Diag); }
-			bOk = false;
-		}
-		else if (InOutSnapshot.SchemaVersion < 1)
-		{
-			InOutSnapshot.SchemaVersion = 1;
-			if (OutDiagnostics)
-			{
-				OutDiagnostics->Add(Diagnostics::MakeInfo(FName(TEXT("Cook.MigrationApplied")),
-					TEXT("已将定义 SchemaVersion 迁移到 1。")));
-			}
-		}
-		if (InOutSnapshot.ContractVersion < 1)
-		{
-			InOutSnapshot.ContractVersion = 1;
-			if (OutDiagnostics)
-			{
-				OutDiagnostics->Add(Diagnostics::MakeInfo(FName(TEXT("Cook.MigrationApplied")),
-					TEXT("已将 ContractVersion 迁移到 1。")));
-			}
-		}
-		if (InOutSnapshot.ContractFamily.IsNone())
-		{
-			InOutSnapshot.ContractFamily = FName(TEXT("Cirrova.Default"));
-		}
-		for (FCirrovaGraphModule& Module : InOutSnapshot.ModuleGraph.Modules)
-		{
-			if (Module.TypeVersion <= 0)
-			{
-				Module.TypeVersion = CirrovaModuleGraph::EffectorTypeVersion;
-				if (OutDiagnostics)
-				{
-					OutDiagnostics->Add(Diagnostics::MakeInfo(FName(TEXT("Cook.MigrationApplied")),
-						FString::Printf(TEXT("模块 %lld（%s）TypeVersion 已迁移到 %d。"),
-							Module.StableId, *Module.TypeId.ToString(), CirrovaModuleGraph::EffectorTypeVersion)));
-				}
-			}
-			else if (Module.TypeVersion > CirrovaModuleGraph::EffectorTypeVersion)
-			{
-				FCirrovaAuthoringDiagnostic Diag = Diagnostics::MakeError(FName(TEXT("Cook.ModuleVersionUnsupported")),
-					FString::Printf(TEXT("模块 %lld（%s）版本 %d 高于当前支持版本 %d。"),
-						Module.StableId, *Module.TypeId.ToString(), Module.TypeVersion, CirrovaModuleGraph::EffectorTypeVersion));
-				Diag.NodeId = Module.StableId;
-				Diag.Expected = FString::Printf(TEXT("TypeVersion <= %d"), CirrovaModuleGraph::EffectorTypeVersion);
-				Diag.Actual = FString::FromInt(Module.TypeVersion);
-				Diag.SuggestedAction = TEXT("升级插件或迁移模块版本");
-				if (OutDiagnostics) { OutDiagnostics->Add(Diag); }
-				bOk = false;
-			}
-		}
-		if (InOutSnapshot.ModuleGraph.AssemblyId <= 0)
-		{
-			InOutSnapshot.ModuleGraph.AssemblyId = 1;
-		}
-		if (InOutSnapshot.ControlGraph.SchemaVersion > CirrovaControlGraph::SchemaVersion)
-		{
-			FCirrovaAuthoringDiagnostic Diag = Diagnostics::MakeError(FName(TEXT("Cook.ControlGraphVersionUnsupported")),
-				FString::Printf(TEXT("控制图 Schema 版本 %d 高于当前支持版本 %d。"),
-					InOutSnapshot.ControlGraph.SchemaVersion, CirrovaControlGraph::SchemaVersion));
-			if (OutDiagnostics) { OutDiagnostics->Add(Diag); }
-			bOk = false;
-		}
-		return bOk;
-	}
-
 	FString FCirrovaPreCookReport::Describe() const
 	{
-		FString Text = FString::Printf(TEXT("Cook 前校验：%s，需要迁移：%s，规范哈希：%llu\n"),
+		FString Text = FString::Printf(TEXT("Cook 前校验：%s，规范哈希：%llu\n"),
 			bPassed ? TEXT("通过") : TEXT("失败"),
-			bMigrationRequired ? TEXT("是") : TEXT("否"),
 			static_cast<unsigned long long>(CanonicalHash));
 		for (const FName Category : CheckedCategories)
 		{
@@ -2422,38 +3120,15 @@ namespace CirrovaAuthoring
 			Report.Diagnostics.Add(MoveTemp(Diagnostic));
 		};
 
-		AddCategory(TEXT("Version"));
-		const bool bNeedsMigration = Input.Snapshot.SchemaVersion < 1
-			|| Input.Snapshot.ContractVersion < 1
-			|| Input.Snapshot.ModuleGraph.Modules.ContainsByPredicate([](const FCirrovaGraphModule& Module)
-			{
-				return Module.TypeVersion <= 0;
-			});
-		FCirrovaAuthoringSnapshot Mutable = Input.Snapshot;
-		TArray<FCirrovaAuthoringDiagnostic> MigrationDiagnostics;
-		const bool bMigrationOk = MigrateSnapshotToCurrent(Mutable, &MigrationDiagnostics);
-		for (const FCirrovaAuthoringDiagnostic& Diagnostic : MigrationDiagnostics)
-		{
-			if (Diagnostic.IsError()) { AddDiag(Diagnostic); }
-		}
-		if (bNeedsMigration)
-		{
-			Report.bMigrationRequired = true;
-			AddDiag(Diagnostics::MakeWarning(FName(TEXT("Cook.MigrationRequired")),
-				TEXT("规范数据是旧版本；Cook 前应调用显式迁移并重新保存。")));
-		}
-		if (bMigrationOk && bNeedsMigration)
-		{
-			AddDiag(Diagnostics::MakeInfo(FName(TEXT("Cook.MigrationPreviewOk")),
-				TEXT("旧版本副本可按当前规范迁移；原输入未被隐式修改。")));
-		}
-
 		AddCategory(TEXT("ModuleTypes"));
-		const FCirrovaModuleRegistry& Registry = FCirrovaModuleRegistry::Get();
-		for (const FCirrovaGraphModule& Module : Mutable.ModuleGraph.Modules)
+		const CirrovaModuleGraph::FCirrovaModuleValidationResolver ParamResolver =
+			FCirrovaModuleCatalog::Get().MakeValidationResolver();
+		const FCirrovaAuthoringSnapshot& Snapshot = Input.Snapshot;
+		for (const FCirrovaGraphModule& Module : Snapshot.ModuleGraph.Modules)
 		{
 			FString ParamError;
-			if (!Registry.IsRegistered(Module.TypeId))
+			FCirrovaResolvedModuleDefinition Resolved;
+			if (!FCirrovaModuleCatalog::Get().ResolveByTypeId(Module.TypeId, Resolved))
 			{
 				FCirrovaAuthoringDiagnostic Diagnostic = Diagnostics::MakeError(FName(TEXT("Cook.MissingModuleType")),
 					FString::Printf(TEXT("模块 %lld 引用的插件类型 %s 缺失或未注册。"),
@@ -2461,10 +3136,11 @@ namespace CirrovaAuthoring
 				Diagnostic.NodeId = Module.StableId;
 				Diagnostic.Expected = TEXT("已注册模块类型（含插件/项目扩展类型）");
 				Diagnostic.Actual = Module.TypeId.ToString();
-				Diagnostic.SuggestedAction = TEXT("启用提供该模块类型的插件/模块，或在迁移报告中替换/移除该模块");
+				Diagnostic.SuggestedAction = TEXT("启用提供该模块类型的插件/模块，或从模块图中替换/移除该模块");
 				AddDiag(MoveTemp(Diagnostic));
 			}
-			else if (!Registry.ValidateParameters(Module.TypeId, Module.Parameters, ParamError))
+			else if (ParamResolver.ValidateParameters.IsSet()
+				&& !ParamResolver.ValidateParameters(Module.TypeId, Module.Parameters, ParamError))
 			{
 				FCirrovaAuthoringDiagnostic Diagnostic = Diagnostics::MakeError(FName(TEXT("Cook.ModuleParameterInvalid")),
 					FString::Printf(TEXT("模块 %lld（%s）参数非法：%s"),
@@ -2478,58 +3154,38 @@ namespace CirrovaAuthoring
 		}
 
 		AddCategory(TEXT("ModuleGraph"));
-		FCirrovaModuleGraphValidationResult GraphValidation;
-		const bool bHasGraph = Mutable.bUseModuleGraph || !IsDefinitionSnapshotEmptyGraph(Mutable.ModuleGraph);
-		if (bHasGraph)
+		const FCirrovaModuleGraphValidationResult GraphValidation = ValidateModuleGraphForHost(Snapshot.ModuleGraph);
+		if (!GraphValidation.bValid)
 		{
-			TArray<FName> HostAnchors = GetStandardHostAnchors();
-			for (const FCirrovaGraphAnchor& Anchor : Mutable.ModuleGraph.Anchors)
+			for (const FCirrovaAuthoringDiagnostic& Diagnostic : GraphValidation.Diagnostics)
 			{
-				if (!Anchor.Anchor.IsNone()) { HostAnchors.AddUnique(Anchor.Anchor); }
+				if (Diagnostic.IsError()) { AddDiag(Diagnostic); }
 			}
-			GraphValidation = ValidateModuleGraphForHost(Mutable.ModuleGraph, HostAnchors);
-			if (!GraphValidation.bValid)
+			if (!GraphValidation.Diagnostics.ContainsByPredicate([](const FCirrovaAuthoringDiagnostic& D) { return D.IsError(); }))
 			{
-				for (const FCirrovaAuthoringDiagnostic& Diagnostic : GraphValidation.Diagnostics)
-				{
-					if (Diagnostic.IsError()) { AddDiag(Diagnostic); }
-				}
-				if (!GraphValidation.Diagnostics.ContainsByPredicate([](const FCirrovaAuthoringDiagnostic& D) { return D.IsError(); }))
-				{
-					AddDiag(Diagnostics::MakeError(FName(TEXT("Cook.ModuleGraphCompileFailed")),
-						GraphValidation.RuntimeCompileError.IsEmpty() ? TEXT("模块图编译失败。") : GraphValidation.RuntimeCompileError));
-				}
+				AddDiag(Diagnostics::MakeError(FName(TEXT("Cook.ModuleGraphCompileFailed")),
+					GraphValidation.RuntimeCompileError.IsEmpty() ? TEXT("模块图编译失败。") : GraphValidation.RuntimeCompileError));
 			}
 		}
 
-		AddCategory(TEXT("ControlGraph"));
-		const bool bHasControl = Mutable.bUseControlGraph || !Mutable.ControlGraph.Nodes.IsEmpty() || !Mutable.ControlGraph.Edges.IsEmpty();
-		if (bHasControl)
+		AddCategory(TEXT("Snapshot"));
 		{
-			FString ControlError;
-			if (!Mutable.ControlGraph.Validate(ControlError))
+			TArray<FCirrovaAuthoringDiagnostic> SnapshotDiagnostics;
+			ValidateSnapshotExtensions(Snapshot, SnapshotDiagnostics);
+			for (FCirrovaAuthoringDiagnostic& Diagnostic : SnapshotDiagnostics)
 			{
-				AddDiag(Diagnostics::MakeError(FName(TEXT("Cook.ControlGraphInvalid")),
-					ControlError.IsEmpty() ? TEXT("控制图文档校验失败。") : ControlError));
-			}
-			else
-			{
-				FCirrovaControlGraph Compiled;
-				if (!Compiled.Compile(Mutable.ControlGraph, ControlError))
-				{
-					AddDiag(Diagnostics::MakeError(FName(TEXT("Cook.ControlGraphCompileFailed")),
-						ControlError.IsEmpty() ? TEXT("控制图编译失败。") : ControlError));
-				}
+				AddDiag(MoveTemp(Diagnostic));
 			}
 		}
 
 		AddCategory(TEXT("Definition"));
 		UCirrovaVehicleDefinition* TransientDefinition = NewObject<UCirrovaVehicleDefinition>(GetTransientPackage());
-		ApplySnapshotToDefinition(Mutable, TransientDefinition);
+		ApplySnapshotToDefinition(Snapshot, TransientDefinition);
 		TArray<FCirrovaDefinitionDiagnostic> DefinitionDiagnostics;
 		FCirrovaDefinitionCompiler::ValidateStatic(TransientDefinition, DefinitionDiagnostics);
 		for (const FCirrovaDefinitionDiagnostic& Source : DefinitionDiagnostics)
 		{
+			if (IsSnapshotCoveredDefinitionDiagnosticCode(Source.Code)) { continue; }
 			FCirrovaAuthoringDiagnostic Diagnostic;
 			Diagnostic.Severity = Source.Severity;
 			Diagnostic.Code = Source.Code;
@@ -2594,23 +3250,17 @@ namespace CirrovaAuthoring
 		AddCategory(TEXT("SerializationGuard"));
 		FString GraphJson;
 		FString GraphJsonError;
-		if (bHasGraph && Mutable.ModuleGraph.ToJson(GraphJson, GraphJsonError))
+		const CirrovaModuleGraph::FCirrovaModuleValidationResolver GraphResolver =
+			FCirrovaModuleCatalog::Get().MakeValidationResolver();
+		if (Snapshot.ModuleGraph.ToJson(GraphJson, GraphJsonError, &GraphResolver))
 		{
 			TArray<FCirrovaAuthoringDiagnostic> ScanDiagnostics;
 			ScanForbiddenRuntimeReferences(GraphJson, ScanDiagnostics);
 			for (FCirrovaAuthoringDiagnostic& Diagnostic : ScanDiagnostics) { AddDiag(MoveTemp(Diagnostic)); }
 		}
-		FString ControlJson;
-		FString ControlJsonError;
-		if (bHasControl && Mutable.ControlGraph.ToJson(ControlJson, ControlJsonError))
-		{
-			TArray<FCirrovaAuthoringDiagnostic> ScanDiagnostics;
-			ScanForbiddenRuntimeReferences(ControlJson, ScanDiagnostics);
-			for (FCirrovaAuthoringDiagnostic& Diagnostic : ScanDiagnostics) { AddDiag(MoveTemp(Diagnostic)); }
-		}
 		FString SnapshotText;
 		FString SnapshotError;
-		if (SerializeSnapshotCanonical(Mutable, SnapshotText, SnapshotError))
+		if (SerializeSnapshotCanonical(Snapshot, SnapshotText, SnapshotError))
 		{
 			TArray<FCirrovaAuthoringDiagnostic> ScanDiagnostics;
 			ScanForbiddenRuntimeReferences(SnapshotText, ScanDiagnostics);
@@ -2629,14 +3279,14 @@ namespace CirrovaAuthoring
 			{
 				FCirrovaAuthoringDiagnostic Diagnostic = Diagnostics::MakeError(FName(TEXT("Cook.ForbiddenRuntimeProperty")),
 					FString::Printf(TEXT("定义 USTRUCT 包含禁止序列化的运行时/编辑器字段：%s"), *PropertyPath));
-				Diagnostic.Expected = TEXT("仅规范字段（稳定 ID、文档结构、角色/参数）");
+				Diagnostic.Expected = TEXT("仅规范字段（稳定 ID、文档结构、输入契约/参数）");
 				Diagnostic.Actual = PropertyPath;
 				Diagnostic.SuggestedAction = TEXT("移除 PT 指针/编辑器图节点字段或改为稳定 ID/软引用");
 				AddDiag(MoveTemp(Diagnostic));
 			}
 		}
 
-		Report.CanonicalHash = ComputeSnapshotHash(Mutable);
+		Report.CanonicalHash = ComputeSnapshotHash(Snapshot);
 		Report.bPassed = !Diagnostics::HasError(Report.Diagnostics);
 		return Report;
 	}
