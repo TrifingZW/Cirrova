@@ -22,11 +22,14 @@ public class CirrovaEditor : ModuleRules
 				"AssetTools",
 				"AssetRegistry",
 				"DataValidation",
+				"PropertyEditor",
 				"Slate",
 				"SlateCore",
 				"InputCore",
 				"Json",
-				"JsonUtilities"
+				"JsonUtilities",
+				"GraphEditor",
+				"ToolMenus"
 			]
 		);
 	}

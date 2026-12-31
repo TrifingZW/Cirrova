@@ -1,7 +1,7 @@
 #include "CirrovaVehicleDefinitionAssetTypeActions.h"
 
-#include "CirrovaEditorModule.h"
 #include "CirrovaVehicleDefinition.h"
+#include "CirrovaVehicleDefinitionEditor.h"
 
 #define LOCTEXT_NAMESPACE "CirrovaVehicleDefinitionAssetTypeActions"
 
@@ -30,13 +30,18 @@ void FCirrovaVehicleDefinitionAssetTypeActions::OpenAssetEditor(
 	TSharedPtr<IToolkitHost> EditWithinLevelEditor
 )
 {
-	(void)EditWithinLevelEditor;
 	for (UObject* Object : InObjects)
 	{
-		if (UCirrovaVehicleDefinition* Definition = Cast<UCirrovaVehicleDefinition>(Object))
+		UCirrovaVehicleDefinition* Definition = Cast<UCirrovaVehicleDefinition>(Object);
+		if (!Definition)
 		{
-			FCirrovaEditorModule::OpenDefinitionEditor(Definition);
+			continue;
 		}
+		TSharedRef<FCirrovaVehicleDefinitionEditor> Editor = MakeShared<FCirrovaVehicleDefinitionEditor>();
+		const EToolkitMode::Type Mode = EditWithinLevelEditor.IsValid()
+			? EToolkitMode::WorldCentric
+			: EToolkitMode::Standalone;
+		Editor->Initialize(Definition, Mode, EditWithinLevelEditor);
 	}
 }
 

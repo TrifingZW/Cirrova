@@ -1,5 +1,6 @@
 #include "CirrovaVehicleDefinitionFactory.h"
 
+#include "CirrovaInputContract.h"
 #include "CirrovaVehicleDefinition.h"
 
 UCirrovaVehicleDefinitionFactory::UCirrovaVehicleDefinitionFactory()
@@ -23,5 +24,16 @@ UObject* UCirrovaVehicleDefinitionFactory::FactoryCreateNew(
 	(void)Context;
 	(void)Warn;
 	UClass* ClassToUse = InClass ? InClass : SupportedClass.Get();
-	return NewObject<UCirrovaVehicleDefinition>(InParent, ClassToUse, InName, Flags);
+	UCirrovaVehicleDefinition* Definition = NewObject<UCirrovaVehicleDefinition>(InParent, ClassToUse, InName, Flags);
+	if (!Definition)
+	{
+		return nullptr;
+	}
+
+	Definition->ModuleGraph = FCirrovaModuleGraphDocument();
+	Definition->ModuleGraph.AssemblyId = 1;
+
+	Definition->InputContract = CirrovaInputContract::BuildDefaultContract();
+
+	return Definition;
 }

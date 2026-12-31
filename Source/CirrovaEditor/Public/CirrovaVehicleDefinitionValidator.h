@@ -9,11 +9,10 @@
  *
  * 只调用 Runtime 的 CirrovaAuthoring::ValidateDefinitionForCook；不复制规则。
  *
- * 覆盖范围说明：载具定义资产按设计只保存角色/轮/轴/模块图/控制图等规范数据，
- * 不保存行为类路径与软引用；因此自动资产校验实际覆盖 Version/ModuleTypes/ModuleGraph/
- * ControlGraph/Definition/SerializationGuard 以及迁移/禁用标记检查。行为类加载与软引用
- * 检查仅通过显式 ValidateDefinitionForCook 输入的 BehaviorClassPaths/SoftReferences 验证，
- * 不在自动资产校验路径内猜测或伪造引用。
+ * 覆盖范围说明：载具定义资产只保存模块图、节点覆盖与输入契约等规范数据，
+ * 不保存行为类路径与软引用；因此自动资产校验实际覆盖模块图/模块定义解析/输入契约等
+ * 自动可发现类别。行为类加载与软引用检查仅通过显式 ValidateDefinitionForCook 输入的
+ * BehaviorClassPaths/SoftReferences 验证，不在自动资产校验路径内猜测或伪造引用。
  */
 UCLASS()
 class CIRROVAEDITOR_API UCirrovaVehicleDefinitionValidator : public UEditorValidatorBase

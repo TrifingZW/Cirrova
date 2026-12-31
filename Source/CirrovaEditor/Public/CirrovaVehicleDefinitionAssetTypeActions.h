@@ -3,7 +3,7 @@
 #include "CoreMinimal.h"
 #include "AssetTypeActions_Base.h"
 
-/** 内容浏览器中 UCirrovaVehicleDefinition 的打开/定位动作，打开 Cirrova 编写面板。 */
+/** 内容浏览器中 UCirrovaVehicleDefinition 的打开/定位动作，打开载具资产编辑器。 */
 class FCirrovaVehicleDefinitionAssetTypeActions final : public FAssetTypeActions_Base
 {
 public:
