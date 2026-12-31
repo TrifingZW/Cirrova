@@ -1209,7 +1209,7 @@ void UCirrovaVehicleComponent::BuildModuleDerivedRuntimeState(
 					if (RuleOverride.bOverrideSemantic) { Existing.Rule.Semantic = RuleOverride.SemanticOverride; }
 					if (RuleOverride.bOverrideScale) { Existing.Rule.Scale = RuleOverride.Scale; }
 					if (RuleOverride.bOverrideOffset) { Existing.Rule.Offset = RuleOverride.Offset; }
-					Existing.bEnabled = RuleOverride.bEnabledOverride;
+					if (RuleOverride.bOverrideEnabled) { Existing.bEnabled = RuleOverride.bEnabledOverride; }
 				}
 				else if (RuleOverride.bAddIfMissing)
 				{
@@ -1223,7 +1223,7 @@ void UCirrovaVehicleComponent::BuildModuleDerivedRuntimeState(
 					Added.Rule.AxisLocal = FVector(0.0f, 1.0f, 0.0f);
 					Added.Rule.Scale = RuleOverride.Scale;
 					Added.Rule.Offset = RuleOverride.Offset;
-					Added.bEnabled = RuleOverride.bEnabledOverride;
+					Added.bEnabled = RuleOverride.bOverrideEnabled ? RuleOverride.bEnabledOverride : true;
 				}
 			}
 		}
@@ -4900,6 +4900,7 @@ bool UCirrovaVehicleComponent::BuildRuntime(
 	{
 		TopologyDiagnostics = Compiled.Diagnostics;
 	}
+	Assembly->SetTopologyPorts(Compiled.PortIds);
 
 	Runtime.ThrottleSignalPort = Compiled.Port(FName(TEXT("Cockpit")), FName(TEXT("throttle")));
 	Runtime.GearSignalPort = Compiled.Port(FName(TEXT("Cockpit")), FName(TEXT("gear")));
@@ -7701,7 +7702,6 @@ void UCirrovaVehicleComponent::UpdatePresentationHandlers(
 {
 	if (!IsInGameThread()) { return; }
 	if (!bPresentationEnabled) { return; }
-	if (bResimulating) { return; }
 	if (!bPhysicsStateActive || bEndedPlay) { return; }
 	if (PresentationHandlerRuntimes.IsEmpty()) { return; }
 	for (FCirrovaPresentationHandlerRuntime& Runtime : PresentationHandlerRuntimes)
@@ -8095,8 +8095,11 @@ void UCirrovaVehicleComponent::UpdatePresentationBindings()
 				{
 					FVector Axis = Rule.AxisLocal.GetSafeNormal();
 					if (Axis.IsNearlyZero()) { Axis = FVector(0.0f, 1.0f, 0.0f); }
-					FTransform OutLocal = RestRelative;
-					const FQuat NewRotation = (RestRelative.GetRotation() * FQuat(Axis, Mapped)).GetNormalized();
+					const FTransform Base = RestRelative * Binding.ComponentOffset;
+					if (!IsFinitePresentationTransform(Base)) { continue; }
+					FTransform OutLocal = Base;
+					OutLocal.SetLocation(Base.GetTranslation() + Binding.AnimationOffset);
+					const FQuat NewRotation = (Base.GetRotation() * FQuat(Axis, Mapped)).GetNormalized();
 					OutLocal.SetRotation(NewRotation);
 					if (!IsFinitePresentationTransform(OutLocal)) { continue; }
 					SceneTarget->SetRelativeTransform(OutLocal, false, nullptr, ETeleportType::None);
@@ -8115,8 +8118,10 @@ void UCirrovaVehicleComponent::UpdatePresentationBindings()
 				{
 					FVector Axis = Rule.AxisLocal.GetSafeNormal();
 					if (Axis.IsNearlyZero()) { Axis = FVector(0.0f, 1.0f, 0.0f); }
-					FTransform OutLocal = RestRelative;
-					OutLocal.SetLocation(RestRelative.GetLocation() + Axis * Mapped);
+					const FTransform Base = RestRelative * Binding.ComponentOffset;
+					if (!IsFinitePresentationTransform(Base)) { continue; }
+					FTransform OutLocal = Base;
+					OutLocal.SetLocation(Base.GetTranslation() + Axis * Mapped + Binding.AnimationOffset);
 					if (!IsFinitePresentationTransform(OutLocal)) { continue; }
 					SceneTarget->SetRelativeTransform(OutLocal, false, nullptr, ETeleportType::None);
 					Runtime.bApplied = true;
@@ -8156,18 +8161,21 @@ void UCirrovaVehicleComponent::UpdatePresentationBindings()
 				const FTransform RestRelative = Runtime.bRestCaptured
 					? Runtime.RestRelative
 					: SceneTarget->GetRelativeTransform();
-				FTransform OutLocal = RestRelative;
+				const FTransform Base = RestRelative * Binding.ComponentOffset;
+				if (!IsFinitePresentationTransform(Base)) { continue; }
+				FTransform OutLocal = Base;
 				if (Binding.bGameplayValueRotate)
 				{
 					FVector Axis = Binding.SpinAxisLocal.GetSafeNormal();
 					if (Axis.IsNearlyZero()) { Axis = FVector::UpVector; }
-					OutLocal.SetRotation(RestRelative.GetRotation() * FQuat(Axis, MappedValue));
+					OutLocal.SetLocation(Base.GetTranslation() + Binding.AnimationOffset);
+					OutLocal.SetRotation(Base.GetRotation() * FQuat(Axis, MappedValue));
 				}
 				else
 				{
 					FVector Axis = Binding.GameplayValueAxis.GetSafeNormal();
 					if (Axis.IsNearlyZero()) { Axis = FVector::UpVector; }
-					OutLocal.SetLocation(RestRelative.GetLocation() + Axis * MappedValue);
+					OutLocal.SetLocation(Base.GetTranslation() + Axis * MappedValue + Binding.AnimationOffset);
 				}
 				if (!IsFinitePresentationTransform(OutLocal)) { continue; }
 				SceneTarget->SetRelativeLocationAndRotation(
@@ -10003,7 +10011,7 @@ void UCirrovaVehicleComponent::RebuildSkeletalAnimationSnapshot()
 					Entry.StableId = RuleModuleStableId;
 					Entry.BoneName = Binding.BoneName;
 					Entry.bRotate = true;
-					Entry.LocalRotation = Anim->LocalRotation;
+					Entry.LocalRotation = (Binding.ComponentOffset.GetRotation() * Anim->LocalRotation).GetNormalized();
 					Entries.Add(MoveTemp(Entry));
 					continue;
 				}
@@ -10014,7 +10022,8 @@ void UCirrovaVehicleComponent::RebuildSkeletalAnimationSnapshot()
 					Entry.StableId = RuleModuleStableId;
 					Entry.BoneName = Binding.BoneName;
 					Entry.bTranslate = true;
-					Entry.LocalTranslation = Anim->LocalTranslation + Binding.AnimationOffset;
+					Entry.LocalTranslation = Anim->LocalTranslation
+						+ Binding.ComponentOffset.GetTranslation() + Binding.AnimationOffset;
 					Entries.Add(MoveTemp(Entry));
 					continue;
 				}
@@ -10061,14 +10070,15 @@ void UCirrovaVehicleComponent::RebuildSkeletalAnimationSnapshot()
 				FVector Axis = Rule.AxisLocal.GetSafeNormal();
 				if (Axis.IsNearlyZero()) { Axis = FVector(0.0f, 1.0f, 0.0f); }
 				Entry.bTranslate = true;
-				Entry.LocalTranslation = Axis * Mapped + Binding.AnimationOffset;
+				Entry.LocalTranslation = Axis * Mapped
+					+ Binding.ComponentOffset.GetTranslation() + Binding.AnimationOffset;
 			}
 			else if (Rule.Semantic == ECirrovaPresentationSemantic::SpinAroundAxis)
 			{
 				FVector Axis = Rule.AxisLocal.GetSafeNormal();
 				if (Axis.IsNearlyZero()) { Axis = FVector(0.0f, 1.0f, 0.0f); }
 				Entry.bRotate = true;
-				Entry.LocalRotation = FQuat(Axis, Mapped);
+				Entry.LocalRotation = (Binding.ComponentOffset.GetRotation() * FQuat(Axis, Mapped)).GetNormalized();
 			}
 			else if (Binding.bGameplayValueRotate)
 			{
@@ -10076,7 +10086,7 @@ void UCirrovaVehicleComponent::RebuildSkeletalAnimationSnapshot()
 				if (Axis.IsNearlyZero()) { Axis = Binding.SpinAxisLocal.GetSafeNormal(); }
 				if (Axis.IsNearlyZero()) { Axis = FVector(0.0f, 1.0f, 0.0f); }
 				Entry.bRotate = true;
-				Entry.LocalRotation = FQuat(Axis, Mapped);
+				Entry.LocalRotation = (Binding.ComponentOffset.GetRotation() * FQuat(Axis, Mapped)).GetNormalized();
 			}
 			else
 			{
@@ -10084,7 +10094,8 @@ void UCirrovaVehicleComponent::RebuildSkeletalAnimationSnapshot()
 				if (Axis.IsNearlyZero()) { Axis = Binding.GameplayValueAxis.GetSafeNormal(); }
 				if (Axis.IsNearlyZero()) { Axis = FVector::UpVector; }
 				Entry.bTranslate = true;
-				Entry.LocalTranslation = Axis * Mapped + Binding.AnimationOffset;
+				Entry.LocalTranslation = Axis * Mapped
+					+ Binding.ComponentOffset.GetTranslation() + Binding.AnimationOffset;
 			}
 			Entries.Add(MoveTemp(Entry));
 			continue;
@@ -10107,14 +10118,15 @@ void UCirrovaVehicleComponent::RebuildSkeletalAnimationSnapshot()
 				FVector Axis = Binding.SpinAxisLocal.GetSafeNormal();
 				if (Axis.IsNearlyZero()) { Axis = FVector(0.0f, 1.0f, 0.0f); }
 				Entry.bRotate = true;
-				Entry.LocalRotation = FQuat(Axis, Mapped);
+				Entry.LocalRotation = (Binding.ComponentOffset.GetRotation() * FQuat(Axis, Mapped)).GetNormalized();
 			}
 			else
 			{
 				FVector Axis = Binding.GameplayValueAxis.GetSafeNormal();
 				if (Axis.IsNearlyZero()) { Axis = FVector::UpVector; }
 				Entry.bTranslate = true;
-				Entry.LocalTranslation = Axis * Mapped + Binding.AnimationOffset;
+				Entry.LocalTranslation = Axis * Mapped
+					+ Binding.ComponentOffset.GetTranslation() + Binding.AnimationOffset;
 			}
 			Entries.Add(MoveTemp(Entry));
 			continue;
@@ -10128,9 +10140,12 @@ void UCirrovaVehicleComponent::RebuildSkeletalAnimationSnapshot()
 			Entry.BoneName = Binding.BoneName;
 			Entry.bRotate = Anim->bRotate;
 			Entry.bTranslate = Anim->bTranslate;
-			Entry.LocalRotation = Entry.bRotate ? Anim->LocalRotation : FQuat::Identity;
-			Entry.LocalTranslation = (Entry.bTranslate ? Anim->LocalTranslation : FVector::ZeroVector)
-				+ Binding.AnimationOffset;
+			Entry.LocalRotation = Entry.bRotate
+				? (Binding.ComponentOffset.GetRotation() * Anim->LocalRotation).GetNormalized()
+				: FQuat::Identity;
+			Entry.LocalTranslation = (Entry.bTranslate
+				? Anim->LocalTranslation + Binding.ComponentOffset.GetTranslation()
+				: FVector::ZeroVector) + Binding.AnimationOffset;
 			Entries.Add(MoveTemp(Entry));
 			continue;
 		}

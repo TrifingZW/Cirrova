@@ -69,7 +69,7 @@ namespace CirrovaContainer
 	{
 		return {
 			Detail::MakePortDescriptor("throttle", EDomain::SignalScalar, EDirection::Input),
-			Detail::MakePortDescriptor("shaft", EDomain::Rotational1D, EDirection::Output),
+			Detail::MakePortDescriptor("shaft", EDomain::Rotational1D, EDirection::Output, 8),
 		};
 	}
 

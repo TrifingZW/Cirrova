@@ -18,4 +18,8 @@ namespace CirrovaTopologyFromModules
 		const FCirrovaModularTopologyInput& Input,
 		FCirrovaVehicleTopologySpec& OutSpec,
 		TArray<FCirrovaTopologyDiagnostic>& OutDiagnostics);
+
+	/** 计算启用的拓扑模块对应的拓扑节点 StableId；命名规则与 BuildTopologySpec 一致。 */
+	CIRROVA_API TMap<int64, FName> BuildTopologyNodeIds(
+		const FCirrovaModularTopologyInput& Input);
 }

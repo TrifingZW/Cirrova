@@ -7,6 +7,7 @@
 #include "CirrovaModuleDefinitionValidation.h"
 #include "CirrovaModuleGraphDocument.h"
 #include "CirrovaModuleRegistry.h"
+#include "CirrovaTopologyFromModules.h"
 
 namespace
 {
@@ -189,6 +190,17 @@ bool FCirrovaModuleAssembly::CompileAndPublish(
 		if (Definition.TypeId.IsNone() || ResolvedByTypeId.Contains(Definition.TypeId)) { continue; }
 		ResolvedByTypeId.Add(Definition.TypeId, &Definition);
 	}
+	TMap<int64, const FCirrovaResolvedModuleDefinition*> ResolvedByNode;
+	if (ResolvedDefinitions.Num() == Document.Modules.Num())
+	{
+		for (int32 ModuleIndex = 0; ModuleIndex < Document.Modules.Num(); ++ModuleIndex)
+		{
+			if (ResolvedDefinitions[ModuleIndex].TypeId == Document.Modules[ModuleIndex].TypeId)
+			{
+				ResolvedByNode.Add(Document.Modules[ModuleIndex].StableId, &ResolvedDefinitions[ModuleIndex]);
+			}
+		}
+	}
 
 	CirrovaModuleGraph::FCirrovaModuleValidationResolver Resolver;
 	Resolver.ResolveDescriptor = [&ResolvedByTypeId](
@@ -210,6 +222,43 @@ bool FCirrovaModuleAssembly::CompileAndPublish(
 	) -> bool
 	{
 		if (const FCirrovaResolvedModuleDefinition* Definition = ResolvedByTypeId.FindRef(TypeId))
+		{
+			return CirrovaModuleDefinitionValidation::ValidateParameterOverrides(
+				Definition->Parameters,
+				Parameters,
+				OutParamError
+			);
+		}
+		return FCirrovaModuleRegistry::Get().ValidateParameters(TypeId, Parameters, OutParamError);
+	};
+	Resolver.ResolveNodeDescriptor = [&ResolvedByNode, &ResolvedByTypeId](
+		const int64 StableId,
+		const FName TypeId,
+		FCirrovaModuleTypeDescriptor& OutDescriptor
+	) -> bool
+	{
+		if (const FCirrovaResolvedModuleDefinition* Definition = ResolvedByNode.FindRef(StableId))
+		{
+			OutDescriptor = MakeDescriptorFromResolved(*Definition);
+			return true;
+		}
+		if (const FCirrovaResolvedModuleDefinition* Definition = ResolvedByTypeId.FindRef(TypeId))
+		{
+			OutDescriptor = MakeDescriptorFromResolved(*Definition);
+			return true;
+		}
+		return FCirrovaModuleRegistry::Get().GetDescriptor(TypeId, OutDescriptor);
+	};
+	Resolver.ValidateNodeParameters = [&ResolvedByNode, &ResolvedByTypeId](
+		const int64 StableId,
+		const FName TypeId,
+		const TMap<FName, FCirrovaParameterValue>& Parameters,
+		FString& OutParamError
+	) -> bool
+	{
+		const FCirrovaResolvedModuleDefinition* Definition = ResolvedByNode.FindRef(StableId);
+		if (!Definition) { Definition = ResolvedByTypeId.FindRef(TypeId); }
+		if (Definition)
 		{
 			return CirrovaModuleDefinitionValidation::ValidateParameterOverrides(
 				Definition->Parameters,
@@ -540,6 +589,70 @@ bool FCirrovaModuleAssembly::CompileAndPublish(
 	}
 
 	// 连接模块输出端口到模块输入端口，并标记目标输入已连接。
+	const TMap<int64, FName> TopologyNodeIds = CirrovaTopologyFromModules::BuildTopologyNodeIds(
+		CirrovaTopologyFromModules::FCirrovaModularTopologyInput{ &Document, &ResolvedDefinitions });
+	const auto ResolveTopologyPort = [this, &TopologyNodeIds](
+		const int64 StableId,
+		const FCirrovaResolvedModuleDefinition& Definition,
+		const FName ModulePort,
+		CirrovaContainer::FPortId& OutPort,
+		bool& bOutMapped) -> bool
+	{
+		bOutMapped = false;
+		const FName* NodePort = Definition.TopologyBinding.PortToNodePort.Find(ModulePort);
+		if (!NodePort) { return false; }
+		bOutMapped = true;
+		const FName* NodeId = TopologyNodeIds.Find(StableId);
+		if (!NodeId) { return false; }
+		const FString Key = FString::Printf(TEXT("%s.%s"), *NodeId->ToString(), *NodePort->ToString());
+		const CirrovaContainer::FPortId* Found = TopologyPorts.Find(Key);
+		if (!Found || !Found->IsValid()) { return false; }
+		OutPort = *Found;
+		return true;
+	};
+	const auto MarkTargetBindingConnected = [&BindingsByStableId](const int64 TargetNodeId, const FName TargetPort)
+	{
+		FPlannedModuleBindings* TargetBindings = BindingsByStableId.Find(TargetNodeId);
+		if (!TargetBindings) { return; }
+		for (FCirrovaBoundModulePort& Binding : TargetBindings->ShaftBindings)
+		{
+			if (Binding.Name == TargetPort)
+			{
+				Binding.bConnected = true;
+				return;
+			}
+		}
+		for (FCirrovaBoundModulePort& Binding : TargetBindings->TriggerBindings)
+		{
+			if (Binding.Name == TargetPort)
+			{
+				Binding.bConnected = true;
+				return;
+			}
+		}
+	};
+	const auto ConnectModuleEdge = [&OutError, &Graph](
+		const int64 EdgeId,
+		const CirrovaContainer::FPortId SourcePort,
+		const CirrovaContainer::FPortId TargetPort,
+		const FName SourcePortName,
+		const FName TargetPortName) -> bool
+	{
+		std::string ConnectError;
+		if (!Graph.Connect(SourcePort, TargetPort, nullptr, &ConnectError))
+		{
+			OutError = FString::Printf(
+				TEXT("模块图边 %lld 无法连接模块端口 %s -> %s：%s"),
+				EdgeId,
+				*SourcePortName.ToString(),
+				*TargetPortName.ToString(),
+				*FromUtf8(ConnectError)
+			);
+			return false;
+		}
+		return true;
+	};
+
 	for (const FCirrovaGraphEdge& Edge : Document.Edges)
 	{
 		const FCirrovaResolvedModuleDefinition* const* SourceDefinition =
@@ -555,7 +668,83 @@ bool FCirrovaModuleAssembly::CompileAndPublish(
 			&& (*SourceDefinition)->TopologyBinding.bCreatesTopologyNode;
 		const bool bTargetTopology = *TargetDefinition
 			&& (*TargetDefinition)->TopologyBinding.bCreatesTopologyNode;
-		if (bSourceTopology || bTargetTopology) { continue; }
+		if (bSourceTopology && bTargetTopology) { continue; }
+
+		if (bSourceTopology || bTargetTopology)
+		{
+			// 编写层预览无基础拓扑，拓扑端口边由文档校验与运行时拓扑编译处理。
+			if (TopologyPorts.IsEmpty()) { continue; }
+			if (bSourceTopology)
+			{
+				CirrovaContainer::FPortId SourcePort;
+				bool bMapped = false;
+				const bool bResolved = ResolveTopologyPort(
+					Edge.Source.NodeId, **SourceDefinition, Edge.Source.Port, SourcePort, bMapped);
+				if (!bMapped) { continue; }
+				if (!bResolved)
+				{
+					OutError = FString::Printf(
+						TEXT("模块图边 %lld 的拓扑源端口 %lld.%s 不在当前拓扑中。"),
+						Edge.StableId, Edge.Source.NodeId, *Edge.Source.Port.ToString());
+					return false;
+				}
+				if (GtOnlyModules.Contains(Edge.Target.NodeId) || !NodeByStableId.Contains(Edge.Target.NodeId))
+				{
+					OutError = FString::Printf(TEXT("模块图边 %lld 的目标模块缺少物理节点。"), Edge.StableId);
+					return false;
+				}
+				const TArray<CirrovaContainer::FPortId>* TargetPorts = PortsByStableId.Find(Edge.Target.NodeId);
+				const int32 TargetPortIndex = (*TargetDefinition)->Ports.IndexOfByPredicate(
+					[&Edge](const FCirrovaPortSchema& Port) { return Port.Name == Edge.Target.Port; });
+				if (!TargetPorts || TargetPortIndex == INDEX_NONE || !TargetPorts->IsValidIndex(TargetPortIndex))
+				{
+					OutError = FString::Printf(
+						TEXT("模块图边 %lld 的模块端口 %s -> %s 无效。"),
+						Edge.StableId, *Edge.Source.Port.ToString(), *Edge.Target.Port.ToString());
+					return false;
+				}
+				if (!ConnectModuleEdge(Edge.StableId, SourcePort, (*TargetPorts)[TargetPortIndex], Edge.Source.Port, Edge.Target.Port))
+				{
+					return false;
+				}
+				MarkTargetBindingConnected(Edge.Target.NodeId, Edge.Target.Port);
+				continue;
+			}
+
+			CirrovaContainer::FPortId TargetPort;
+			bool bMapped = false;
+			const bool bResolved = ResolveTopologyPort(
+				Edge.Target.NodeId, **TargetDefinition, Edge.Target.Port, TargetPort, bMapped);
+			if (!bMapped) { continue; }
+			if (!bResolved)
+			{
+				OutError = FString::Printf(
+					TEXT("模块图边 %lld 的拓扑目标端口 %lld.%s 不在当前拓扑中。"),
+					Edge.StableId, Edge.Target.NodeId, *Edge.Target.Port.ToString());
+				return false;
+			}
+			if (GtOnlyModules.Contains(Edge.Source.NodeId) || !NodeByStableId.Contains(Edge.Source.NodeId))
+			{
+				OutError = FString::Printf(TEXT("模块图边 %lld 的源模块缺少物理节点。"), Edge.StableId);
+				return false;
+			}
+			const TArray<CirrovaContainer::FPortId>* SourcePorts = PortsByStableId.Find(Edge.Source.NodeId);
+			const int32 SourcePortIndex = (*SourceDefinition)->Ports.IndexOfByPredicate(
+				[&Edge](const FCirrovaPortSchema& Port) { return Port.Name == Edge.Source.Port; });
+			if (!SourcePorts || SourcePortIndex == INDEX_NONE || !SourcePorts->IsValidIndex(SourcePortIndex))
+			{
+				OutError = FString::Printf(
+					TEXT("模块图边 %lld 的模块端口 %s -> %s 无效。"),
+					Edge.StableId, *Edge.Source.Port.ToString(), *Edge.Target.Port.ToString());
+				return false;
+			}
+			if (!ConnectModuleEdge(Edge.StableId, (*SourcePorts)[SourcePortIndex], TargetPort, Edge.Source.Port, Edge.Target.Port))
+			{
+				return false;
+			}
+			continue;
+		}
+
 		if (GtOnlyModules.Contains(Edge.Source.NodeId) || GtOnlyModules.Contains(Edge.Target.NodeId))
 		{
 			OutError = FString::Printf(
@@ -592,46 +781,11 @@ bool FCirrovaModuleAssembly::CompileAndPublish(
 			);
 			return false;
 		}
-		std::string ConnectError;
-		if (!Graph.Connect(
-			(*SourcePorts)[SourcePortIndex],
-			(*TargetPorts)[TargetPortIndex],
-			nullptr,
-			&ConnectError))
+		if (!ConnectModuleEdge(Edge.StableId, (*SourcePorts)[SourcePortIndex], (*TargetPorts)[TargetPortIndex], Edge.Source.Port, Edge.Target.Port))
 		{
-			OutError = FString::Printf(
-				TEXT("模块图边 %lld 无法连接模块端口 %s -> %s：%s"),
-				Edge.StableId,
-				*Edge.Source.Port.ToString(),
-				*Edge.Target.Port.ToString(),
-				*FromUtf8(ConnectError)
-			);
 			return false;
 		}
-		if (FPlannedModuleBindings* TargetBindings = BindingsByStableId.Find(Edge.Target.NodeId))
-		{
-			bool bMarked = false;
-			for (FCirrovaBoundModulePort& Binding : TargetBindings->ShaftBindings)
-			{
-				if (Binding.Name == Edge.Target.Port)
-				{
-					Binding.bConnected = true;
-					bMarked = true;
-					break;
-				}
-			}
-			if (!bMarked)
-			{
-				for (FCirrovaBoundModulePort& Binding : TargetBindings->TriggerBindings)
-				{
-					if (Binding.Name == Edge.Target.Port)
-					{
-						Binding.bConnected = true;
-						break;
-					}
-				}
-			}
-		}
+		MarkTargetBindingConnected(Edge.Target.NodeId, Edge.Target.Port);
 	}
 
 	if (!Next->Simulator->Recompile(&CompileError))

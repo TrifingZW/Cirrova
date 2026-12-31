@@ -322,11 +322,80 @@ namespace
 
 namespace CirrovaTopologyFromModules
 {
+	TMap<int64, FName> BuildTopologyNodeIds(const FCirrovaModularTopologyInput& Input)
+	{
+		TMap<int64, FName> Result;
+		if (!Input.Document || !Input.ResolvedDefinitions) { return Result; }
+		const FCirrovaModuleGraphDocument& Document = *Input.Document;
+		const TArray<FCirrovaResolvedModuleDefinition>& Definitions = *Input.ResolvedDefinitions;
+
+		const auto FindDefinition = [&Definitions](const FName TypeId) -> const FCirrovaResolvedModuleDefinition*
+		{
+			for (const FCirrovaResolvedModuleDefinition& Definition : Definitions)
+			{
+				if (Definition.TypeId == TypeId) { return &Definition; }
+			}
+			return nullptr;
+		};
+		const auto FindModuleDefinition = [&Document, &Definitions, &FindDefinition](
+			const int32 ModuleIndex,
+			const FCirrovaGraphModule& Module) -> const FCirrovaResolvedModuleDefinition*
+		{
+			if (Definitions.Num() == Document.Modules.Num() && Definitions[ModuleIndex].TypeId == Module.TypeId)
+			{
+				return &Definitions[ModuleIndex];
+			}
+			return FindDefinition(Module.TypeId);
+		};
+
+		int32 ClutchCount = 0;
+		int32 GearboxCount = 0;
+		for (int32 ModuleIndex = 0; ModuleIndex < Document.Modules.Num(); ++ModuleIndex)
+		{
+			const FCirrovaGraphModule& Module = Document.Modules[ModuleIndex];
+			if (!Module.bEnabled) { continue; }
+			const FCirrovaResolvedModuleDefinition* Definition = FindModuleDefinition(ModuleIndex, Module);
+			if (!Definition || !Definition->TopologyBinding.bCreatesTopologyNode) { continue; }
+			const FName NodeKind = Definition->TopologyBinding.NodeKind;
+			if (NodeKind == FName(TEXT("Clutch"))) { ++ClutchCount; }
+			else if (NodeKind == FName(TEXT("Gearbox"))) { ++GearboxCount; }
+		}
+
+		for (int32 ModuleIndex = 0; ModuleIndex < Document.Modules.Num(); ++ModuleIndex)
+		{
+			const FCirrovaGraphModule& Module = Document.Modules[ModuleIndex];
+			if (!Module.bEnabled) { continue; }
+			const FCirrovaResolvedModuleDefinition* Definition = FindModuleDefinition(ModuleIndex, Module);
+			if (!Definition || !Definition->TopologyBinding.bCreatesTopologyNode) { continue; }
+			const FName NodeKind = Definition->TopologyBinding.NodeKind;
+			if (NodeKind == FName(TEXT("Chassis")))
+			{
+				Result.Add(Module.StableId, FName(TEXT("Chassis")));
+			}
+			else if (NodeKind == FName(TEXT("Wheel")))
+			{
+				Result.Add(Module.StableId, FName(*FString::Printf(TEXT("Wheel.%lld"), Module.StableId)));
+			}
+			else if (NodeKind == FName(TEXT("Clutch")) && ClutchCount == 1)
+			{
+				Result.Add(Module.StableId, FName(TEXT("Clutch")));
+			}
+			else if (NodeKind == FName(TEXT("Gearbox")) && GearboxCount == 1)
+			{
+				Result.Add(Module.StableId, FName(TEXT("Gearbox")));
+			}
+			else
+			{
+				Result.Add(Module.StableId, FName(*MakeDefaultNodeId(*Definition, Module)));
+			}
+		}
+		return Result;
+	}
+
 	bool BuildTopologySpec(
 		const FCirrovaModularTopologyInput& Input,
 		FCirrovaVehicleTopologySpec& OutSpec,
-		TArray<FCirrovaTopologyDiagnostic>& OutDiagnostics
-	)
+		TArray<FCirrovaTopologyDiagnostic>& OutDiagnostics)
 	{
 		OutSpec = FCirrovaVehicleTopologySpec{};
 		OutDiagnostics.Reset();
@@ -978,6 +1047,7 @@ namespace CirrovaTopologyFromModules
 			}
 			else if (Info.NodeKind == ENodeKind::Gearbox)
 			{
+				ApplyMappedParameters(Node, *Info.Definition, *Info.Module);
 				if (const FCirrovaParameterValue* ForwardRatios =
 					FindEffectiveParameter(*Info.Definition, *Info.Module, FName(TEXT("ForwardRatios"))))
 				{

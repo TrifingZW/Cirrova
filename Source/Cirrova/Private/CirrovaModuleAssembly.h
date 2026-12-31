@@ -49,6 +49,8 @@ public:
 	void SetInitialRevision(uint64 InRevision) { InitialRevision = InRevision; }
 	/** 注入基础 GT 计划与 PT 采样描述；后续每个修订继承并补充模块输出声明。 */
 	void SetBaseTopologyPlan(const FCirrovaGtPlan& BasePlan, const TArray<FCirrovaPtSampleBinding>& SampleBindings);
+	/** 注入基础拓扑编译后的端口映射（键为 "节点.端口"），用于连接拓扑节点与效应器模块。 */
+	void SetTopologyPorts(const TMap<FString, CirrovaContainer::FPortId>& InPorts) { TopologyPorts = InPorts; }
 	/** 更新后续修订继承的行为模板槽位；当前修订布局由组件历史刷新。 */
 	void SetBaseBehaviorSlots(const TArray<FCirrovaGtBehaviorSlot>& Slots) { BaseGtPlan.Behaviors = Slots; }
 	/** 按精确修订读取已接受模块布局；不存在返回 false，不用最新计划代替。 */
@@ -99,6 +101,8 @@ private:
 	FCirrovaGtPlan BaseGtPlan;
 	TArray<FCirrovaPtSampleBinding> BaseSampleBindings;
 	TArray<FCirrovaPlanRevisionLayout> RevisionLayouts;
+	// 基础拓扑的端口映射；与基础拓扑图同源，供拓扑节点到效应器模块的边解析端口。
+	TMap<FString, CirrovaContainer::FPortId> TopologyPorts;
 	// 首个计划修订号基值（拓扑重建时由组件设定）。
 	uint64 InitialRevision = 0;
 	// 1D 岛隐式求解开关；模块重编译/分叉后仍需生效。
