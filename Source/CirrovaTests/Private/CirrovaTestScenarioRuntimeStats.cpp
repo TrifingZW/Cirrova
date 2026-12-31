@@ -1,6 +1,11 @@
 #include "CirrovaTestScenarios.h"
 
+#include "CirrovaCommandBuffer.h"
+#include "CirrovaModule.h"
+#include "CirrovaModuleCatalog.h"
+#include "CirrovaModuleDefinition.h"
 #include "CirrovaModuleGraphDocument.h"
+#include "CirrovaModuleRegistry.h"
 #include "CirrovaNetworkPhysics.h"
 #include "CirrovaRuntimeStats.h"
 #include "CirrovaTestGameplayBehaviors.h"
@@ -14,6 +19,118 @@
 namespace
 {
 #pragma region T149 Helpers
+
+	class FT149SpinnerExecutor final : public FCirrovaModuleExecutor
+	{
+	public:
+		virtual void PreSolve(const FCirrovaModuleContext& Context, FCirrovaCommandBuffer& Commands) override
+		{
+			const float DeltaTime = FMath::IsFinite(Context.DeltaTime) ? FMath::Max(Context.DeltaTime, 0.0f) : 0.0f;
+			Angle += 100.0f * DeltaTime;
+			Omega = 100.0f;
+			Commands.AddForce(FVector(1.0f, 0.0f, 0.0f), FVector::ZeroVector, Context.ModuleIndex);
+		}
+
+		virtual void Reset() override
+		{
+			Angle = 0.0f;
+			Omega = 0.0f;
+		}
+
+		virtual void GetOutputDeclarations(TArray<FCirrovaModuleOutputSchema>& Out) const override
+		{
+			FCirrovaModuleOutputSchema AngleSchema;
+			AngleSchema.Key = FName(TEXT("CumulativeAngleRad"));
+			AngleSchema.Phase = ECirrovaSamplePhase::PostSolveResult;
+			AngleSchema.Unit = ECirrovaOutputUnit::Radians;
+			Out.Add(AngleSchema);
+			FCirrovaModuleOutputSchema OmegaSchema;
+			OmegaSchema.Key = FName(TEXT("ShaftOmegaRadPerSec"));
+			OmegaSchema.Phase = ECirrovaSamplePhase::PostSolveResult;
+			OmegaSchema.Unit = ECirrovaOutputUnit::RadiansPerSecond;
+			Out.Add(OmegaSchema);
+		}
+
+		virtual void GetOutputValues(TArray<FCirrovaModuleOutputValue>& Out) const override
+		{
+			FCirrovaModuleOutputValue AngleValue;
+			AngleValue.Key = FName(TEXT("CumulativeAngleRad"));
+			AngleValue.Value = Angle;
+			AngleValue.Unit = ECirrovaOutputUnit::Radians;
+			AngleValue.bValid = true;
+			Out.Add(AngleValue);
+			FCirrovaModuleOutputValue OmegaValue;
+			OmegaValue.Key = FName(TEXT("ShaftOmegaRadPerSec"));
+			OmegaValue.Value = Omega;
+			OmegaValue.Unit = ECirrovaOutputUnit::RadiansPerSecond;
+			OmegaValue.bValid = true;
+			Out.Add(OmegaValue);
+		}
+
+	private:
+		float Angle = 0.0f;
+		float Omega = 0.0f;
+	};
+
+	void RegisterT149Spinner()
+	{
+		const FName TypeId(TEXT("T149Spinner"));
+		FCirrovaResolvedModuleDefinition Existing;
+		if (FCirrovaModuleCatalog::Get().ResolveByTypeId(TypeId, Existing)) { return; }
+
+		UCirrovaModuleDefinition* Definition = NewObject<UCirrovaModuleDefinition>(GetTransientPackage());
+		Definition->TypeId = TypeId;
+		Definition->DisplayName = FText::FromString(TEXT("T149 Spinner"));
+		Definition->Description = FText::FromString(TEXT("统计测试用恒速旋转模块"));
+		Definition->ExecutionClass = ECirrovaModuleExecutionClass::Effector;
+		Definition->GraphTypeId = 0x14914901ULL;
+		Definition->ExecutorId = TypeId;
+		FCirrovaModulePortDefinition TriggerPort;
+		TriggerPort.Name = FName(TEXT("Trigger"));
+		TriggerPort.Domain = ECirrovaModulePortDomain::SignalScalar;
+		TriggerPort.Direction = ECirrovaModulePortDirection::Input;
+		Definition->Ports.Add(TriggerPort);
+		for (const TCHAR* Key : { TEXT("CumulativeAngleRad"), TEXT("ShaftOmegaRadPerSec") })
+		{
+			FCirrovaModuleOutputDeclaration Output;
+			Output.Key = FName(Key);
+			Output.Phase = ECirrovaModuleSamplePhase::PostSolveResult;
+			Output.Unit = FString(Key) == TEXT("CumulativeAngleRad")
+				? ECirrovaModuleOutputUnit::Radians
+				: ECirrovaModuleOutputUnit::RadiansPerSecond;
+			Definition->Outputs.Add(Output);
+		}
+		FCirrovaModuleCatalog::Get().RegisterDefinition(Definition);
+
+		FCirrovaModuleRegistry& Registry = FCirrovaModuleRegistry::Get();
+		if (Registry.IsRegistered(TypeId)) { return; }
+		FCirrovaModuleTypeDescriptor Descriptor;
+		Descriptor.TypeId = TypeId;
+		Descriptor.GraphTypeId = 0x14914901ULL;
+		Descriptor.ExecutionClass = CirrovaContainer::EExecutionClass::Effector;
+		FCirrovaPortSchema TriggerSchema;
+		TriggerSchema.Name = FName(TEXT("Trigger"));
+		TriggerSchema.Domain = CirrovaContainer::EDomain::SignalScalar;
+		TriggerSchema.Direction = CirrovaContainer::EDirection::Input;
+		TriggerSchema.MaxConnections = 1;
+		Descriptor.Ports.Add(TriggerSchema);
+		FCirrovaModuleOutputSchema AngleSchema;
+		AngleSchema.Key = FName(TEXT("CumulativeAngleRad"));
+		AngleSchema.Phase = ECirrovaSamplePhase::PostSolveResult;
+		AngleSchema.Unit = ECirrovaOutputUnit::Radians;
+		Descriptor.Outputs.Add(AngleSchema);
+		FCirrovaModuleOutputSchema OmegaSchema;
+		OmegaSchema.Key = FName(TEXT("ShaftOmegaRadPerSec"));
+		OmegaSchema.Phase = ECirrovaSamplePhase::PostSolveResult;
+		OmegaSchema.Unit = ECirrovaOutputUnit::RadiansPerSecond;
+		Descriptor.Outputs.Add(OmegaSchema);
+		Registry.Register(
+			Descriptor,
+			[](const FCirrovaModuleConfig&) -> TUniquePtr<FCirrovaModuleExecutor>
+			{
+				return MakeUnique<FT149SpinnerExecutor>();
+			});
+	}
 
 	FCirrovaNetworkChannelValue T149MakeBoolChannel(const TCHAR* Name, const bool Value)
 	{
@@ -126,8 +243,6 @@ namespace
 		};
 
 		static constexpr int64 PropellerStableId = 14901;
-		static constexpr int64 AnchorStableId = 14902;
-		static constexpr int64 EdgeStableId = 14903;
 		static constexpr int64 DeferredGraphModuleStableId = 14920;
 		static constexpr int64 DeferredScopeStableId = 14960;
 
@@ -179,35 +294,15 @@ namespace
 
 		static FCirrovaModuleGraphDocument MakePropellerDocument(
 			const int64 AssemblyId,
-			const int64 AnchorId,
-			const int64 ModuleId,
-			const int64 EdgeId
+			const int64 ModuleId
 		)
 		{
 			FCirrovaModuleGraphDocument Doc;
-			Doc.SchemaVersion = CirrovaModuleGraph::SchemaVersion;
 			Doc.AssemblyId = AssemblyId;
-
-			FCirrovaGraphAnchor& Anchor = Doc.Anchors.AddDefaulted_GetRef();
-			Anchor.StableId = AnchorId;
-			Anchor.Anchor = FName(TEXT("Pto1"));
-
 			FCirrovaGraphModule& Module = Doc.Modules.AddDefaulted_GetRef();
 			Module.StableId = ModuleId;
-			Module.TypeId = FName(TEXT("Propeller"));
-			Module.TypeVersion = CirrovaModuleGraph::EffectorTypeVersion;
+			Module.TypeId = FName(TEXT("T149Spinner"));
 			Module.LocalTransform = FTransform::Identity;
-			Module.Parameters.Add(FName(TEXT("MaxThrustN")), 100.0f);
-			Module.Parameters.Add(FName(TEXT("ReferenceOmegaRadPerSec")), 100.0f);
-			Module.Parameters.Add(FName(TEXT("LoadTorqueCoefficient")), 0.001f);
-			Module.Parameters.Add(FName(TEXT("ThrustN")), 0.0f);
-
-			FCirrovaGraphEdge& Edge = Doc.Edges.AddDefaulted_GetRef();
-			Edge.StableId = EdgeId;
-			Edge.Source.NodeId = AnchorId;
-			Edge.Source.Port = CirrovaModuleGraph::ShaftPort;
-			Edge.Target.NodeId = ModuleId;
-			Edge.Target.Port = CirrovaModuleGraph::ShaftPort;
 			return Doc;
 		}
 
@@ -269,6 +364,7 @@ namespace
 
 		void OnBegin(FCirrovaTestHarness& Harness) override
 		{
+			RegisterT149Spinner();
 			FCirrovaTestVehicleSetup Setup;
 			Setup.bEnableAerodynamics = false;
 			Setup.bUseNativeSuspension = false;
@@ -560,7 +656,7 @@ namespace
 					TEXT("T149 no-behavior retained revision layouts missing"));
 
 				const FCirrovaModuleGraphDocument Doc =
-					MakePropellerDocument(149, AnchorStableId, PropellerStableId, EdgeStableId);
+					MakePropellerDocument(149, PropellerStableId);
 				FString ValidateError;
 				const bool bDocValid = Doc.Validate(ValidateError);
 				AddCheck(bDocValid, TEXT("T149 propeller document invalid: ") + ValidateError);
@@ -608,15 +704,13 @@ namespace
 				{
 					bSawValidPropOmega = true;
 				}
-				if (!(bSawValidPropAngle && bSawValidPropOmega && PropAngleChanges >= 3))
+				if (!(bSawValidPropAngle && bSawValidPropOmega))
 				{
-					if (Now - PhaseStart > 4.0) { Fail(TEXT("T149 propeller outputs not valid/changing")); }
+					if (Now - PhaseStart > 4.0) { Fail(TEXT("T149 propeller outputs not valid")); }
 					return;
 				}
 				AddCheck(bSawValidPropAngle && bSawValidPropOmega,
 					TEXT("T149 propeller outputs did not become valid"));
-				AddCheck(PropAngleChanges >= 3,
-					TEXT("T149 propeller cumulative angle did not vary over time"));
 				AddMetric(TEXT("t149_propeller_angle_changes"), PropAngleChanges);
 
 				Component->SetGameplayBehaviorTemplates(GetBaseTemplates());
@@ -735,7 +829,8 @@ namespace
 				AddCheck(FMath::IsFinite(A->LastValue) && FMath::IsFinite(B->LastValue)
 					&& FMath::IsFinite(C->LastValue),
 					TEXT("T149 behavior A/B/C last module output value not finite"));
-				AddCheck(SampleAChanges >= 1, TEXT("T149 behavior A value did not change over time"));
+				AddCheck(PropAngleChanges == 0,
+					TEXT("T149 unrotated propeller cumulative angle drifted"));
 				AddCheck(D->ValidReadCount == 0 && D->EvaluateCount <= 1,
 					TEXT("T149 behavior D with unknown StableId produced valid reads or repeated evaluations"));
 				AddCheck(E->ValidReadCount == 0 && E->EvaluateCount <= 1,

@@ -1,8 +1,280 @@
 #include "CirrovaTestVehicle.h"
 
+#include "CirrovaModuleRegistry.h"
 #include "CirrovaPhysicsAdapter.h"
+#include "CirrovaVehicleDefinition.h"
 #include "Components/BoxComponent.h"
 #include "PhysicsEngine/BodyInstance.h"
+
+namespace
+{
+	uint32 HashChannelText(const FString& Text)
+	{
+		uint32 Hash = 2166136261u;
+		for (const TCHAR Ch : Text)
+		{
+			Hash ^= static_cast<uint32>(Ch);
+			Hash *= 16777619u;
+		}
+		return Hash;
+	}
+
+	int64 EffectiveWheelStableId(const FCirrovaWheelConfig& Config, const int32 Index)
+	{
+		return Config.StableId >= 0 ? static_cast<int64>(Config.StableId) : static_cast<int64>(Index);
+	}
+
+	void FillDefaultMountBindings(
+		const FCirrovaTestPresetConfig& Config,
+		UCirrovaVehicleComponent& Vehicle
+	)
+	{
+		if (!Vehicle.RoleMountBindings.IsEmpty()) { return; }
+		for (const FCirrovaRoleDeclaration& Declaration : Config.RoleDeclarations)
+		{
+			if (Declaration.RoleName.IsNone()) { continue; }
+			const FCirrovaRoleProviderBinding* Binding = Config.RoleProviderBindings.FindByPredicate(
+				[&Declaration](const FCirrovaRoleProviderBinding& Candidate)
+				{
+					return Candidate.RoleName == Declaration.RoleName;
+				}
+			);
+			if (!Binding || Binding->ProviderKind != ECirrovaRoleProviderKind::Wheel) { continue; }
+			int32 WheelIndex = INDEX_NONE;
+			for (int32 Index = 0; Index < Config.WheelConfigs.Num(); ++Index)
+			{
+				if (EffectiveWheelStableId(Config.WheelConfigs[Index], Index) == Binding->StableId)
+				{
+					WheelIndex = Index;
+					break;
+				}
+			}
+			if (WheelIndex == INDEX_NONE) { continue; }
+			FCirrovaRoleMountBinding MountBinding;
+			MountBinding.RoleName = Declaration.RoleName;
+			MountBinding.SourceKind = ECirrovaRoleMountSourceKind::ExplicitLocal;
+			MountBinding.Space = ECirrovaRoleMountSpace::ChassisLocal;
+			MountBinding.LocalTransform = FTransform(
+				FRotator::ZeroRotator,
+				Config.WheelConfigs[WheelIndex].MountLocation
+			);
+			Vehicle.RoleMountBindings.Add(MountBinding);
+		}
+	}
+
+	void ApplyWheelSuspensionPresets(
+		FCirrovaTestPresetConfig& Config,
+		const bool bUseBaselineSuspension,
+		const bool bUseProgressiveSuspension
+	)
+	{
+		// 由旧夹具字段迁移：基线/渐进悬挂统一修改预设内轮配置。
+		if (bUseBaselineSuspension)
+		{
+			for (FCirrovaWheelConfig& WheelConfig : Config.WheelConfigs)
+			{
+				WheelConfig.CompressionDamping = 0.0f;
+				WheelConfig.ReboundDamping = 0.0f;
+				WheelConfig.SuspensionPreload = 0.0f;
+				WheelConfig.BumpStopStiffness = 0.0f;
+				WheelConfig.BumpStopStart = 0.0f;
+				WheelConfig.SuspensionCurve.Reset();
+			}
+		}
+		if (bUseProgressiveSuspension)
+		{
+			for (FCirrovaWheelConfig& WheelConfig : Config.WheelConfigs)
+			{
+				WheelConfig.CompressionDamping = 3600.0f;
+				WheelConfig.ReboundDamping = 5200.0f;
+				WheelConfig.SuspensionPreload = 200.0f;
+				WheelConfig.BumpStopStiffness = 30000.0f;
+				WheelConfig.BumpStopStart = 0.12f;
+				WheelConfig.SuspensionCurve.Reset();
+				auto AddPoint = [&WheelConfig](const float Compression, const float Scale)
+				{
+					FCirrovaSuspensionCurvePoint Point;
+					Point.Compression = Compression;
+					Point.StiffnessScale = Scale;
+					WheelConfig.SuspensionCurve.Add(Point);
+				};
+				AddPoint(0.0f, 1.0f);
+				AddPoint(0.10f, 1.0f);
+				AddPoint(0.13f, 1.25f);
+				AddPoint(0.15f, 1.5f);
+			}
+		}
+	}
+}
+
+void FillDefaultTestPresetRoles(FCirrovaTestPresetConfig& Config)
+{
+	Config.RoleDeclarations.Reset();
+	Config.RoleProviderBindings.Reset();
+	static const TCHAR* FourWheelRoles[] = {
+		TEXT("FrontLeft"), TEXT("FrontRight"), TEXT("RearLeft"), TEXT("RearRight")
+	};
+	const int32 WheelCount = Config.WheelConfigs.Num();
+	for (int32 Index = 0; Index < WheelCount; ++Index)
+	{
+		const FName RoleName = WheelCount == 4
+			? FName(FourWheelRoles[Index])
+			: FName(*FString::Printf(TEXT("Wheel%d"), Index));
+		FCirrovaRoleDeclaration& Declaration = Config.RoleDeclarations.AddDefaulted_GetRef();
+		Declaration.RoleName = RoleName;
+		Declaration.Type = ECirrovaRoleType::Wheel;
+		FCirrovaRoleProviderBinding& Binding = Config.RoleProviderBindings.AddDefaulted_GetRef();
+		Binding.RoleName = RoleName;
+		Binding.ProviderKind = ECirrovaRoleProviderKind::Wheel;
+		Binding.StableId = EffectiveWheelStableId(Config.WheelConfigs[Index], Index);
+	}
+}
+
+FCirrovaModuleGraphDocument MakeModuleGraphFromConfigs(
+	const TArray<FCirrovaTestModuleConfig>& Configs,
+	const int64 AssemblyId
+)
+{
+	FCirrovaModuleGraphDocument Document;
+	Document.AssemblyId = AssemblyId;
+
+	// 1) 保留配置中的正 StableId（含重复项，由图校验拒绝）；仅非正项分配唯一正值。
+	TSet<int64> ReservedIds;
+	for (const FCirrovaTestModuleConfig& Config : Configs)
+	{
+		if (Config.StableId > 0) { ReservedIds.Add(Config.StableId); }
+	}
+	TSet<int64> UsedIds;
+	int64 NextFallbackId = 1;
+	TArray<int64> ResolvedIds;
+	ResolvedIds.Reserve(Configs.Num());
+	int64 MaxModuleId = 0;
+	for (const FCirrovaTestModuleConfig& Config : Configs)
+	{
+		int64 Id = Config.StableId;
+		if (Id <= 0)
+		{
+			while (ReservedIds.Contains(NextFallbackId) || UsedIds.Contains(NextFallbackId))
+			{
+				++NextFallbackId;
+			}
+			Id = NextFallbackId++;
+			ReservedIds.Add(Id);
+		}
+		UsedIds.Add(Id);
+		ResolvedIds.Add(Id);
+		MaxModuleId = FMath::Max(MaxModuleId, Id);
+	}
+
+	// 2) 写入模块定义。
+	Document.Modules.Reserve(Configs.Num());
+	for (int32 Index = 0; Index < Configs.Num(); ++Index)
+	{
+		const FCirrovaTestModuleConfig& Config = Configs[Index];
+		FCirrovaGraphModule& Module = Document.Modules.AddDefaulted_GetRef();
+		Module.StableId = ResolvedIds[Index];
+		Module.TypeId = Config.TypeId;
+		Module.bEnabled = Config.bEnabled;
+		Module.LocalTransform = Config.LocalTransform;
+		Module.Parameters = Config.Parameters;
+	}
+
+	// 3) 控制源：命名通道按名称稳定映射；None 通道为每个模块创建独立源。
+	constexpr int64 NamedSourceSpan = 500000;
+	const int64 SourceBase = FMath::Max<int64>(MaxModuleId + 1, 1000000);
+	TSet<int64> UsedSourceIds;
+	TSet<FString> UsedChannelNames;
+	for (const FCirrovaTestModuleConfig& Config : Configs)
+	{
+		if (!Config.Channel.IsNone()) { UsedChannelNames.Add(Config.Channel.ToString()); }
+	}
+	TMap<FName, int64> NamedSourceIds;
+	TArray<int64> ModuleSourceIds;
+	TArray<FName> ModuleChannels;
+	ModuleSourceIds.Reserve(Configs.Num());
+	ModuleChannels.Reserve(Configs.Num());
+	for (int32 Index = 0; Index < Configs.Num(); ++Index)
+	{
+		const FCirrovaTestModuleConfig& Config = Configs[Index];
+		if (!Config.Channel.IsNone())
+		{
+			ModuleChannels.Add(Config.Channel);
+			if (const int64* Existing = NamedSourceIds.Find(Config.Channel))
+			{
+				ModuleSourceIds.Add(*Existing);
+				continue;
+			}
+			int64 SourceId = SourceBase + 1
+				+ static_cast<int64>(HashChannelText(Config.Channel.ToString()) % NamedSourceSpan);
+			while (UsedSourceIds.Contains(SourceId))
+			{
+				SourceId = SourceBase + 1 + ((SourceId - SourceBase) % NamedSourceSpan);
+			}
+			UsedSourceIds.Add(SourceId);
+			NamedSourceIds.Add(Config.Channel, SourceId);
+			ModuleSourceIds.Add(SourceId);
+			continue;
+		}
+
+		int64 SourceId = SourceBase + NamedSourceSpan + 1 + ResolvedIds[Index];
+		while (UsedSourceIds.Contains(SourceId)) { ++SourceId; }
+		UsedSourceIds.Add(SourceId);
+		ModuleSourceIds.Add(SourceId);
+		FString ChannelText = FString::Printf(TEXT("Private%lld"), static_cast<long long>(ResolvedIds[Index]));
+		while (UsedChannelNames.Contains(ChannelText))
+		{
+			ChannelText += TEXT("_");
+		}
+		UsedChannelNames.Add(ChannelText);
+		ModuleChannels.Add(FName(*ChannelText));
+	}
+
+	TSet<int64> AddedSourceIds;
+	for (int32 Index = 0; Index < Configs.Num(); ++Index)
+	{
+		const int64 SourceId = ModuleSourceIds[Index];
+		if (AddedSourceIds.Contains(SourceId)) { continue; }
+		AddedSourceIds.Add(SourceId);
+		FCirrovaGraphSource& Source = Document.Sources.AddDefaulted_GetRef();
+		Source.StableId = SourceId;
+		Source.Channel = ModuleChannels[Index];
+	}
+
+	// 4) 每个模块连到首个标量输入端口。
+	const FCirrovaModuleRegistry& Registry = FCirrovaModuleRegistry::Get();
+	int64 NextEdgeId = 1;
+	for (int32 Index = 0; Index < Configs.Num(); ++Index)
+	{
+		FCirrovaModuleTypeDescriptor Descriptor;
+		if (!Registry.GetDescriptor(Configs[Index].TypeId, Descriptor)) { continue; }
+		const FCirrovaPortSchema* InputPort = Descriptor.Ports.FindByPredicate(
+			[](const FCirrovaPortSchema& Port)
+			{
+				return Port.Domain == CirrovaContainer::EDomain::SignalScalar
+					&& (Port.Direction == CirrovaContainer::EDirection::Input
+						|| Port.Direction == CirrovaContainer::EDirection::Bidirectional);
+			}
+		);
+		if (!InputPort)
+		{
+			InputPort = Descriptor.Ports.FindByPredicate(
+				[](const FCirrovaPortSchema& Port)
+				{
+					return Port.Direction == CirrovaContainer::EDirection::Input
+						|| Port.Direction == CirrovaContainer::EDirection::Bidirectional;
+				}
+			);
+		}
+		if (!InputPort) { continue; }
+		FCirrovaGraphEdge& Edge = Document.Edges.AddDefaulted_GetRef();
+		Edge.StableId = NextEdgeId++;
+		Edge.Source.NodeId = ModuleSourceIds[Index];
+		Edge.Source.Port = CirrovaModuleGraph::SourcePort;
+		Edge.Target.NodeId = ResolvedIds[Index];
+		Edge.Target.Port = InputPort->Name;
+	}
+	return Document;
+}
 
 float UCirrovaTestClusterUnionComponent::GetMass() const
 {
@@ -62,7 +334,39 @@ void ACirrovaTestVehicle::PostInitializeComponents()
 		Chassis->SetPhysicsAngularVelocityInDegrees(FVector::ZeroVector);
 	}
 
-	Vehicle->DriveLayout = DriveLayout;
+	// 1) 构造测试预设配置；物理回归夹具不创建定义资产。
+	FCirrovaTestPresetConfig Config;
+	if (WheelConfigs.Num() > 0)
+	{
+		Config.WheelConfigs = WheelConfigs;
+	}
+	else
+	{
+		const FVector DefaultLocations[] = {
+			FVector(140.0f, -80.0f, 0.0f),
+			FVector(140.0f, 80.0f, 0.0f),
+			FVector(-140.0f, -80.0f, 0.0f),
+			FVector(-140.0f, 80.0f, 0.0f)
+		};
+		Config.WheelConfigs.SetNum(UE_ARRAY_COUNT(DefaultLocations));
+		for (int32 Index = 0; Index < Config.WheelConfigs.Num(); ++Index)
+		{
+			Config.WheelConfigs[Index].StableId = Index;
+			Config.WheelConfigs[Index].MountLocation = DefaultLocations[Index];
+			Config.WheelConfigs[Index].bSteerable = Index < 2;
+		}
+	}
+	Config.Axles = Axles;
+	Config.DriveLayout = DriveLayout;
+	ApplyWheelSuspensionPresets(Config, bUseBaselineSuspension, bUseProgressiveSuspension);
+	FillDefaultTestPresetRoles(Config);
+	if (CustomizeDefinition)
+	{
+		CustomizeDefinition(Config);
+	}
+	FillDefaultMountBindings(Config, *Vehicle);
+
+	// 2) 写入非定义组件字段；预设配置在自定义回调后写入组件。
 	Vehicle->WheelProbeMode = ProbeMode;
 	Vehicle->bUseNativeSuspension = bUseNativeSuspension;
 	Vehicle->bAllowPhysicsSleep = bAllowPhysicsSleep;
@@ -87,7 +391,6 @@ void ACirrovaTestVehicle::PostInitializeComponents()
 	Vehicle->bUseEngineBrakingCurve = bUseEngineBrakingCurve;
 	Vehicle->bEnableTorqueVectoring = bEnableTorqueVectoring;
 	Vehicle->TorqueVectoringStrength = TorqueVectoringStrength;
-	Vehicle->Modules = Modules;
 	Vehicle->ActiveProbeInterval = ActiveProbeInterval;
 	Vehicle->InactiveProbeInterval = InactiveProbeInterval;
 	Vehicle->PredictionMaxAgeSteps = PredictionMaxAgeSteps;
@@ -100,45 +403,35 @@ void ACirrovaTestVehicle::PostInitializeComponents()
 	Vehicle->Tracks = Tracks;
 	Vehicle->LeanAssist = LeanAssist;
 
-	if (bUseBaselineSuspension)
-	{
-		for (FCirrovaWheelConfig& Config : Vehicle->WheelConfigs)
-		{
-			Config.CompressionDamping = 0.0f;
-			Config.ReboundDamping = 0.0f;
-			Config.SuspensionPreload = 0.0f;
-			Config.BumpStopStiffness = 0.0f;
-			Config.BumpStopStart = 0.0f;
-			Config.SuspensionCurve.Reset();
-		}
-	}
-	if (bUseProgressiveSuspension)
-	{
-		for (FCirrovaWheelConfig& Config : Vehicle->WheelConfigs)
-		{
-			Config.CompressionDamping = 3600.0f;
-			Config.ReboundDamping = 5200.0f;
-			Config.SuspensionPreload = 200.0f;
-			Config.BumpStopStiffness = 30000.0f;
-			Config.BumpStopStart = 0.12f;
-			Config.SuspensionCurve.Reset();
-			auto AddPoint = [&Config](const float Compression, const float Scale)
-			{
-				FCirrovaSuspensionCurvePoint Point;
-				Point.Compression = Compression;
-				Point.StiffnessScale = Scale;
-				Config.SuspensionCurve.Add(Point);
-			};
-			AddPoint(0.0f, 1.0f);
-			AddPoint(0.10f, 1.0f);
-			AddPoint(0.13f, 1.25f);
-			AddPoint(0.15f, 1.5f);
-		}
-	}
-
 	if (CustomizeComponent && Vehicle)
 	{
 		CustomizeComponent(*Vehicle);
+	}
+
+	// 3) 写入测试预设配置；必须晚于自定义组件回调。
+	// 回调已指定定义资产时保留定义路径，不覆盖为预设配置。
+	if (Vehicle->VehicleDefinition == nullptr && !Vehicle->HasActiveVehicleDefinition())
+	{
+		Vehicle->SetTestPresetConfiguration(
+			Config.WheelConfigs,
+			Config.Axles,
+			Config.DriveLayout,
+			Config.RoleDeclarations,
+			Config.RoleProviderBindings
+		);
+	}
+}
+
+void ACirrovaTestVehicle::BeginPlay()
+{
+	Super::BeginPlay();
+	if (Vehicle && Modules.Num() > 0)
+	{
+		FString Error;
+		if (!Vehicle->TrySetModuleGraph(MakeModuleGraphFromConfigs(Modules), Error))
+		{
+			UE_LOG(LogTemp, Warning, TEXT("CirrovaTestVehicle: 测试模块图提交失败：%s"), *Error);
+		}
 	}
 }
 
@@ -147,6 +440,8 @@ void ACirrovaTestVehicle::Configure(const FCirrovaTestVehicleSetup& InSetup)
 	ChassisExtentCm = InSetup.ChassisExtentCm;
 	ChassisMassKg = InSetup.ChassisMassKg;
 	DriveLayout = InSetup.DriveLayout;
+	WheelConfigs = InSetup.WheelConfigs;
+	Axles = InSetup.Axles;
 	ProbeMode = InSetup.ProbeMode;
 	bUseNativeSuspension = InSetup.bUseNativeSuspension;
 	TireRelaxationLength = InSetup.TireRelaxationLength;
@@ -182,6 +477,7 @@ void ACirrovaTestVehicle::Configure(const FCirrovaTestVehicleSetup& InSetup)
 	bTrackedVehicle = InSetup.bTrackedVehicle;
 	Tracks = InSetup.Tracks;
 	LeanAssist = InSetup.LeanAssist;
+	CustomizeDefinition = InSetup.CustomizeDefinition;
 	CustomizeComponent = InSetup.CustomizeComponent;
 
 	if (bUseClusterUnionRoot)

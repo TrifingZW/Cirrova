@@ -18,7 +18,7 @@ namespace
 			Setup.bEnableAerodynamics = false;
 			Setup.bUseNativeSuspension = false;
 
-			FCirrovaModuleConfig Firework;
+			FCirrovaTestModuleConfig Firework;
 			Firework.TypeId = TEXT("Firework");
 			// 本地 X 轴旋转到世界上方，作为推力方向。
 			Firework.LocalTransform = FTransform(
@@ -126,13 +126,13 @@ namespace
 			Setup.bUseNativeSuspension = false;
 			Setup.ChassisMassKg = 1000.0f;
 
-			FCirrovaModuleConfig Forward;
+			FCirrovaTestModuleConfig Forward;
 			Forward.TypeId = TEXT("Thruster");
-			Forward.TriggerChannel = TEXT("Boost");
+			Forward.Channel = TEXT("Boost");
 			Forward.LocalTransform = FTransform::Identity;
 			Forward.Parameters.Add(TEXT("ThrustN"), 6000.0f);
-			FCirrovaModuleConfig Side = Forward;
-			Side.TriggerChannel = TEXT("Strafe");
+			FCirrovaTestModuleConfig Side = Forward;
+			Side.Channel = TEXT("Strafe");
 			Side.LocalTransform.SetRotation(FRotator(0.0f, 90.0f, 0.0f).Quaternion());
 			Setup.Modules = {Forward, Side, Forward};
 			// 编译顺序与配置索引故意不同，以检验端口是按节点身份绑定的。

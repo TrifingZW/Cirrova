@@ -9,6 +9,8 @@ namespace
 	constexpr float PumpStallRampOmegaRadPerSec = 2.0f;
 	constexpr float PumpMinCommandTorqueNm = 1.0e-6f;
 	constexpr float PumpDefaultMinActiveOmega = 1.0e-3f;
+	// 测试泵模块端口声明顺序：0 Trigger，1 Shaft。
+	constexpr int32 PumpShaftPortSlot = 1;
 
 	const FName ParamDisplacement(TEXT("DisplacementM3PerRev"));
 	const FName ParamPressureDelta(TEXT("PressureDeltaPa"));
@@ -30,6 +32,22 @@ namespace
 	const FName OutLoadTorque(TEXT("LoadTorqueNm"));
 	const FName OutMechanicalPower(TEXT("MechanicalPowerW"));
 	const FName OutActive(TEXT("Active"));
+
+	float ReadPumpTriggerLevel(const FCirrovaModuleContext& Context)
+	{
+		const FCirrovaModulePortSample* Sample = Context.FindSignalInput(FName(TEXT("Trigger")));
+		if (!Sample || !Sample->bValid || !FMath::IsFinite(Sample->Value)) { return 0.0f; }
+		return FMath::Clamp(Sample->Value, 0.0f, 1.0f);
+	}
+
+	const FCirrovaModuleShaftSample* FindPumpShaft(const FCirrovaModuleContext& Context)
+	{
+		for (const FCirrovaModuleShaftSample& Sample : Context.Shafts)
+		{
+			if (Sample.Name == FName(TEXT("Shaft"))) { return &Sample; }
+		}
+		return Context.FindShaft(0);
+	}
 
 	float SanitizeCapacity(const float CapacityM3)
 	{
@@ -114,9 +132,12 @@ namespace
 			LastMechanicalPowerW = 0.0f;
 
 			const bool bHostCapable = (Context.HostCapabilities & CirrovaHostCapability::Drivetrain1D) != 0;
-			const bool bOmegaValid = Context.bShaftConnected && FMath::IsFinite(Context.ShaftOmegaRad);
-			if (!bHostCapable || !Context.bTriggered || !bOmegaValid
-				|| Context.ShaftOmegaRad <= MinActiveOmegaRadPerSec)
+			const FCirrovaModuleShaftSample* ShaftSample = FindPumpShaft(Context);
+			const bool bShaftConnected = ShaftSample && ShaftSample->bConnected;
+			const bool bOmegaValid = bShaftConnected && FMath::IsFinite(ShaftSample->OmegaRad);
+			const float ShaftOmegaRad = bOmegaValid ? ShaftSample->OmegaRad : 0.0f;
+			if (!bHostCapable || ReadPumpTriggerLevel(Context) <= 0.5f || !bOmegaValid
+				|| ShaftOmegaRad <= MinActiveOmegaRadPerSec)
 			{
 				return;
 			}
@@ -134,7 +155,7 @@ namespace
 			// 临界停转有界单向：正向轴速靠近最小值时负载线性收敛到 0，防止阻力矩反向驱动轴。
 			const float RampSpan = FMath::Max(PumpStallRampOmegaRadPerSec - MinActiveOmegaRadPerSec, 1.0e-3f);
 			const float Factor = FMath::Clamp(
-				(Context.ShaftOmegaRad - MinActiveOmegaRadPerSec) / RampSpan, 0.0f, 1.0f);
+				(ShaftOmegaRad - MinActiveOmegaRadPerSec) / RampSpan, 0.0f, 1.0f);
 			const float Torque = NominalLoad * Factor;
 			if (!FMath::IsFinite(Torque)) { return; }
 			if (FMath::Abs(Torque) < PumpMinCommandTorqueNm)
@@ -145,7 +166,7 @@ namespace
 			}
 
 			const FCirrovaCommandReceipt Receipt = Commands.AddShaftTorqueChecked(
-				Torque, Context.ModuleIndex, INDEX_NONE);
+				Torque, Context.ModuleIndex, PumpShaftPortSlot);
 			bLoadTorqueValid = Receipt.bAccepted;
 			LastLoadTorqueNm = Receipt.bAccepted ? Torque : 0.0f;
 		}
@@ -319,11 +340,12 @@ namespace
 
 		virtual void PreSolve(const FCirrovaModuleContext& Context, FCirrovaCommandBuffer& Commands) override
 		{
-			if (!Context.bShaftConnected || !FMath::IsFinite(Context.ShaftOmegaRad)) { return; }
+			const FCirrovaModuleShaftSample* ShaftSample = FindPumpShaft(Context);
+			if (!ShaftSample || !ShaftSample->bConnected || !FMath::IsFinite(ShaftSample->OmegaRad)) { return; }
 			if ((Context.HostCapabilities & CirrovaHostCapability::Drivetrain1D) == 0) { return; }
 			const float DeltaTime = FMath::IsFinite(Context.DeltaTime) && Context.DeltaTime > 0.0f
 				? Context.DeltaTime : 0.0f;
-			const float Error = TargetOmegaRadPerSec - Context.ShaftOmegaRad;
+			const float Error = TargetOmegaRadPerSec - ShaftSample->OmegaRad;
 			const float PreviousIntegral = IntegralRad;
 			IntegralRad += Error * DeltaTime;
 			if (IntegralGain > 0.0f)
@@ -344,7 +366,7 @@ namespace
 			}
 			const float Torque = FMath::Clamp(Raw, -MaxTorqueNm, MaxTorqueNm);
 			if (!FMath::IsFinite(Torque) || FMath::Abs(Torque) < PumpMinCommandTorqueNm) { return; }
-			Commands.AddShaftTorqueChecked(Torque, Context.ModuleIndex, INDEX_NONE);
+			Commands.AddShaftTorqueChecked(Torque, Context.ModuleIndex, PumpShaftPortSlot);
 		}
 
 		virtual void Reset() override
@@ -369,7 +391,7 @@ namespace
 			const int32 Limit = Commands.GetBudget() + 1;
 			for (int32 Index = 0; Index < Limit && !Commands.IsOverBudget(); ++Index)
 			{
-				if (!Commands.AddShaftTorqueAt(1.0e-6f, Context.ModuleIndex, INDEX_NONE)) { break; }
+				if (!Commands.AddShaftTorqueAt(1.0e-6f, Context.ModuleIndex, PumpShaftPortSlot)) { break; }
 			}
 		}
 	};
@@ -1240,11 +1262,11 @@ FName UTestPumpTankManagerBehavior::GetAngleKey(const int64 PumpStableId) const
 	return FName(*FString::Printf(TEXT("Pump.%lld.AngleRad"), PumpStableId));
 }
 
-FString UTestPumpTankManagerBehavior::GetConfigSignature() const
+FString UTestPumpTankManagerBehavior::GetConfigSignature_Implementation() const
 {
 	FString Signature = FString::Printf(
 		TEXT("%s|%s|%.6f|%d|%s"),
-		*Super::GetConfigSignature(),
+		*Super::GetConfigSignature_Implementation(),
 		TankOwner ? *TankOwner->GetName() : TEXT("None"),
 		MaxPerPumpPerWindowM3,
 		bAllowPumping ? 1 : 0,
@@ -1258,16 +1280,16 @@ FString UTestPumpTankManagerBehavior::GetConfigSignature() const
 	return Signature;
 }
 
-void UTestPumpTankManagerBehavior::MigrateStateFrom(const UCirrovaGameplayBehavior& Previous)
+void UTestPumpTankManagerBehavior::MigrateStateFrom_Implementation(UCirrovaGameplayBehavior* Previous)
 {
-	const UTestPumpTankManagerBehavior* Prior = Cast<UTestPumpTankManagerBehavior>(&Previous);
+	const UTestPumpTankManagerBehavior* Prior = Cast<UTestPumpTankManagerBehavior>(Previous);
 	if (!Prior) { return; }
 	EvaluateCount = Prior->EvaluateCount;
 	CommittedWindowCount = Prior->CommittedWindowCount;
 	LastCommittedWindowId = Prior->LastCommittedWindowId;
 }
 
-void UTestPumpTankManagerBehavior::GetSubscriptions(
+void UTestPumpTankManagerBehavior::GetSubscriptions_Implementation(
 	TArray<FCirrovaGameplaySubscription>& OutSubscriptions
 ) const
 {
@@ -1287,7 +1309,7 @@ void UTestPumpTankManagerBehavior::GetSubscriptions(
 	}
 }
 
-void UTestPumpTankManagerBehavior::OnActivate(FCirrovaGameplayBehaviorContext& Context)
+void UTestPumpTankManagerBehavior::OnActivate_Implementation(const FCirrovaGameplayBehaviorContext& Context)
 {
 	if (!TankOwner || PumpStableIds.IsEmpty() || PumpEnableChannels.Num() != PumpStableIds.Num()) { return; }
 	const int32 Count = PumpStableIds.Num();
@@ -1310,7 +1332,7 @@ void UTestPumpTankManagerBehavior::OnActivate(FCirrovaGameplayBehaviorContext& C
 	PublishPresentationValues(Context, TankOwner->Ledger.GetStoredM3());
 }
 
-void UTestPumpTankManagerBehavior::ReserveNextWindow(FCirrovaGameplayBehaviorContext& Context)
+void UTestPumpTankManagerBehavior::ReserveNextWindow(const FCirrovaGameplayBehaviorContext& Context)
 {
 	if (!TankOwner) { return; }
 	TArray<CirrovaTestPump::FQuotaRequest> Requests;
@@ -1329,7 +1351,7 @@ void UTestPumpTankManagerBehavior::ReserveNextWindow(FCirrovaGameplayBehaviorCon
 }
 
 void UTestPumpTankManagerBehavior::ApplyEnableChannels(
-	FCirrovaGameplayBehaviorContext& Context,
+	const FCirrovaGameplayBehaviorContext& Context,
 	const TArray<CirrovaTestPump::FQuotaGrant>& Grants
 )
 {
@@ -1353,7 +1375,7 @@ void UTestPumpTankManagerBehavior::ApplyEnableChannels(
 	}
 }
 
-void UTestPumpTankManagerBehavior::OnEvaluate(FCirrovaGameplayBehaviorContext& Context)
+void UTestPumpTankManagerBehavior::OnEvaluate_Implementation(const FCirrovaGameplayBehaviorContext& Context)
 {
 	++EvaluateCount;
 	if (!TankOwner || PumpStableIds.IsEmpty() || PumpEnableChannels.Num() != PumpStableIds.Num()) { return; }
@@ -1416,14 +1438,14 @@ void UTestPumpTankManagerBehavior::OnEvaluate(FCirrovaGameplayBehaviorContext& C
 	bLastCommandFlag = true;
 }
 
-void UTestPumpTankManagerBehavior::OnDeactivate(FCirrovaGameplayBehaviorContext& Context)
+void UTestPumpTankManagerBehavior::OnDeactivate_Implementation(const FCirrovaGameplayBehaviorContext& Context)
 {
 	(void)Context;
 	PendingVolumeM3.Reset();
 }
 
 void UTestPumpTankManagerBehavior::PublishPresentationValues(
-	FCirrovaGameplayBehaviorContext& Context,
+	const FCirrovaGameplayBehaviorContext& Context,
 	const float TotalVolumeM3
 )
 {

@@ -5,7 +5,7 @@
 
 namespace CirrovaTestT29
 {
-	const FName BoostChannel(TEXT("Boost"));
+	const FName BoostChannel(TEXT("T29Boost"));
 	constexpr int64 BoostSourceId = MAX_int64; // Exercise a real edge endpoint beyond JSON's exact integer range.
 	constexpr int64 ColdSourceId = 2;
 	constexpr int64 ForwardId = 10;
@@ -34,7 +34,7 @@ namespace CirrovaTestT29
 		Edge.Source.NodeId = SourceId;
 		Edge.Source.Port = CirrovaModuleGraph::SourcePort;
 		Edge.Target.NodeId = ModuleId;
-		Edge.Target.Port = CirrovaModuleGraph::SinkPort;
+		Edge.Target.Port = FName(TEXT("Trigger"));
 		return Edge;
 	}
 
@@ -208,6 +208,7 @@ namespace CirrovaTestT29
 					if (Apply(Vehicle, Graph, EPhase::Forward, Now, TEXT("initial graph")))
 					{
 						AddCheck(Vehicle.SetTriggerChannel(BoostChannel, true), TEXT("Initial Boost channel missing"));
+						Vehicle.SetInputAxis1D(BoostChannel, 1.0f);
 					}
 				}
 				else
@@ -297,6 +298,7 @@ namespace CirrovaTestT29
 				if (!Save(Vehicle, ReloadedJson, TEXT("reloaded"))) { return; }
 				AddCheck(ReloadedJson.Equals(SavedJson, ESearchCase::CaseSensitive), TEXT("JSON round trip changed the graph"));
 				AddCheck(Vehicle.SetTriggerChannel(BoostChannel, true), TEXT("Reloaded Boost channel missing"));
+				Vehicle.SetInputAxis1D(BoostChannel, 1.0f);
 				BeginPhase(EPhase::ReloadedHigh, Now, Revision);
 				break;
 			}
@@ -307,6 +309,7 @@ namespace CirrovaTestT29
 				{
 					// Whether the unused source is addressable or not, it must drive neither module.
 					Vehicle.SetTriggerChannel(BoostChannel, true);
+					Vehicle.SetInputAxis1D(BoostChannel, 1.0f);
 				}
 				break;
 			case EPhase::Disconnected:

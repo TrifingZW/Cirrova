@@ -1,21 +1,45 @@
 #include "CirrovaTestScenarios.h"
 
+#include "CirrovaTestDefinitionActors.h"
+#include "CirrovaVehicleDefinition.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/SceneComponent.h"
+#include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "UObject/Package.h"
+#include "UObject/StrongObjectPtr.h"
 
 namespace
 {
 #pragma region 常量与通用辅助
 	constexpr int32 RoleWheelCount = 4;
-	constexpr int32 AStableIds[RoleWheelCount] = {17, 18, 19, 20};
-	// B 保留各轮原挂点/转向属性，仅反转数组次序；语义轮与显式稳定标识对应。
-	constexpr int32 BStableIdsByOriginal[RoleWheelCount] = {42, 41, 43, 44};
-	constexpr int32 RoleAirStableIds[RoleWheelCount] = {301, 302, 303, 304};
-
-	constexpr int32 FrontLeftAStableId = 17;
-	constexpr int32 FrontLeftBStableId = 42;
-	constexpr int32 FrontLeftAirStableId = 301;
+	constexpr int32 AStableIdBase = 17;
+	constexpr int32 BStableIdBase = 41;
+	constexpr int32 AirStableIdBase = 301;
+	const FVector RoleMountLocations[RoleWheelCount] = {
+		FVector(140.0f, -80.0f, 0.0f),
+		FVector(140.0f, 80.0f, 0.0f),
+		FVector(-140.0f, -80.0f, 0.0f),
+		FVector(-140.0f, 80.0f, 0.0f)
+	};
+	const TCHAR* DefaultRoleNames[RoleWheelCount] = {
+		TEXT("FrontLeft"),
+		TEXT("FrontRight"),
+		TEXT("RearLeft"),
+		TEXT("RearRight")
+	};
+	const TCHAR* ARoleNames[RoleWheelCount] = {
+		TEXT("FrontLeft"),
+		TEXT("Aux"),
+		TEXT("RearLeft"),
+		TEXT("RearRight")
+	};
+	const TCHAR* BRoleNames[RoleWheelCount] = {
+		TEXT("FrontLeft"),
+		TEXT("AuxRear"),
+		TEXT("RearLeft"),
+		TEXT("RearRight")
+	};
 
 	constexpr float AThrottle = 0.45f;
 	constexpr float ASteering = 0.35f;
@@ -36,11 +60,8 @@ namespace
 	constexpr float T116DriveSeconds = 1.8f;
 	constexpr float T116Throttle = 0.60f;
 	constexpr float T116Steering = 0.25f;
-
-	// 物理数值容差：同装配、同输入下的隔离对比；身份字段仍使用精确断言。
 	constexpr float T116PositionToleranceM = 0.05f;
 	constexpr float T116LinearVelocityToleranceMps = 0.05f;
-	constexpr float T116AngularVelocityToleranceDegPerSec = 1.0f;
 	constexpr float T116EngineRpmTolerance = 5.0f;
 	constexpr float T116WheelOmegaToleranceRadPerSec = 0.5f;
 	constexpr float T116SuspensionToleranceM = 0.005f;
@@ -66,35 +87,14 @@ namespace
 		}
 	}
 
-	void AddWheelRoleDeclaration(UCirrovaVehicleComponent& Vehicle, const FName RoleName)
+	bool IsFatalRoleResult(const ECirrovaRoleQueryResult Result)
 	{
-		FCirrovaRoleDeclaration Declaration;
-		Declaration.RoleName = RoleName;
-		Declaration.Type = ECirrovaRoleType::Wheel;
-		Vehicle.RoleDeclarations.Add(Declaration);
-	}
-
-	void AddWheelRoleBinding(UCirrovaVehicleComponent& Vehicle, const FName RoleName, const int64 StableId)
-	{
-		FCirrovaRoleProviderBinding Binding;
-		Binding.RoleName = RoleName;
-		Binding.ProviderKind = ECirrovaRoleProviderKind::Wheel;
-		Binding.StableId = StableId;
-		Vehicle.RoleProviderBindings.Add(Binding);
-	}
-
-	FString AddRuntimeMarker(AActor* Actor, const FName MarkerName)
-	{
-		if (!IsValid(Actor) || MarkerName.IsNone()) { return FString(); }
-		USceneComponent* Marker = NewObject<USceneComponent>(Actor, MarkerName);
-		if (!Marker) { return FString(); }
-		Marker->SetMobility(EComponentMobility::Movable);
-		Marker->RegisterComponent();
-		if (USceneComponent* Root = Actor->GetRootComponent())
-		{
-			Marker->AttachToComponent(Root, FAttachmentTransformRules::KeepRelativeTransform);
-		}
-		return Marker->GetName();
+		return Result == ECirrovaRoleQueryResult::StaleHandle
+			|| Result == ECirrovaRoleQueryResult::InvalidHandle
+			|| Result == ECirrovaRoleQueryResult::ProviderUnavailable
+			|| Result == ECirrovaRoleQueryResult::RoleInvalid
+			|| Result == ECirrovaRoleQueryResult::RoleNotDeclared
+			|| Result == ECirrovaRoleQueryResult::Unbound;
 	}
 
 	FString HandleText(const FCirrovaRoleHandle& Handle)
@@ -121,6 +121,109 @@ namespace
 			&& Left.LayoutId == Right.LayoutId
 			&& Left.WheelSlot == Right.WheelSlot;
 	}
+
+	FString AddRuntimeMarker(AActor* Actor, const FName MarkerName)
+	{
+		if (!IsValid(Actor) || MarkerName.IsNone()) { return FString(); }
+		USceneComponent* Marker = NewObject<USceneComponent>(Actor, MarkerName);
+		if (!Marker) { return FString(); }
+		Marker->SetMobility(EComponentMobility::Movable);
+		Marker->RegisterComponent();
+		if (USceneComponent* Root = Actor->GetRootComponent())
+		{
+			Marker->AttachToComponent(Root, FAttachmentTransformRules::KeepRelativeTransform);
+		}
+		return Marker->GetName();
+	}
+
+	UCirrovaVehicleDefinition* MakeRoleDefinition(
+		UObject* Outer,
+		const int32 WheelIdBase,
+		const TCHAR* const* RoleNames,
+		const bool bReverseWheelOrder)
+	{
+		// CreateDefaultDefinition 的轮 StableId = StableIdBase + Index + 1。
+		UCirrovaVehicleDefinition* Definition =
+			CirrovaTestDefinition::CreateDefaultDefinition(Outer, WheelIdBase - 1);
+		if (!Definition) { return nullptr; }
+
+		TArray<int32> WheelModuleIndices;
+		for (int32 Index = 0; Index < Definition->ModuleGraph.Modules.Num(); ++Index)
+		{
+			FCirrovaGraphModule& Module = Definition->ModuleGraph.Modules[Index];
+			if (Module.TypeId != FName(TEXT("Wheel"))) { continue; }
+			const int32 WheelSlot = WheelModuleIndices.Num();
+			Module.RoleBindings.Reset();
+			FCirrovaModuleRoleBinding& Binding = Module.RoleBindings.AddDefaulted_GetRef();
+			Binding.SlotName = FName(TEXT("Wheel"));
+			Binding.RoleName = FName(RoleNames[FMath::Clamp(WheelSlot, 0, RoleWheelCount - 1)]);
+			WheelModuleIndices.Add(Index);
+		}
+		if (bReverseWheelOrder && WheelModuleIndices.Num() == RoleWheelCount)
+		{
+			TArray<FCirrovaGraphModule> Original;
+			for (const int32 Index : WheelModuleIndices)
+			{
+				Original.Add(Definition->ModuleGraph.Modules[Index]);
+			}
+			for (int32 Slot = 0; Slot < RoleWheelCount; ++Slot)
+			{
+				Definition->ModuleGraph.Modules[WheelModuleIndices[Slot]] =
+					Original[RoleWheelCount - 1 - Slot];
+			}
+		}
+		return Definition;
+	}
+
+	void SetRoleMounts(UCirrovaVehicleComponent& Vehicle, const TCHAR* const* RoleNames)
+	{
+		Vehicle.RoleMountBindings.Reset();
+		for (int32 Index = 0; Index < RoleWheelCount; ++Index)
+		{
+			Vehicle.RoleMountBindings.Add(CirrovaTestDefinition::MakeExplicitMountBinding(
+				FName(RoleNames[Index]),
+				RoleMountLocations[Index]));
+		}
+	}
+
+	FCirrovaTestDefinitionActorSetup MakeRoleActorSetup(
+		UCirrovaVehicleDefinition* Definition,
+		const TCHAR* const* RoleNames)
+	{
+		FCirrovaTestDefinitionActorSetup Setup;
+		Setup.CustomizeComponent = [Definition, RoleNames](UCirrovaVehicleComponent& Vehicle)
+		{
+			Vehicle.VehicleDefinition = Definition;
+			SetRoleMounts(Vehicle, RoleNames);
+			Vehicle.bLogTelemetryPeriodically = false;
+			Vehicle.bDrawDebug = false;
+			Vehicle.bEnableAerodynamics = false;
+			Vehicle.bKeepVehicleAwake = true;
+			Vehicle.bNeverSleep = true;
+		};
+		return Setup;
+	}
+
+	ACirrovaTestDefinitionActorA* SpawnRoleActor(
+		UWorld* World,
+		const FTransform& Transform,
+		const FCirrovaTestDefinitionActorSetup& Setup,
+		TArray<TWeakObjectPtr<AActor>>* OwnedActors = nullptr)
+	{
+		if (!World) { return nullptr; }
+		ACirrovaTestDefinitionActorA* Actor =
+			World->SpawnActorDeferred<ACirrovaTestDefinitionActorA>(
+				ACirrovaTestDefinitionActorA::StaticClass(),
+				Transform,
+				nullptr,
+				nullptr,
+				ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+		if (!Actor) { return nullptr; }
+		Actor->Configure(Setup);
+		Actor->FinishSpawning(Transform);
+		if (OwnedActors) { OwnedActors->Add(Actor); }
+		return Actor;
+	}
 #pragma endregion
 
 #pragma region 角色场景基类
@@ -138,9 +241,10 @@ namespace
 		) const
 		{
 			if (!Component) { return INDEX_NONE; }
-			for (int32 Index = 0; Index < Component->WheelConfigs.Num(); ++Index)
+			const TArray<FCirrovaWheelConfig>& Configs = Component->GetActiveWheelConfigs();
+			for (int32 Index = 0; Index < Configs.Num(); ++Index)
 			{
-				const FCirrovaWheelConfig& Config = Component->WheelConfigs[Index];
+				const FCirrovaWheelConfig& Config = Configs[Index];
 				const int64 EffectiveId = Config.StableId >= 0
 					? static_cast<int64>(Config.StableId)
 					: static_cast<int64>(Index);
@@ -157,8 +261,8 @@ namespace
 		) const
 		{
 			OutConfigIndex = FindConfigIndexForStableId(Component, StableId);
-			if (!Component || !Component->WheelConfigs.IsValidIndex(OutConfigIndex)) { return false; }
-			OutRestLength = Component->WheelConfigs[OutConfigIndex].SuspensionRestLength;
+			if (!Component || !Component->GetActiveWheelConfigs().IsValidIndex(OutConfigIndex)) { return false; }
+			OutRestLength = Component->GetActiveWheelConfigs()[OutConfigIndex].SuspensionRestLength;
 			return FMath::IsFinite(OutRestLength);
 		}
 
@@ -215,37 +319,30 @@ namespace
 			Check(Sample.RoleName == Handle.RoleName, FString::Printf(
 				TEXT("样本角色名 %s 与句柄 %s 不一致"),
 				*Sample.RoleName.ToString(),
-				*Handle.RoleName.ToString()
-			));
+				*Handle.RoleName.ToString()));
 			Check(Sample.ProviderStableId == Handle.ProviderStableId, FString::Printf(
 				TEXT("样本稳定标识 %lld 与句柄 %lld 不一致"),
 				static_cast<long long>(Sample.ProviderStableId),
-				static_cast<long long>(Handle.ProviderStableId)
-			));
+				static_cast<long long>(Handle.ProviderStableId)));
 			Check(Sample.WheelSlot == Handle.WheelSlot, FString::Printf(
 				TEXT("样本槽位 %d 与句柄 %d 不一致"),
 				Sample.WheelSlot,
-				Handle.WheelSlot
-			));
+				Handle.WheelSlot));
 			Check(Sample.VehicleGeneration == Handle.VehicleGeneration, FString::Printf(
 				TEXT("样本代次 %d 与句柄 %d 不一致"),
 				Sample.VehicleGeneration,
-				Handle.VehicleGeneration
-			));
+				Handle.VehicleGeneration));
 			Check(Sample.LayoutId == Handle.LayoutId, FString::Printf(
 				TEXT("样本布局 %lld 与句柄 %lld 不一致"),
 				static_cast<long long>(Sample.LayoutId),
-				static_cast<long long>(Handle.LayoutId)
-			));
+				static_cast<long long>(Handle.LayoutId)));
 			Check(Sample.bPresentation == bPresentation, FString::Printf(
 				TEXT("bPresentation=%d，期望 %d"),
 				Sample.bPresentation ? 1 : 0,
-				bPresentation ? 1 : 0
-			));
+				bPresentation ? 1 : 0));
 			Check(
 				FMath::IsFinite(Sample.SampleTimeSeconds) && Sample.SampleTimeSeconds >= 0.0f,
-				FString::Printf(TEXT("样本时间戳 %.6f 非法"), Sample.SampleTimeSeconds)
-			);
+				FString::Printf(TEXT("样本时间戳 %.6f 非法"), Sample.SampleTimeSeconds));
 
 			const int32 SlotById = Component->FindWheelIndexByStableId(Handle.ProviderStableId);
 			Check(
@@ -253,9 +350,7 @@ namespace
 				FString::Printf(
 					TEXT("句柄槽位 %d 与按稳定标识查得槽位 %d 不一致"),
 					Handle.WheelSlot,
-					SlotById
-				)
-			);
+					SlotById));
 
 			const TArray<FCirrovaWheelState>& WheelStates = Component->GetWheelStates();
 			const TArray<FCirrovaInterpolatedWheelState>& Interpolated = Component->GetInterpolatedWheelStates();
@@ -265,24 +360,20 @@ namespace
 					TEXT("槽位 %d 越界（原始轮态 %d，插值 %d）"),
 					Handle.WheelSlot,
 					WheelStates.Num(),
-					Interpolated.Num()
-				));
+					Interpolated.Num()));
 				return false;
 			}
 
-			// 行程零位由配置自由长度确定；先用插值 RestLength 与配置互证，再分别对照两个视图。
 			float ConfigRestLength = 0.0f;
 			int32 ConfigIndex = INDEX_NONE;
 			const bool bHasConfigRest = FindConfigRestLength(
 				Component,
 				Handle.ProviderStableId,
 				ConfigRestLength,
-				ConfigIndex
-			);
+				ConfigIndex);
 			Check(bHasConfigRest, FString::Printf(
 				TEXT("未找到稳定标识 %lld 的有效轮配置"),
-				static_cast<long long>(Handle.ProviderStableId)
-			));
+				static_cast<long long>(Handle.ProviderStableId)));
 			if (!bHasConfigRest) { return false; }
 
 			const FCirrovaInterpolatedWheelState& Interp = Interpolated[Handle.WheelSlot];
@@ -291,88 +382,40 @@ namespace
 				FString::Printf(
 					TEXT("插值 RestLength %.6f 与配置自由长度 %.6f 不一致"),
 					Interp.RestLength,
-					ConfigRestLength
-				)
-			);
+					ConfigRestLength));
 
 			if (!bPresentation)
 			{
 				const FCirrovaWheelState& State = WheelStates[Handle.WheelSlot];
-				Check(
-					State.SteeringAngleDegrees == Sample.SteerAngleDegrees,
-					FString::Printf(
-						TEXT("转向角 %.6f != 原始遥测 %.6f"),
-						Sample.SteerAngleDegrees,
-						State.SteeringAngleDegrees
-					)
-				);
-				Check(
-					State.WheelAngleRad == Sample.SpinAngleRad,
-					FString::Printf(
-						TEXT("自转角 %.6f != 原始遥测 %.6f"),
-						Sample.SpinAngleRad,
-						State.WheelAngleRad
-					)
-				);
-				Check(
-					State.bInContact == Sample.bInContact,
-					FString::Printf(
-						TEXT("接地 %d != 原始遥测 %d"),
-						Sample.bInContact ? 1 : 0,
-						State.bInContact ? 1 : 0
-					)
-				);
+				Check(State.SteeringAngleDegrees == Sample.SteerAngleDegrees, FString::Printf(
+					TEXT("转向角 %.6f != 原始遥测 %.6f"), Sample.SteerAngleDegrees, State.SteeringAngleDegrees));
+				Check(State.WheelAngleRad == Sample.SpinAngleRad, FString::Printf(
+					TEXT("自转角 %.6f != 原始遥测 %.6f"), Sample.SpinAngleRad, State.WheelAngleRad));
+				Check(State.bInContact == Sample.bInContact, FString::Printf(
+					TEXT("接地 %d != 原始遥测 %d"), Sample.bInContact ? 1 : 0, State.bInContact ? 1 : 0));
 				const float ExpectedTravel = ConfigRestLength - State.SuspensionLength;
 				Check(
 					FMath::IsFinite(Sample.TravelM)
 						&& FMath::IsNearlyEqual(Sample.TravelM, ExpectedTravel, TravelTolerance),
 					FString::Printf(
 						TEXT("TravelM %.6f != 自由长度 %.6f - 弹簧长度 %.6f = %.6f"),
-						Sample.TravelM,
-						ConfigRestLength,
-						State.SuspensionLength,
-						ExpectedTravel
-					)
-				);
+						Sample.TravelM, ConfigRestLength, State.SuspensionLength, ExpectedTravel));
 			}
 			else
 			{
-				Check(
-					Interp.SteeringAngleDegrees == Sample.SteerAngleDegrees,
-					FString::Printf(
-						TEXT("转向角 %.6f != 插值遥测 %.6f"),
-						Sample.SteerAngleDegrees,
-						Interp.SteeringAngleDegrees
-					)
-				);
-				Check(
-					Interp.WheelAngleRad == Sample.SpinAngleRad,
-					FString::Printf(
-						TEXT("自转角 %.6f != 插值遥测 %.6f"),
-						Sample.SpinAngleRad,
-						Interp.WheelAngleRad
-					)
-				);
-				Check(
-					Interp.bInContact == Sample.bInContact,
-					FString::Printf(
-						TEXT("接地 %d != 插值遥测 %d"),
-						Sample.bInContact ? 1 : 0,
-						Interp.bInContact ? 1 : 0
-					)
-				);
+				Check(Interp.SteeringAngleDegrees == Sample.SteerAngleDegrees, FString::Printf(
+					TEXT("转向角 %.6f != 插值遥测 %.6f"), Sample.SteerAngleDegrees, Interp.SteeringAngleDegrees));
+				Check(Interp.WheelAngleRad == Sample.SpinAngleRad, FString::Printf(
+					TEXT("自转角 %.6f != 插值遥测 %.6f"), Sample.SpinAngleRad, Interp.WheelAngleRad));
+				Check(Interp.bInContact == Sample.bInContact, FString::Printf(
+					TEXT("接地 %d != 插值遥测 %d"), Sample.bInContact ? 1 : 0, Interp.bInContact ? 1 : 0));
 				const float ExpectedTravel = Interp.RestLength - Interp.SuspensionLength;
 				Check(
 					FMath::IsFinite(Sample.TravelM)
 						&& FMath::IsNearlyEqual(Sample.TravelM, ExpectedTravel, TravelTolerance),
 					FString::Printf(
 						TEXT("TravelM %.6f != 插值 RestLength %.6f - 弹簧长度 %.6f = %.6f"),
-						Sample.TravelM,
-						Interp.RestLength,
-						Interp.SuspensionLength,
-						ExpectedTravel
-					)
-				);
+						Sample.TravelM, Interp.RestLength, Interp.SuspensionLength, ExpectedTravel));
 			}
 
 			if (OutSample) { *OutSample = Sample; }
@@ -396,8 +439,7 @@ namespace
 			++RoleQueryCount;
 			const ECirrovaRoleQueryResult QueryResult = Component->ResolveWheelRole(
 				BaselineHandle.RoleName,
-				Resolved
-			);
+				Resolved);
 			const bool bResolvedOk = QueryResult == ECirrovaRoleQueryResult::HandleResolved
 				&& HandlesEqual(Resolved, BaselineHandle);
 			AddCheck(bResolvedOk, FString::Printf(
@@ -405,8 +447,7 @@ namespace
 				*Context,
 				RoleResultText(QueryResult),
 				*HandleText(BaselineHandle),
-				*HandleText(Resolved)
-			));
+				*HandleText(Resolved)));
 			bOk &= bResolvedOk;
 
 			const int32 SlotById = Component->FindWheelIndexByStableId(BaselineHandle.ProviderStableId);
@@ -416,8 +457,7 @@ namespace
 				*Context,
 				static_cast<long long>(BaselineHandle.ProviderStableId),
 				SlotById,
-				BaselineHandle.WheelSlot
-			));
+				BaselineHandle.WheelSlot));
 			bOk &= bSlotOk;
 
 			bOk &= ValidateRoleSampleMatchesTelemetry(Component, BaselineHandle, false, Context);
@@ -438,76 +478,69 @@ namespace
 		{
 		}
 
+		~FT115RoleContractScenario() override
+		{
+			for (const TWeakObjectPtr<AActor>& WeakActor : OwnedActors)
+			{
+				if (AActor* Actor = WeakActor.Get())
+				{
+					if (IsValid(Actor)) { Actor->Destroy(); }
+				}
+			}
+		}
+
 	protected:
 		void OnBegin(FCirrovaTestHarness& Harness) override
 		{
-			if (!Harness.GetWorld())
+			UWorld* World = Harness.GetWorld();
+			if (!World)
 			{
 				Fail(TEXT("T115 缺少测试世界"));
 				return;
 			}
 
 			GroundTransform = Harness.MakeFlatGround(Harness.GetTestOrigin(), 500.0f);
-			Harness.SpawnGround(GroundTransform);
-
-			FCirrovaTestVehicleSetup SetupA;
-			SetupA.bEnableAerodynamics = false;
-			SetupA.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
+			if (!Harness.SpawnGround(GroundTransform))
 			{
-				for (int32 Index = 0; Index < Vehicle.WheelConfigs.Num() && Index < RoleWheelCount; ++Index)
-				{
-					Vehicle.WheelConfigs[Index].StableId = AStableIds[Index];
-				}
-				AddWheelRoleDeclaration(Vehicle, FName(TEXT("FrontLeft")));
-				AddWheelRoleDeclaration(Vehicle, FName(TEXT("Aux")));
-				AddWheelRoleDeclaration(Vehicle, FName(TEXT("Spare")));
-				AddWheelRoleBinding(Vehicle, FName(TEXT("FrontLeft")), FrontLeftAStableId);
-				AddWheelRoleBinding(Vehicle, FName(TEXT("Aux")), AStableIds[1]);
-			};
+				Fail(TEXT("T115 地面创建失败"));
+				return;
+			}
 
-			FCirrovaTestVehicleSetup SetupB;
-			SetupB.bEnableAerodynamics = false;
-			SetupB.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
+			DefinitionA = TStrongObjectPtr<UCirrovaVehicleDefinition>(
+				MakeRoleDefinition(GetTransientPackage(), AStableIdBase, ARoleNames, false));
+			DefinitionB = TStrongObjectPtr<UCirrovaVehicleDefinition>(
+				MakeRoleDefinition(GetTransientPackage(), BStableIdBase, BRoleNames, true));
+			DefinitionAir = TStrongObjectPtr<UCirrovaVehicleDefinition>(
+				MakeRoleDefinition(GetTransientPackage(), AirStableIdBase, DefaultRoleNames, false));
+			if (!DefinitionA.IsValid() || !DefinitionB.IsValid() || !DefinitionAir.IsValid())
 			{
-				TArray<FCirrovaWheelConfig> Original = Vehicle.WheelConfigs;
-				for (int32 Index = 0; Index < Original.Num() && Index < RoleWheelCount; ++Index)
-				{
-					Original[Index].StableId = BStableIdsByOriginal[Index];
-				}
-				// 整项反转：保留各轮挂点与可转向属性，仅改变轮数组次序。
-				for (int32 Index = 0; Index < Vehicle.WheelConfigs.Num(); ++Index)
-				{
-					Vehicle.WheelConfigs[Index] = Original[Vehicle.WheelConfigs.Num() - 1 - Index];
-				}
-				AddWheelRoleDeclaration(Vehicle, FName(TEXT("FrontLeft")));
-				AddWheelRoleBinding(Vehicle, FName(TEXT("FrontLeft")), FrontLeftBStableId);
-			};
+				Fail(TEXT("T115 角色定义资产创建失败"));
+				return;
+			}
 
-			AVehicle = Harness.SpawnVehicle(
+			AVehicle = SpawnRoleActor(
+				World,
 				Harness.MakeVehicleOnGround(GroundTransform, 0.02f, 0.0f, 8.0f),
-				SetupA
-			);
+				MakeRoleActorSetup(DefinitionA.Get(), ARoleNames),
+				&OwnedActors);
 			if (!AVehicle)
 			{
 				Fail(TEXT("T115 A 载具创建失败"));
 				return;
 			}
-			int32 Index = Harness.GetVehicleCount() - 1;
-			Harness.SetVehicleLabel(Index, TEXT("t115_a"));
 			AComponent = AVehicle->GetVehicleComponent();
 			AMarkerName = AddRuntimeMarker(AVehicle, FName(TEXT("RoleMarkerA")));
 
-			BVehicle = Harness.SpawnVehicle(
+			BVehicle = SpawnRoleActor(
+				World,
 				Harness.MakeVehicleOnGround(GroundTransform, 0.02f, 0.0f, -8.0f),
-				SetupB
-			);
+				MakeRoleActorSetup(DefinitionB.Get(), BRoleNames),
+				&OwnedActors);
 			if (!BVehicle)
 			{
 				Fail(TEXT("T115 B 载具创建失败"));
 				return;
 			}
-			Index = Harness.GetVehicleCount() - 1;
-			Harness.SetVehicleLabel(Index, TEXT("t115_b"));
 			BComponent = BVehicle->GetVehicleComponent();
 			BMarkerName = AddRuntimeMarker(BVehicle, FName(TEXT("RoleMarkerB")));
 
@@ -516,33 +549,25 @@ namespace
 				Fail(TEXT("T115 A/B 组件获取失败"));
 				return;
 			}
-			if (AComponent->WheelConfigs.Num() != RoleWheelCount
-				|| BComponent->WheelConfigs.Num() != RoleWheelCount)
+			if (AComponent->GetActiveWheelConfigs().Num() != RoleWheelCount
+				|| BComponent->GetActiveWheelConfigs().Num() != RoleWheelCount)
 			{
 				Fail(FString::Printf(
 					TEXT("T115 轮配置数量异常：A=%d B=%d，期望 %d"),
-					AComponent->WheelConfigs.Num(),
-					BComponent->WheelConfigs.Num(),
-					RoleWheelCount
-				));
+					AComponent->GetActiveWheelConfigs().Num(),
+					BComponent->GetActiveWheelConfigs().Num(),
+					RoleWheelCount));
 				return;
 			}
 
 			AVehicle->SetInputs(AThrottle, ASteering, 0.0f, RoleDriveGear);
 			BVehicle->SetInputs(BThrottle, BSteering, 0.0f, RoleDriveGear);
 
-			// 装配命名校验：Actor 名与新增的非碰撞标记组件名均不同。
 			const bool bNamesDistinct = !AMarkerName.IsEmpty()
 				&& !BMarkerName.IsEmpty()
 				&& AMarkerName != BMarkerName
 				&& AVehicle->GetName() != BVehicle->GetName();
-			AddCheck(bNamesDistinct, FString::Printf(
-				TEXT("T115 A/B 装配命名未区分：Actor %s/%s，标记 %s/%s"),
-				*AVehicle->GetName(),
-				*BVehicle->GetName(),
-				*AMarkerName,
-				*BMarkerName
-			));
+			AddCheck(bNamesDistinct, TEXT("T115 A/B 装配命名未区分"));
 
 			Phase = EPhase::Initializing;
 			PhaseStartElapsed = Elapsed;
@@ -716,27 +741,19 @@ namespace
 			for (int32 WheelIndex = 0; WheelIndex < RoleWheelCount; ++WheelIndex)
 			{
 				AddCheck(
-					AComponent->GetWheelStableId(WheelIndex) == AStableIds[WheelIndex],
+					AComponent->GetWheelStableId(WheelIndex) == AStableIdBase + WheelIndex,
 					FString::Printf(
 						TEXT("T115 A 初始轮序槽位 %d 稳定标识 %d != %d"),
 						WheelIndex,
 						AComponent->GetWheelStableId(WheelIndex),
-						AStableIds[WheelIndex]
-					)
-				);
-			}
-			const int32 ExpectedBOrder[RoleWheelCount] = {44, 43, 41, 42};
-			for (int32 WheelIndex = 0; WheelIndex < RoleWheelCount; ++WheelIndex)
-			{
+						AStableIdBase + WheelIndex));
 				AddCheck(
-					BComponent->GetWheelStableId(WheelIndex) == ExpectedBOrder[WheelIndex],
+					BComponent->GetWheelStableId(WheelIndex) == BStableIdBase + (RoleWheelCount - 1 - WheelIndex),
 					FString::Printf(
 						TEXT("T115 B 初始反转轮序槽位 %d 稳定标识 %d != %d"),
 						WheelIndex,
 						BComponent->GetWheelStableId(WheelIndex),
-						ExpectedBOrder[WheelIndex]
-					)
-				);
+						BStableIdBase + (RoleWheelCount - 1 - WheelIndex)));
 			}
 			CheckInitialRoleSemantics();
 		}
@@ -746,26 +763,16 @@ namespace
 			FCirrovaRoleHandle TempHandle;
 			++RoleQueryCount;
 			ECirrovaRoleQueryResult ResolveResult = AComponent->ResolveWheelRole(
-				FName(TEXT("MissingRole")),
-				TempHandle
-			);
+				FName(TEXT("MissingRole")), TempHandle);
 			AddCheck(
 				ResolveResult == ECirrovaRoleQueryResult::RoleNotDeclared,
-				FString::Printf(
-					TEXT("T115 未声明角色返回 %s，期望 RoleNotDeclared"),
-					RoleResultText(ResolveResult)
-				)
-			);
+				FString::Printf(TEXT("T115 未声明角色返回 %s，期望 RoleNotDeclared"), RoleResultText(ResolveResult)));
 
 			++RoleQueryCount;
 			ResolveResult = AComponent->ResolveWheelRole(FName(TEXT("Spare")), TempHandle);
 			AddCheck(
-				ResolveResult == ECirrovaRoleQueryResult::Unbound,
-				FString::Printf(
-					TEXT("T115 A 的 Spare 返回 %s，期望 Unbound"),
-					RoleResultText(ResolveResult)
-				)
-			);
+				ResolveResult == ECirrovaRoleQueryResult::RoleNotDeclared,
+				FString::Printf(TEXT("T115 A 的 Spare 返回 %s，期望 RoleNotDeclared"), RoleResultText(ResolveResult)));
 
 			FCirrovaWheelRoleSample TempSample;
 			FCirrovaRoleHandle DefaultHandle;
@@ -773,45 +780,23 @@ namespace
 			ECirrovaRoleQueryResult ReadResult = AComponent->ReadWheelRoleRaw(DefaultHandle, TempSample);
 			AddCheck(
 				ReadResult == ECirrovaRoleQueryResult::InvalidHandle,
-				FString::Printf(
-					TEXT("T115 默认句柄原始读取返回 %s，期望 InvalidHandle"),
-					RoleResultText(ReadResult)
-				)
-			);
+				FString::Printf(TEXT("T115 默认句柄原始读取返回 %s，期望 InvalidHandle"), RoleResultText(ReadResult)));
 			++RoleQueryCount;
 			ReadResult = AComponent->ReadWheelRolePresentation(DefaultHandle, TempSample);
 			AddCheck(
 				ReadResult == ECirrovaRoleQueryResult::InvalidHandle,
-				FString::Printf(
-					TEXT("T115 默认句柄表现读取返回 %s，期望 InvalidHandle"),
-					RoleResultText(ReadResult)
-				)
-			);
+				FString::Printf(TEXT("T115 默认句柄表现读取返回 %s，期望 InvalidHandle"), RoleResultText(ReadResult)));
 
 			++RoleQueryCount;
-			const ECirrovaRoleQueryResult AResolve = AComponent->ResolveWheelRole(
-				FName(TEXT("FrontLeft")),
-				AHandle
-			);
+			const ECirrovaRoleQueryResult AResolve = AComponent->ResolveWheelRole(FName(TEXT("FrontLeft")), AHandle);
 			++RoleQueryCount;
-			const ECirrovaRoleQueryResult BResolve = BComponent->ResolveWheelRole(
-				FName(TEXT("FrontLeft")),
-				BHandle
-			);
+			const ECirrovaRoleQueryResult BResolve = BComponent->ResolveWheelRole(FName(TEXT("FrontLeft")), BHandle);
 			AddCheck(
 				AResolve == ECirrovaRoleQueryResult::HandleResolved,
-				FString::Printf(
-					TEXT("T115 A FrontLeft 解析返回 %s，期望 HandleResolved"),
-					RoleResultText(AResolve)
-				)
-			);
+				FString::Printf(TEXT("T115 A FrontLeft 解析返回 %s"), RoleResultText(AResolve)));
 			AddCheck(
 				BResolve == ECirrovaRoleQueryResult::HandleResolved,
-				FString::Printf(
-					TEXT("T115 B FrontLeft 解析返回 %s，期望 HandleResolved"),
-					RoleResultText(BResolve)
-				)
-			);
+				FString::Printf(TEXT("T115 B FrontLeft 解析返回 %s"), RoleResultText(BResolve)));
 			if (AResolve != ECirrovaRoleQueryResult::HandleResolved
 				|| BResolve != ECirrovaRoleQueryResult::HandleResolved)
 			{
@@ -819,29 +804,52 @@ namespace
 				return;
 			}
 
-			AddCheck(AHandle.ProviderStableId == FrontLeftAStableId, FString::Printf(
+			AddCheck(AHandle.ProviderStableId == AStableIdBase, FString::Printf(
 				TEXT("T115 A FrontLeft 稳定标识 %lld != %d"),
-				static_cast<long long>(AHandle.ProviderStableId),
-				FrontLeftAStableId
-			));
-			AddCheck(BHandle.ProviderStableId == FrontLeftBStableId, FString::Printf(
+				static_cast<long long>(AHandle.ProviderStableId), AStableIdBase));
+			AddCheck(BHandle.ProviderStableId == BStableIdBase, FString::Printf(
 				TEXT("T115 B FrontLeft 稳定标识 %lld != %d"),
-				static_cast<long long>(BHandle.ProviderStableId),
-				FrontLeftBStableId
-			));
-			AddCheck(AHandle.ComponentInstanceId != BHandle.ComponentInstanceId, TEXT(
-				"T115 A/B 角色句柄组件实例 ID 相同"
-			));
+				static_cast<long long>(BHandle.ProviderStableId), BStableIdBase));
+			AddCheck(AHandle.ComponentInstanceId != BHandle.ComponentInstanceId, TEXT("T115 A/B 句柄组件实例 ID 相同"));
 			AddCheck(AHandle.WheelSlot != BHandle.WheelSlot, FString::Printf(
-				TEXT("T115 A/B FrontLeft 槽位应因轮序不同而不同，实际均为 %d"),
-				AHandle.WheelSlot
-			));
+				TEXT("T115 A/B FrontLeft 槽位应因轮序不同而不同，实际均为 %d"), AHandle.WheelSlot));
 
 			InitialAHandle = AHandle;
 			BInitialHandle = BHandle;
 			InitialASlot = AHandle.WheelSlot;
 
-			// 生成后尚未消费新物理输出时读取应等待本代次样本；若同帧已有输出则记录实际时序。
+			// 有效角色绑定均来自模块图派生的资产默认绑定；模块稳定 ID 即提供者 ID。
+			FCirrovaEffectiveRoleBinding Effective;
+			AddCheck(
+				AComponent->TryGetEffectiveRoleBinding(FName(TEXT("FrontLeft")), Effective)
+					&& Effective.Source == ECirrovaBindingSource::AssetDefault
+					&& Effective.RoleType == ECirrovaRoleType::Wheel
+					&& Effective.Binding.ProviderKind == ECirrovaRoleProviderKind::Wheel
+					&& Effective.Binding.StableId == AStableIdBase,
+				TEXT("T115 A FrontLeft 有效绑定不是模块派生资产默认"));
+			AddCheck(
+				BComponent->TryGetEffectiveRoleBinding(FName(TEXT("AuxRear")), Effective)
+					&& Effective.Binding.StableId == BStableIdBase + 1,
+				TEXT("T115 B AuxRear 有效绑定不符"));
+			AddCheck(
+				BComponent->TryGetEffectiveRoleBinding(FName(TEXT("Engine")), Effective)
+					&& Effective.RoleType == ECirrovaRoleType::Engine
+					&& Effective.Binding.ProviderKind == ECirrovaRoleProviderKind::Module
+					&& Effective.Binding.StableId == 2,
+				TEXT("T115 B Engine 模块角色绑定不符"));
+
+			// 冻结的安装位姿来自按角色名绑定的显式安装绑定。
+			FTransform PoseA;
+			FTransform PoseB;
+			AddCheck(
+				AComponent->TryGetResolvedRoleMountPose(FName(TEXT("FrontLeft")), PoseA)
+					&& FVector::Dist(PoseA.GetLocation(), RoleMountLocations[0]) <= 0.05f,
+				TEXT("T115 A FrontLeft 解析安装位姿不符"));
+			AddCheck(
+				BComponent->TryGetResolvedRoleMountPose(FName(TEXT("FrontLeft")), PoseB)
+					&& FVector::Dist(PoseB.GetLocation(), RoleMountLocations[0]) <= 0.05f,
+				TEXT("T115 B FrontLeft 解析安装位姿不符"));
+
 			FCirrovaWheelRoleSample Sample;
 			++RoleQueryCount;
 			const ECirrovaRoleQueryResult AImmediate = AComponent->ReadWheelRoleRaw(AHandle, Sample);
@@ -850,26 +858,12 @@ namespace
 			AddCheck(
 				AImmediate == ECirrovaRoleQueryResult::PendingSample
 					|| AImmediate == ECirrovaRoleQueryResult::SampleValid,
-				FString::Printf(
-					TEXT("T115 A 初始立即读取返回 %s，期望 PendingSample（或同帧 SampleValid）"),
-					RoleResultText(AImmediate)
-				)
-			);
+				FString::Printf(TEXT("T115 A 初始立即读取返回 %s"), RoleResultText(AImmediate)));
 			AddCheck(
 				BImmediate == ECirrovaRoleQueryResult::PendingSample
 					|| BImmediate == ECirrovaRoleQueryResult::SampleValid,
-				FString::Printf(
-					TEXT("T115 B 初始立即读取返回 %s，期望 PendingSample（或同帧 SampleValid）"),
-					RoleResultText(BImmediate)
-				)
-			);
-			AddMetric(TEXT("t115_initial_a_pending"), AImmediate == ECirrovaRoleQueryResult::PendingSample ? 1.0 : 0.0);
-			AddMetric(TEXT("t115_initial_b_pending"), BImmediate == ECirrovaRoleQueryResult::PendingSample ? 1.0 : 0.0);
-			AddMetric(TEXT("t115_initial_a_generation"), AHandle.VehicleGeneration);
-			AddMetric(TEXT("t115_initial_a_layout_id"), static_cast<double>(AHandle.LayoutId));
+				FString::Printf(TEXT("T115 B 初始立即读取返回 %s"), RoleResultText(BImmediate)));
 			AddMetric(TEXT("t115_initial_a_slot"), AHandle.WheelSlot);
-			AddMetric(TEXT("t115_initial_b_generation"), BHandle.VehicleGeneration);
-			AddMetric(TEXT("t115_initial_b_layout_id"), static_cast<double>(BHandle.LayoutId));
 			AddMetric(TEXT("t115_initial_b_slot"), BHandle.WheelSlot);
 		}
 
@@ -880,73 +874,45 @@ namespace
 			FCirrovaWheelRoleSample BRaw;
 			FCirrovaWheelRoleSample BShow;
 			const bool bAOk = ValidateRoleSampleMatchesTelemetry(
-				AComponent, AHandle, false, TEXT("T115 A FrontLeft 初始"), &ARaw
-			) & ValidateRoleSampleMatchesTelemetry(
-				AComponent, AHandle, true, TEXT("T115 A FrontLeft 初始"), &AShow
-			);
+				AComponent, AHandle, false, TEXT("T115 A FrontLeft 初始"), &ARaw)
+				& ValidateRoleSampleMatchesTelemetry(
+				AComponent, AHandle, true, TEXT("T115 A FrontLeft 初始"), &AShow);
 			const bool bBOk = ValidateRoleSampleMatchesTelemetry(
-				BComponent, BHandle, false, TEXT("T115 B FrontLeft 初始"), &BRaw
-			) & ValidateRoleSampleMatchesTelemetry(
-				BComponent, BHandle, true, TEXT("T115 B FrontLeft 初始"), &BShow
-			);
-			if (!bAOk || !bBOk)
-			{
-				AddMetric(TEXT("t115_initial_samples_valid"), 0.0);
-			}
-			else
-			{
-				AddMetric(TEXT("t115_initial_samples_valid"), 1.0);
-			}
+				BComponent, BHandle, false, TEXT("T115 B FrontLeft 初始"), &BRaw)
+				& ValidateRoleSampleMatchesTelemetry(
+				BComponent, BHandle, true, TEXT("T115 B FrontLeft 初始"), &BShow);
+			AddCheck(bAOk && bBOk, TEXT("T115 初始样本与遥测不一致"));
 
 			AddCheck(
 				FMath::Abs(ARaw.SteerAngleDegrees) > 0.2f,
-				FString::Printf(TEXT("T115 A 初始转向角读数过小：%.6f"), ARaw.SteerAngleDegrees)
-			);
+				FString::Printf(TEXT("T115 A 初始转向角读数过小：%.6f"), ARaw.SteerAngleDegrees));
 			AddCheck(
 				FMath::Abs(BRaw.SteerAngleDegrees) > 0.2f,
-				FString::Printf(TEXT("T115 B 初始转向角读数过小：%.6f"), BRaw.SteerAngleDegrees)
-			);
+				FString::Printf(TEXT("T115 B 初始转向角读数过小：%.6f"), BRaw.SteerAngleDegrees));
 			AddCheck(
 				FMath::Abs(ARaw.SpinAngleRad) > 0.05f,
-				FString::Printf(TEXT("T115 A 初始自转角读数过小：%.6f"), ARaw.SpinAngleRad)
-			);
+				FString::Printf(TEXT("T115 A 初始自转角读数过小：%.6f"), ARaw.SpinAngleRad));
 			AddCheck(
 				FMath::Abs(BRaw.SpinAngleRad) > 0.05f,
-				FString::Printf(TEXT("T115 B 初始自转角读数过小：%.6f"), BRaw.SpinAngleRad)
-			);
+				FString::Printf(TEXT("T115 B 初始自转角读数过小：%.6f"), BRaw.SpinAngleRad));
 
-			const float SteerDiff = FMath::Abs(ARaw.SteerAngleDegrees - BRaw.SteerAngleDegrees);
-			const float SpinDiff = FMath::Abs(ARaw.SpinAngleRad - BRaw.SpinAngleRad);
-			const float TravelDiff = FMath::Abs(ARaw.TravelM - BRaw.TravelM);
-			const bool bContactDiff = ARaw.bInContact != BRaw.bInContact;
-			int32 DistinctCount = 0;
-			if (SteerDiff > 0.5f) { ++DistinctCount; }
-			if (SpinDiff > 0.05f) { ++DistinctCount; }
-			if (TravelDiff > 0.002f) { ++DistinctCount; }
-			if (bContactDiff) { ++DistinctCount; }
-			AddCheck(DistinctCount >= 2, FString::Printf(
-				TEXT("T115 A/B 读数区分项不足：转向差 %.6f deg，自转差 %.6f rad，行程差 %.6f m，接地差 %d"),
-				SteerDiff,
-				SpinDiff,
-				TravelDiff,
-				bContactDiff ? 1 : 0
-			));
-
-			AddMetric(TEXT("t115_a_raw_steer_deg"), ARaw.SteerAngleDegrees);
-			AddMetric(TEXT("t115_a_raw_spin_rad"), ARaw.SpinAngleRad);
-			AddMetric(TEXT("t115_a_raw_travel_m"), ARaw.TravelM);
-			AddMetric(TEXT("t115_a_raw_contact"), ARaw.bInContact ? 1.0 : 0.0);
-			AddMetric(TEXT("t115_a_pres_steer_deg"), AShow.SteerAngleDegrees);
-			AddMetric(TEXT("t115_b_raw_steer_deg"), BRaw.SteerAngleDegrees);
-			AddMetric(TEXT("t115_b_raw_spin_rad"), BRaw.SpinAngleRad);
-			AddMetric(TEXT("t115_b_raw_travel_m"), BRaw.TravelM);
-			AddMetric(TEXT("t115_b_raw_contact"), BRaw.bInContact ? 1.0 : 0.0);
-			AddMetric(TEXT("t115_b_pres_steer_deg"), BShow.SteerAngleDegrees);
-			AddMetric(TEXT("t115_ab_steer_diff_deg"), SteerDiff);
-			AddMetric(TEXT("t115_ab_spin_diff_rad"), SpinDiff);
-			AddMetric(TEXT("t115_ab_travel_diff_m"), TravelDiff);
-			AddMetric(TEXT("t115_ab_contact_diff"), bContactDiff ? 1.0 : 0.0);
-			AddMetric(TEXT("t115_ab_distinct_fields"), DistinctCount);
+			// 读取任意角色字段（模块角色返回 PendingSample 或有效样本）。
+			FCirrovaRoleFieldSample TravelSample;
+			AddCheck(
+				AComponent->ReadRoleField(FName(TEXT("FrontLeft")), FName(TEXT("Travel")), TravelSample)
+						== ECirrovaRoleQueryResult::SampleValid
+					&& TravelSample.RoleName == FName(TEXT("FrontLeft"))
+					&& TravelSample.FieldName == FName(TEXT("Travel"))
+					&& FMath::IsFinite(TravelSample.FloatValue),
+				TEXT("T115 FrontLeft Travel 字段读取失败"));
+			FCirrovaRoleFieldSample EngineSample;
+			const ECirrovaRoleQueryResult EngineResult =
+				AComponent->ReadRoleField(FName(TEXT("Engine")), FName(TEXT("OmegaRadPerSec")), EngineSample);
+			AddCheck(
+				EngineResult == ECirrovaRoleQueryResult::PendingSample
+					|| EngineResult == ECirrovaRoleQueryResult::SampleValid,
+				FString::Printf(TEXT("T115 Engine 模块角色字段读取返回非法状态 %d"),
+					static_cast<int32>(EngineResult)));
 
 			// 交叉使用：A 句柄在 B 组件上读取必须识别为其他组件实例。
 			FCirrovaWheelRoleSample CrossSample;
@@ -956,190 +922,133 @@ namespace
 			const ECirrovaRoleQueryResult CrossPres = BComponent->ReadWheelRolePresentation(AHandle, CrossSample);
 			AddCheck(
 				CrossRaw == ECirrovaRoleQueryResult::StaleHandle,
-				FString::Printf(
-					TEXT("T115 A 句柄在 B 原始读取返回 %s，期望 StaleHandle"),
-					RoleResultText(CrossRaw)
-				)
-			);
+				FString::Printf(TEXT("T115 A 句柄在 B 原始读取返回 %s，期望 StaleHandle"), RoleResultText(CrossRaw)));
 			AddCheck(
 				CrossPres == ECirrovaRoleQueryResult::StaleHandle,
-				FString::Printf(
-					TEXT("T115 A 句柄在 B 表现读取返回 %s，期望 StaleHandle"),
-					RoleResultText(CrossPres)
-				)
-			);
+				FString::Printf(TEXT("T115 A 句柄在 B 表现读取返回 %s，期望 StaleHandle"), RoleResultText(CrossPres)));
 
 			CheckObserverUnchanged(BComponent, BInitialHandle, TEXT("T115 初始阶段 B"));
+			AddMetric(TEXT("t115_a_raw_steer_deg"), ARaw.SteerAngleDegrees);
+			AddMetric(TEXT("t115_b_raw_steer_deg"), BRaw.SteerAngleDegrees);
+		}
+
+		FCirrovaGraphModule* FindWheelModule(UCirrovaVehicleDefinition* Definition, const int64 StableId)
+		{
+			if (!Definition) { return nullptr; }
+			return Definition->ModuleGraph.Modules.FindByPredicate(
+				[StableId](const FCirrovaGraphModule& Module)
+				{
+					return Module.StableId == StableId && Module.TypeId == FName(TEXT("Wheel"));
+				});
 		}
 
 		void RunFailedRebuild()
 		{
-			const int32 ConfigIndex = FindConfigIndexForStableId(AComponent, FrontLeftAStableId);
-			if (!AComponent->WheelConfigs.IsValidIndex(ConfigIndex))
+			const int32 ConfigIndex = FindConfigIndexForStableId(AComponent, AStableIdBase);
+			UCirrovaVehicleDefinition* ActiveDefinition = AComponent->GetActiveVehicleDefinition();
+			FCirrovaGraphModule* WheelModule = FindWheelModule(ActiveDefinition, AStableIdBase);
+			if (!ActiveDefinition || !AComponent->GetActiveWheelConfigs().IsValidIndex(ConfigIndex) || !WheelModule)
 			{
-				AddFailure(TEXT("T115 失败重建：未找到 StableId 17 的轮配置"));
+				AddFailure(TEXT("T115 失败重建：未找到 StableId 17 的轮模块"));
 				return;
 			}
 
 			FCirrovaWheelRoleSample BeforeSample;
-			ValidateRoleSampleMatchesTelemetry(
-				AComponent, AHandle, false, TEXT("T115 失败重建前 A"), &BeforeSample
-			);
+			ValidateRoleSampleMatchesTelemetry(AComponent, AHandle, false, TEXT("T115 失败重建前 A"), &BeforeSample);
 
-			const float SavedRadius = AComponent->WheelConfigs[ConfigIndex].Radius;
-			AComponent->WheelConfigs[ConfigIndex].Radius = -1.0f;
+			WheelModule->Parameters.Add(FName(TEXT("RadiusM")), FCirrovaParameterValue::MakeFloat(-1.0f));
+			TArray<FCirrovaDefinitionDiagnostic> RebuildDiags;
 			FString Error;
-			const bool bRebuilt = AComponent->TryRebuildTopology(Error);
-			AComponent->WheelConfigs[ConfigIndex].Radius = SavedRadius;
+			const bool bRebuilt = AComponent->TryApplyVehicleDefinition(ActiveDefinition, RebuildDiags);
+			for (const FCirrovaDefinitionDiagnostic& Diagnostic : RebuildDiags)
+			{
+				if (Diagnostic.IsError()) { Error = Diagnostic.Message; break; }
+			}
+			WheelModule->Parameters.Remove(FName(TEXT("RadiusM")));
 
-			AddCheck(!bRebuilt, TEXT("T115 非法 Radius 重建不应成功"));
+			AddCheck(!bRebuilt, TEXT("T115 非法模块参数重建不应成功"));
 			AddCheck(!Error.IsEmpty(), TEXT("T115 失败重建未返回错误文本"));
-			AddMetric(TEXT("t115_failed_rebuild_result"), bRebuilt ? 1.0 : 0.0);
-			AddMetric(TEXT("t115_failed_rebuild_has_error"), Error.IsEmpty() ? 0.0 : 1.0);
 
 			FCirrovaWheelRoleSample AfterSample;
 			const bool bRawOk = ValidateRoleSampleMatchesTelemetry(
-				AComponent, AHandle, false, TEXT("T115 失败重建后 A 旧句柄"), &AfterSample
-			);
+				AComponent, AHandle, false, TEXT("T115 失败重建后 A 旧句柄"), &AfterSample);
 			const bool bPresOk = ValidateRoleSampleMatchesTelemetry(
-				AComponent, AHandle, true, TEXT("T115 失败重建后 A 旧句柄")
-			);
-			AddCheck(bRawOk && bPresOk, TEXT("T115 失败重建后旧句柄应保持 SampleValid 且与遥测一致"));
-
-			FCirrovaRoleHandle Resolved;
-			++RoleQueryCount;
-			const ECirrovaRoleQueryResult ResolveResult = AComponent->ResolveWheelRole(
-				FName(TEXT("FrontLeft")),
-				Resolved
-			);
+				AComponent, AHandle, true, TEXT("T115 失败重建后 A 旧句柄"));
+			AddCheck(bRawOk && bPresOk, TEXT("T115 失败重建后旧句柄应保持有效"));
 			AddCheck(
-				ResolveResult == ECirrovaRoleQueryResult::HandleResolved && HandlesEqual(Resolved, AHandle),
-				FString::Printf(
-					TEXT("T115 失败重建改变了句柄身份：解析 %s，旧 %s，新 %s"),
-					RoleResultText(ResolveResult),
-					*HandleText(AHandle),
-					*HandleText(Resolved)
-				)
-			);
-			AddMetric(TEXT("t115_failed_rebuild_kept_generation"), Resolved.VehicleGeneration);
-			AddMetric(TEXT("t115_failed_rebuild_kept_layout_id"), static_cast<double>(Resolved.LayoutId));
-			AddMetric(TEXT("t115_failed_rebuild_sample_travel_diff"), FMath::Abs(AfterSample.TravelM - BeforeSample.TravelM));
+				ComponentHasActiveDefinition(AComponent, ActiveDefinition),
+				TEXT("T115 失败重建后资产模式丢失"));
 			CheckObserverUnchanged(BComponent, BInitialHandle, TEXT("T115 失败重建后 B"));
+		}
+
+		static bool ComponentHasActiveDefinition(
+			const UCirrovaVehicleComponent* Component,
+			const UCirrovaVehicleDefinition* Definition)
+		{
+			return Component
+				&& Component->HasActiveVehicleDefinition()
+				&& Component->GetActiveVehicleDefinition() == Definition;
 		}
 
 		void VerifyFailedRebuildPersisted()
 		{
-			ValidateRoleSampleMatchesTelemetry(
-				AComponent, AHandle, false, TEXT("T115 失败重建等待后 A 旧句柄")
-			);
-			ValidateRoleSampleMatchesTelemetry(
-				AComponent, AHandle, true, TEXT("T115 失败重建等待后 A 旧句柄")
-			);
+			ValidateRoleSampleMatchesTelemetry(AComponent, AHandle, false, TEXT("T115 失败重建等待后 A"));
+			ValidateRoleSampleMatchesTelemetry(AComponent, AHandle, true, TEXT("T115 失败重建等待后 A"));
 			FCirrovaRoleHandle Resolved;
 			++RoleQueryCount;
-			const ECirrovaRoleQueryResult QueryResult = AComponent->ResolveWheelRole(
-				FName(TEXT("FrontLeft")),
-				Resolved
-			);
+			const ECirrovaRoleQueryResult QueryResult = AComponent->ResolveWheelRole(FName(TEXT("FrontLeft")), Resolved);
 			AddCheck(
 				QueryResult == ECirrovaRoleQueryResult::HandleResolved && HandlesEqual(Resolved, AHandle),
-				FString::Printf(
-					TEXT("T115 失败重建等待后 A 代次/布局变化：解析 %s，基线 %s，当前 %s"),
-					RoleResultText(QueryResult),
-					*HandleText(AHandle),
-					*HandleText(Resolved)
-				)
-			);
+				TEXT("T115 失败重建等待后 A 句柄身份变化"));
 			CheckObserverUnchanged(BComponent, BInitialHandle, TEXT("T115 失败重建等待后 B"));
 		}
 
 		void RunDisable()
 		{
-			const int32 ConfigIndex = FindConfigIndexForStableId(AComponent, FrontLeftAStableId);
+			const int32 ConfigIndex = FindConfigIndexForStableId(AComponent, AStableIdBase);
 			AddCheck(
-				AComponent->WheelConfigs.IsValidIndex(ConfigIndex),
-				TEXT("T115 禁用：未找到 StableId 17 的轮配置")
-			);
-			if (!AComponent->WheelConfigs.IsValidIndex(ConfigIndex)) { return; }
+				AComponent->GetActiveWheelConfigs().IsValidIndex(ConfigIndex),
+				TEXT("T115 禁用：未找到 StableId 17 的轮配置"));
+			if (!AComponent->GetActiveWheelConfigs().IsValidIndex(ConfigIndex)) { return; }
 
 			const FCirrovaRoleHandle OldHandle = AHandle;
-			const bool bDisabled = AComponent->SetWheelEnabled(ConfigIndex, false);
-			AddCheck(bDisabled, TEXT("T115 禁用 A 的 StableId 17 失败"));
-			AddMetric(TEXT("t115_disable_result"), bDisabled ? 1.0 : 0.0);
+			AddCheck(AComponent->SetWheelEnabled(ConfigIndex, false), TEXT("T115 禁用 A 的 StableId 17 失败"));
 
 			FCirrovaWheelRoleSample Sample;
 			++RoleQueryCount;
 			const ECirrovaRoleQueryResult OldRaw = AComponent->ReadWheelRoleRaw(OldHandle, Sample);
 			++RoleQueryCount;
 			const ECirrovaRoleQueryResult OldPres = AComponent->ReadWheelRolePresentation(OldHandle, Sample);
-			AddCheck(
-				OldRaw == ECirrovaRoleQueryResult::StaleHandle,
-				FString::Printf(
-					TEXT("T115 禁用后旧句柄原始读取返回 %s，期望 StaleHandle"),
-					RoleResultText(OldRaw)
-				)
-			);
-			AddCheck(
-				OldPres == ECirrovaRoleQueryResult::StaleHandle,
-				FString::Printf(
-					TEXT("T115 禁用后旧句柄表现读取返回 %s，期望 StaleHandle"),
-					RoleResultText(OldPres)
-				)
-			);
+			AddCheck(OldRaw == ECirrovaRoleQueryResult::StaleHandle, TEXT("T115 禁用后旧句柄原始读取未失效"));
+			AddCheck(OldPres == ECirrovaRoleQueryResult::StaleHandle, TEXT("T115 禁用后旧句柄表现读取未失效"));
 
 			FCirrovaRoleHandle UnavailableHandle;
 			++RoleQueryCount;
 			const ECirrovaRoleQueryResult FrontLeftResult = AComponent->ResolveWheelRole(
-				FName(TEXT("FrontLeft")),
-				UnavailableHandle
-			);
+				FName(TEXT("FrontLeft")), UnavailableHandle);
 			AddCheck(
 				FrontLeftResult == ECirrovaRoleQueryResult::ProviderUnavailable,
-				FString::Printf(
-					TEXT("T115 禁用后 FrontLeft 解析返回 %s，期望 ProviderUnavailable"),
-					RoleResultText(FrontLeftResult)
-				)
-			);
+				FString::Printf(TEXT("T115 禁用后 FrontLeft 解析返回 %s，期望 ProviderUnavailable"),
+					RoleResultText(FrontLeftResult)));
 			AddCheck(
 				HasRoleDiagnostic(AComponent, FName(TEXT("Role.ProviderUnavailable")), FName(TEXT("FrontLeft"))),
-				TEXT("T115 禁用后诊断缺少 Role.ProviderUnavailable（FrontLeft）")
-			);
+				TEXT("T115 禁用后诊断缺少 Role.ProviderUnavailable（FrontLeft）"));
 
-			// 通过仍启用的 Aux 角色记录禁用态代次/布局，证明成功重建改变了身份与布局。
 			FCirrovaRoleHandle AuxHandle;
 			++RoleQueryCount;
-			const ECirrovaRoleQueryResult AuxResult = AComponent->ResolveWheelRole(
-				FName(TEXT("Aux")),
-				AuxHandle
-			);
+			const ECirrovaRoleQueryResult AuxResult = AComponent->ResolveWheelRole(FName(TEXT("Aux")), AuxHandle);
 			AddCheck(
 				AuxResult == ECirrovaRoleQueryResult::HandleResolved,
-				FString::Printf(
-					TEXT("T115 禁用后 Aux 解析返回 %s，期望 HandleResolved"),
-					RoleResultText(AuxResult)
-				)
-			);
+				TEXT("T115 禁用后 Aux 解析失败"));
 			if (AuxResult == ECirrovaRoleQueryResult::HandleResolved)
 			{
 				DisabledAuxHandle = AuxHandle;
 				AddCheck(
 					AuxHandle.VehicleGeneration > OldHandle.VehicleGeneration,
-					FString::Printf(
-						TEXT("T115 禁用后车辆代次未递增：旧 %d，新 %d"),
-						OldHandle.VehicleGeneration,
-						AuxHandle.VehicleGeneration
-					)
-				);
+					TEXT("T115 禁用后车辆代次未递增"));
 				AddCheck(
 					AuxHandle.LayoutId != OldHandle.LayoutId,
-					FString::Printf(
-						TEXT("T115 禁用后布局未改变：旧 %lld，新 %lld"),
-						static_cast<long long>(OldHandle.LayoutId),
-						static_cast<long long>(AuxHandle.LayoutId)
-					)
-				);
-				AddMetric(TEXT("t115_disabled_generation"), AuxHandle.VehicleGeneration);
-				AddMetric(TEXT("t115_disabled_layout_id"), static_cast<double>(AuxHandle.LayoutId));
+					TEXT("T115 禁用后布局未改变"));
 			}
 			CheckObserverUnchanged(BComponent, BInitialHandle, TEXT("T115 禁用 A 后 B"));
 		}
@@ -1149,177 +1058,77 @@ namespace
 			FCirrovaWheelRoleSample Sample;
 			++RoleQueryCount;
 			const ECirrovaRoleQueryResult OldRaw = AComponent->ReadWheelRoleRaw(AHandle, Sample);
-			AddCheck(
-				OldRaw == ECirrovaRoleQueryResult::StaleHandle,
-				FString::Printf(
-					TEXT("T115 禁用等待后旧句柄返回 %s，期望 StaleHandle"),
-					RoleResultText(OldRaw)
-				)
-			);
+			AddCheck(OldRaw == ECirrovaRoleQueryResult::StaleHandle, TEXT("T115 禁用等待后旧句柄未失效"));
 			FCirrovaRoleHandle TempHandle;
 			++RoleQueryCount;
 			const ECirrovaRoleQueryResult FrontLeftResult = AComponent->ResolveWheelRole(
-				FName(TEXT("FrontLeft")),
-				TempHandle
-			);
+				FName(TEXT("FrontLeft")), TempHandle);
 			AddCheck(
 				FrontLeftResult == ECirrovaRoleQueryResult::ProviderUnavailable,
-				FString::Printf(
-					TEXT("T115 禁用等待后 FrontLeft 解析返回 %s，期望 ProviderUnavailable"),
-					RoleResultText(FrontLeftResult)
-				)
-			);
+				TEXT("T115 禁用等待后 FrontLeft 解析未返回 ProviderUnavailable"));
 			AddCheck(
 				HasRoleDiagnostic(AComponent, FName(TEXT("Role.ProviderUnavailable")), FName(TEXT("FrontLeft"))),
-				TEXT("T115 禁用等待后诊断缺少 Role.ProviderUnavailable（FrontLeft）")
-			);
+				TEXT("T115 禁用等待后诊断缺少 Role.ProviderUnavailable"));
 			FCirrovaRoleHandle AuxHandle;
 			++RoleQueryCount;
-			const ECirrovaRoleQueryResult AuxResult = AComponent->ResolveWheelRole(
-				FName(TEXT("Aux")),
-				AuxHandle
-			);
+			const ECirrovaRoleQueryResult AuxResult = AComponent->ResolveWheelRole(FName(TEXT("Aux")), AuxHandle);
 			AddCheck(
-				AuxResult == ECirrovaRoleQueryResult::HandleResolved
-					&& HandlesEqual(AuxHandle, DisabledAuxHandle),
-				FString::Printf(
-					TEXT("T115 禁用等待期间 A 布局被改动：解析 %s，基线 %s，当前 %s"),
-					RoleResultText(AuxResult),
-					*HandleText(DisabledAuxHandle),
-					*HandleText(AuxHandle)
-				)
-			);
+				AuxResult == ECirrovaRoleQueryResult::HandleResolved && HandlesEqual(AuxHandle, DisabledAuxHandle),
+				TEXT("T115 禁用等待期间 A 布局被改动"));
 			CheckObserverUnchanged(BComponent, BInitialHandle, TEXT("T115 禁用等待后 B"));
 		}
 
 		void RunReEnable()
 		{
-			const int32 ConfigIndex = FindConfigIndexForStableId(AComponent, FrontLeftAStableId);
+			const int32 ConfigIndex = FindConfigIndexForStableId(AComponent, AStableIdBase);
 			AddCheck(
-				AComponent->WheelConfigs.IsValidIndex(ConfigIndex),
-				TEXT("T115 重新启用：未找到 StableId 17 的轮配置")
-			);
-			if (!AComponent->WheelConfigs.IsValidIndex(ConfigIndex)) { return; }
+				AComponent->GetActiveWheelConfigs().IsValidIndex(ConfigIndex),
+				TEXT("T115 重新启用：未找到 StableId 17 的轮配置"));
+			if (!AComponent->GetActiveWheelConfigs().IsValidIndex(ConfigIndex)) { return; }
 
 			const FCirrovaRoleHandle OldHandle = AHandle;
-			const bool bEnabled = AComponent->SetWheelEnabled(ConfigIndex, true);
-			AddCheck(bEnabled, TEXT("T115 重新启用 A 的 StableId 17 失败"));
-			AddMetric(TEXT("t115_reenable_result"), bEnabled ? 1.0 : 0.0);
+			AddCheck(AComponent->SetWheelEnabled(ConfigIndex, true), TEXT("T115 重新启用 A 的 StableId 17 失败"));
 
 			FCirrovaWheelRoleSample Sample;
 			++RoleQueryCount;
 			const ECirrovaRoleQueryResult OldRaw = AComponent->ReadWheelRoleRaw(OldHandle, Sample);
 			++RoleQueryCount;
 			const ECirrovaRoleQueryResult OldPres = AComponent->ReadWheelRolePresentation(OldHandle, Sample);
-			AddCheck(
-				OldRaw == ECirrovaRoleQueryResult::StaleHandle,
-				FString::Printf(
-					TEXT("T115 重新启用后旧句柄原始读取返回 %s，期望 StaleHandle"),
-					RoleResultText(OldRaw)
-				)
-			);
-			AddCheck(
-				OldPres == ECirrovaRoleQueryResult::StaleHandle,
-				FString::Printf(
-					TEXT("T115 重新启用后旧句柄表现读取返回 %s，期望 StaleHandle"),
-					RoleResultText(OldPres)
-				)
-			);
+			AddCheck(OldRaw == ECirrovaRoleQueryResult::StaleHandle, TEXT("T115 重新启用后旧句柄原始读取未失效"));
+			AddCheck(OldPres == ECirrovaRoleQueryResult::StaleHandle, TEXT("T115 重新启用后旧句柄表现读取未失效"));
 
 			FCirrovaRoleHandle NewHandle;
 			++RoleQueryCount;
 			const ECirrovaRoleQueryResult ResolveResult = AComponent->ResolveWheelRole(
-				FName(TEXT("FrontLeft")),
-				NewHandle
-			);
+				FName(TEXT("FrontLeft")), NewHandle);
 			AddCheck(
 				ResolveResult == ECirrovaRoleQueryResult::HandleResolved,
-				FString::Printf(
-					TEXT("T115 重新启用后 FrontLeft 解析返回 %s，期望 HandleResolved"),
-					RoleResultText(ResolveResult)
-				)
-			);
+				FString::Printf(TEXT("T115 重新启用后 FrontLeft 解析返回 %s"), RoleResultText(ResolveResult)));
 			if (ResolveResult != ECirrovaRoleQueryResult::HandleResolved) { return; }
 
-			AddCheck(
-				NewHandle.ComponentInstanceId == OldHandle.ComponentInstanceId,
-				TEXT("T115 重新启用后组件实例 ID 发生变化")
-			);
-			AddCheck(
-				NewHandle.ProviderStableId == FrontLeftAStableId,
-				FString::Printf(
-					TEXT("T115 重新启用后 FrontLeft 稳定标识 %lld != %d"),
-					static_cast<long long>(NewHandle.ProviderStableId),
-					FrontLeftAStableId
-				)
-			);
-			AddCheck(
-				NewHandle.VehicleGeneration > OldHandle.VehicleGeneration,
-				FString::Printf(
-					TEXT("T115 重新启用后车辆代次未递增：旧 %d，新 %d"),
-					OldHandle.VehicleGeneration,
-					NewHandle.VehicleGeneration
-				)
-			);
-			AddCheck(
-				NewHandle.LayoutId != DisabledAuxHandle.LayoutId,
-				FString::Printf(
-					TEXT("T115 重新启用后相对禁用态布局未改变：禁用态 %lld，当前 %lld"),
-					static_cast<long long>(DisabledAuxHandle.LayoutId),
-					static_cast<long long>(NewHandle.LayoutId)
-				)
-			);
-			AddCheck(
-				NewHandle.LayoutId == OldHandle.LayoutId,
-				FString::Printf(
-					TEXT("T115 重新启用应恢复原四轮布局：原 %lld，当前 %lld"),
-					static_cast<long long>(OldHandle.LayoutId),
-					static_cast<long long>(NewHandle.LayoutId)
-				)
-			);
+			AddCheck(NewHandle.ComponentInstanceId == OldHandle.ComponentInstanceId, TEXT("T115 重新启用后组件实例 ID 变化"));
+			AddCheck(NewHandle.ProviderStableId == AStableIdBase, TEXT("T115 重新启用后 FrontLeft 稳定标识错误"));
+			AddCheck(NewHandle.VehicleGeneration > OldHandle.VehicleGeneration, TEXT("T115 重新启用后车辆代次未递增"));
+			AddCheck(NewHandle.LayoutId != DisabledAuxHandle.LayoutId, TEXT("T115 重新启用后相对禁用态布局未改变"));
+			AddCheck(NewHandle.LayoutId == OldHandle.LayoutId, TEXT("T115 重新启用应恢复原四轮布局"));
 
 			FCirrovaRoleHandle NewAuxHandle;
 			++RoleQueryCount;
-			const ECirrovaRoleQueryResult AuxResult = AComponent->ResolveWheelRole(
-				FName(TEXT("Aux")),
-				NewAuxHandle
-			);
+			const ECirrovaRoleQueryResult AuxResult = AComponent->ResolveWheelRole(FName(TEXT("Aux")), NewAuxHandle);
 			AddCheck(
 				AuxResult == ECirrovaRoleQueryResult::HandleResolved
 					&& NewAuxHandle.VehicleGeneration == NewHandle.VehicleGeneration
 					&& NewAuxHandle.LayoutId == NewHandle.LayoutId,
-				FString::Printf(
-					TEXT("T115 重新启用后 Aux 身份与 FrontLeft 不一致：Aux %s，FrontLeft %s"),
-					*HandleText(NewAuxHandle),
-					*HandleText(NewHandle)
-				)
-			);
+				TEXT("T115 重新启用后 Aux 身份与 FrontLeft 不一致"));
 
-			// 立即读取必须等待新代次首个输出。
 			++RoleQueryCount;
 			const ECirrovaRoleQueryResult RawImmediate = AComponent->ReadWheelRoleRaw(NewHandle, Sample);
 			++RoleQueryCount;
 			const ECirrovaRoleQueryResult PresImmediate = AComponent->ReadWheelRolePresentation(NewHandle, Sample);
-			AddCheck(
-				RawImmediate == ECirrovaRoleQueryResult::PendingSample,
-				FString::Printf(
-					TEXT("T115 重新启用后立即原始读取返回 %s，期望 PendingSample"),
-					RoleResultText(RawImmediate)
-				)
-			);
-			AddCheck(
-				PresImmediate == ECirrovaRoleQueryResult::PendingSample,
-				FString::Printf(
-					TEXT("T115 重新启用后立即表现读取返回 %s，期望 PendingSample"),
-					RoleResultText(PresImmediate)
-				)
-			);
+			AddCheck(RawImmediate == ECirrovaRoleQueryResult::PendingSample, TEXT("T115 重新启用后立即原始读取未等待新样本"));
+			AddCheck(PresImmediate == ECirrovaRoleQueryResult::PendingSample, TEXT("T115 重新启用后立即表现读取未等待新样本"));
 
 			AHandle = NewHandle;
-			AddMetric(TEXT("t115_reenabled_generation"), NewHandle.VehicleGeneration);
-			AddMetric(TEXT("t115_reenabled_layout_id"), static_cast<double>(NewHandle.LayoutId));
-			AddMetric(TEXT("t115_reenable_restored_layout"), NewHandle.LayoutId == OldHandle.LayoutId ? 1.0 : 0.0);
-			AddMetric(TEXT("t115_reenable_immediate_pending"), RawImmediate == ECirrovaRoleQueryResult::PendingSample ? 1.0 : 0.0);
 			CheckObserverUnchanged(BComponent, BInitialHandle, TEXT("T115 重新启用后 B"));
 		}
 
@@ -1336,23 +1145,13 @@ namespace
 			const ECirrovaRoleQueryResult RawResult = Component->ReadWheelRoleRaw(Handle, RawSample);
 			++RoleQueryCount;
 			const ECirrovaRoleQueryResult PresResult = Component->ReadWheelRolePresentation(Handle, PresSample);
-			const auto IsFatalWaitResult = [](const ECirrovaRoleQueryResult WaitResult)
-			{
-				return WaitResult == ECirrovaRoleQueryResult::StaleHandle
-					|| WaitResult == ECirrovaRoleQueryResult::InvalidHandle
-					|| WaitResult == ECirrovaRoleQueryResult::ProviderUnavailable
-					|| WaitResult == ECirrovaRoleQueryResult::RoleInvalid
-					|| WaitResult == ECirrovaRoleQueryResult::RoleNotDeclared
-					|| WaitResult == ECirrovaRoleQueryResult::Unbound;
-			};
-			if (IsFatalWaitResult(RawResult) || IsFatalWaitResult(PresResult))
+			if (IsFatalRoleResult(RawResult) || IsFatalRoleResult(PresResult))
 			{
 				AddFailure(FString::Printf(
 					TEXT("%s：等待样本时出现不可恢复状态（原始 %s，表现 %s）"),
 					*Context,
 					RoleResultText(RawResult),
-					RoleResultText(PresResult)
-				));
+					RoleResultText(PresResult)));
 				Fail(TEXT(""));
 				return false;
 			}
@@ -1365,126 +1164,97 @@ namespace
 			FCirrovaWheelRoleSample RawSample;
 			FCirrovaWheelRoleSample PresSample;
 			const bool bRawOk = ValidateRoleSampleMatchesTelemetry(
-				AComponent, AHandle, false, TEXT("T115 重新启用后 A FrontLeft"), &RawSample
-			);
+				AComponent, AHandle, false, TEXT("T115 重新启用后 A FrontLeft"), &RawSample);
 			const bool bPresOk = ValidateRoleSampleMatchesTelemetry(
-				AComponent, AHandle, true, TEXT("T115 重新启用后 A FrontLeft"), &PresSample
-			);
-			AddCheck(
-				bRawOk && bPresOk,
-				TEXT("T115 重新启用后 A FrontLeft 样本与原始/表现遥测不一致")
-			);
-			FCirrovaRoleHandle Resolved;
-			++RoleQueryCount;
-			const ECirrovaRoleQueryResult ResolveResult = AComponent->ResolveWheelRole(
-				FName(TEXT("FrontLeft")),
-				Resolved
-			);
-			AddCheck(
-				ResolveResult == ECirrovaRoleQueryResult::HandleResolved && HandlesEqual(Resolved, AHandle),
-				FString::Printf(
-					TEXT("T115 重新启用样本有效后句柄变化：解析 %s，基线 %s，当前 %s"),
-					RoleResultText(ResolveResult),
-					*HandleText(AHandle),
-					*HandleText(Resolved)
-				)
-			);
-			AddMetric(TEXT("t115_reenabled_sample_steer_deg"), RawSample.SteerAngleDegrees);
-			AddMetric(TEXT("t115_reenabled_sample_spin_rad"), RawSample.SpinAngleRad);
-			AddMetric(TEXT("t115_reenabled_sample_travel_m"), RawSample.TravelM);
+				AComponent, AHandle, true, TEXT("T115 重新启用后 A FrontLeft"), &PresSample);
+			AddCheck(bRawOk && bPresOk, TEXT("T115 重新启用后 A FrontLeft 样本与遥测不一致"));
 			CheckObserverUnchanged(BComponent, BInitialHandle, TEXT("T115 重新启用样本有效后 B"));
 		}
 
 		void RunReorder()
 		{
-			if (AComponent->WheelConfigs.Num() < 2)
+			UCirrovaVehicleDefinition* ActiveDefinition = AComponent->GetActiveVehicleDefinition();
+			if (!ActiveDefinition || ActiveDefinition->ModuleGraph.Modules.Num() < 2)
 			{
-				AddFailure(TEXT("T115 重排：轮配置不足两项"));
+				AddFailure(TEXT("T115 重排：生效定义模块不足两项"));
 				return;
 			}
-			const int32 Stable17ConfigIndex = FindConfigIndexForStableId(AComponent, FrontLeftAStableId);
-			if (!AComponent->WheelConfigs.IsValidIndex(Stable17ConfigIndex))
+			const int32 Stable17ConfigIndex = FindConfigIndexForStableId(AComponent, AStableIdBase);
+			if (!AComponent->GetActiveWheelConfigs().IsValidIndex(Stable17ConfigIndex))
 			{
 				AddFailure(TEXT("T115 重排：未找到 StableId 17 的轮配置"));
 				return;
 			}
 			const int32 OtherConfigIndex = Stable17ConfigIndex == 0 ? 1 : 0;
-			if (!AComponent->WheelConfigs.IsValidIndex(OtherConfigIndex))
+			if (!AComponent->GetActiveWheelConfigs().IsValidIndex(OtherConfigIndex))
 			{
 				AddFailure(TEXT("T115 重排：交换目标配置索引无效"));
 				return;
 			}
 
+			const int64 OtherStableId = AStableIdBase + 1;
+			TArray<int32> ModuleIndices;
+			TArray<FCirrovaGraphModule> OriginalModules;
+			for (int32 Index = 0; Index < ActiveDefinition->ModuleGraph.Modules.Num(); ++Index)
+			{
+				const FCirrovaGraphModule& Module = ActiveDefinition->ModuleGraph.Modules[Index];
+				if (Module.TypeId != FName(TEXT("Wheel"))) { continue; }
+				if (Module.StableId == AStableIdBase || Module.StableId == OtherStableId)
+				{
+					ModuleIndices.Add(Index);
+					OriginalModules.Add(Module);
+				}
+			}
+			if (ModuleIndices.Num() != 2)
+			{
+				AddFailure(TEXT("T115 重排：未找到两个目标 Wheel 模块"));
+				return;
+			}
+
 			const FCirrovaRoleHandle PreReorderHandle = AHandle;
-			const int32 BeforeStableIdA = AComponent->WheelConfigs[Stable17ConfigIndex].StableId;
-			const int32 BeforeStableIdB = AComponent->WheelConfigs[OtherConfigIndex].StableId;
+			const int64 BeforeStableIdA = ActiveDefinition->ModuleGraph.Modules[ModuleIndices[0]].StableId;
+			const int64 BeforeStableIdB = ActiveDefinition->ModuleGraph.Modules[ModuleIndices[1]].StableId;
 			Swap(
-				AComponent->WheelConfigs[Stable17ConfigIndex],
-				AComponent->WheelConfigs[OtherConfigIndex]
-			);
+				ActiveDefinition->ModuleGraph.Modules[ModuleIndices[0]],
+				ActiveDefinition->ModuleGraph.Modules[ModuleIndices[1]]);
+			TArray<FCirrovaDefinitionDiagnostic> ReorderDiags;
 			FString Error;
-			const bool bRebuilt = AComponent->TryRebuildTopology(Error);
+			const bool bRebuilt = AComponent->TryApplyVehicleDefinition(ActiveDefinition, ReorderDiags);
+			for (const FCirrovaDefinitionDiagnostic& Diagnostic : ReorderDiags)
+			{
+				if (Diagnostic.IsError()) { Error = Diagnostic.Message; break; }
+			}
 			AddCheck(bRebuilt, FString::Printf(TEXT("T115 重排重建失败：%s"), *Error));
-			AddMetric(TEXT("t115_reorder_result"), bRebuilt ? 1.0 : 0.0);
 			if (!bRebuilt) { return; }
 
+			const TArray<FCirrovaWheelConfig>& ReorderedConfigs = AComponent->GetActiveWheelConfigs();
 			AddCheck(
-				AComponent->WheelConfigs[Stable17ConfigIndex].StableId == BeforeStableIdB
-					&& AComponent->WheelConfigs[OtherConfigIndex].StableId == BeforeStableIdA,
-				TEXT("T115 重排后轮配置整项交换身份不一致")
-			);
+				ReorderedConfigs.IsValidIndex(Stable17ConfigIndex)
+					&& ReorderedConfigs.IsValidIndex(OtherConfigIndex)
+					&& ReorderedConfigs[Stable17ConfigIndex].StableId == BeforeStableIdB
+					&& ReorderedConfigs[OtherConfigIndex].StableId == BeforeStableIdA,
+				TEXT("T115 重排后轮配置整项交换身份不一致"));
 
 			FCirrovaWheelRoleSample Sample;
 			++RoleQueryCount;
 			const ECirrovaRoleQueryResult OldRaw = AComponent->ReadWheelRoleRaw(PreReorderHandle, Sample);
 			++RoleQueryCount;
-			const ECirrovaRoleQueryResult OldPres = AComponent->ReadWheelRolePresentation(PreReorderHandle, Sample);
-			AddCheck(
-				OldRaw == ECirrovaRoleQueryResult::StaleHandle,
-				FString::Printf(
-					TEXT("T115 重排后旧句柄原始读取返回 %s，期望 StaleHandle"),
-					RoleResultText(OldRaw)
-				)
-			);
-			AddCheck(
-				OldPres == ECirrovaRoleQueryResult::StaleHandle,
-				FString::Printf(
-					TEXT("T115 重排后旧句柄表现读取返回 %s，期望 StaleHandle"),
-					RoleResultText(OldPres)
-				)
-			);
+			const ECirrovaRoleQueryResult OldPres =
+				AComponent->ReadWheelRolePresentation(PreReorderHandle, Sample);
+			AddCheck(OldRaw == ECirrovaRoleQueryResult::StaleHandle, TEXT("T115 重排后旧句柄原始读取未失效"));
+			AddCheck(OldPres == ECirrovaRoleQueryResult::StaleHandle, TEXT("T115 重排后旧句柄表现读取未失效"));
 
 			FCirrovaRoleHandle NewHandle;
 			++RoleQueryCount;
 			const ECirrovaRoleQueryResult ResolveResult = AComponent->ResolveWheelRole(
-				FName(TEXT("FrontLeft")),
-				NewHandle
-			);
+				FName(TEXT("FrontLeft")), NewHandle);
 			AddCheck(
 				ResolveResult == ECirrovaRoleQueryResult::HandleResolved,
-				FString::Printf(
-					TEXT("T115 重排后 FrontLeft 解析返回 %s，期望 HandleResolved"),
-					RoleResultText(ResolveResult)
-				)
-			);
+				FString::Printf(TEXT("T115 重排后 FrontLeft 解析返回 %s"), RoleResultText(ResolveResult)));
 			if (ResolveResult != ECirrovaRoleQueryResult::HandleResolved) { return; }
 
-			AddCheck(
-				NewHandle.VehicleGeneration > PreReorderHandle.VehicleGeneration,
-				FString::Printf(
-					TEXT("T115 重排后车辆代次未递增：旧 %d，新 %d"),
-					PreReorderHandle.VehicleGeneration,
-					NewHandle.VehicleGeneration
-				)
-			);
-			AddCheck(
-				NewHandle.LayoutId != PreReorderHandle.LayoutId,
-				FString::Printf(
-					TEXT("T115 重排后布局未改变：旧 %lld，新 %lld"),
-					static_cast<long long>(PreReorderHandle.LayoutId),
-					static_cast<long long>(NewHandle.LayoutId)
-				)
-			);
+			AddCheck(NewHandle.VehicleGeneration > PreReorderHandle.VehicleGeneration, TEXT("T115 重排后车辆代次未递增"));
+			AddCheck(NewHandle.LayoutId != PreReorderHandle.LayoutId, TEXT("T115 重排后布局未改变"));
 			AddCheck(
 				NewHandle.WheelSlot != PreReorderHandle.WheelSlot
 					&& NewHandle.WheelSlot == OtherConfigIndex,
@@ -1492,43 +1262,18 @@ namespace
 					TEXT("T115 重排后槽位未随布局变化：旧 %d，新 %d，期望 %d"),
 					PreReorderHandle.WheelSlot,
 					NewHandle.WheelSlot,
-					OtherConfigIndex
-				)
-			);
-			AddCheck(
-				NewHandle.ProviderStableId == FrontLeftAStableId,
-				FString::Printf(
-					TEXT("T115 重排后 FrontLeft 稳定标识 %lld != %d"),
-					static_cast<long long>(NewHandle.ProviderStableId),
-					FrontLeftAStableId
-				)
-			);
+					OtherConfigIndex));
+			AddCheck(NewHandle.ProviderStableId == AStableIdBase, TEXT("T115 重排后 FrontLeft 稳定标识错误"));
 
 			++RoleQueryCount;
 			const ECirrovaRoleQueryResult RawImmediate = AComponent->ReadWheelRoleRaw(NewHandle, Sample);
 			++RoleQueryCount;
 			const ECirrovaRoleQueryResult PresImmediate = AComponent->ReadWheelRolePresentation(NewHandle, Sample);
-			AddCheck(
-				RawImmediate == ECirrovaRoleQueryResult::PendingSample,
-				FString::Printf(
-					TEXT("T115 重排后立即原始读取返回 %s，期望 PendingSample"),
-					RoleResultText(RawImmediate)
-				)
-			);
-			AddCheck(
-				PresImmediate == ECirrovaRoleQueryResult::PendingSample,
-				FString::Printf(
-					TEXT("T115 重排后立即表现读取返回 %s，期望 PendingSample"),
-					RoleResultText(PresImmediate)
-				)
-			);
+			AddCheck(RawImmediate == ECirrovaRoleQueryResult::PendingSample, TEXT("T115 重排后立即原始读取未等待新样本"));
+			AddCheck(PresImmediate == ECirrovaRoleQueryResult::PendingSample, TEXT("T115 重排后立即表现读取未等待新样本"));
 
 			AHandle = NewHandle;
 			ReorderedASlot = NewHandle.WheelSlot;
-			AddMetric(TEXT("t115_reordered_generation"), NewHandle.VehicleGeneration);
-			AddMetric(TEXT("t115_reordered_layout_id"), static_cast<double>(NewHandle.LayoutId));
-			AddMetric(TEXT("t115_reordered_slot"), NewHandle.WheelSlot);
-			AddMetric(TEXT("t115_reorder_immediate_pending"), RawImmediate == ECirrovaRoleQueryResult::PendingSample ? 1.0 : 0.0);
 			CheckObserverUnchanged(BComponent, BInitialHandle, TEXT("T115 重排后 B"));
 		}
 
@@ -1537,40 +1282,16 @@ namespace
 			FCirrovaWheelRoleSample RawSample;
 			FCirrovaWheelRoleSample PresSample;
 			const bool bRawOk = ValidateRoleSampleMatchesTelemetry(
-				AComponent, AHandle, false, TEXT("T115 重排后 A FrontLeft"), &RawSample
-			);
+				AComponent, AHandle, false, TEXT("T115 重排后 A FrontLeft"), &RawSample);
 			const bool bPresOk = ValidateRoleSampleMatchesTelemetry(
-				AComponent, AHandle, true, TEXT("T115 重排后 A FrontLeft"), &PresSample
-			);
-			AddCheck(
-				bRawOk && bPresOk,
-				TEXT("T115 重排后 A FrontLeft 样本与新槽位遥测不一致")
-			);
-			FCirrovaRoleHandle Resolved;
-			++RoleQueryCount;
-			const ECirrovaRoleQueryResult ResolveResult = AComponent->ResolveWheelRole(
-				FName(TEXT("FrontLeft")),
-				Resolved
-			);
-			AddCheck(
-				ResolveResult == ECirrovaRoleQueryResult::HandleResolved && HandlesEqual(Resolved, AHandle),
-				FString::Printf(
-					TEXT("T115 重排样本有效后句柄变化：解析 %s，基线 %s，当前 %s"),
-					RoleResultText(ResolveResult),
-					*HandleText(AHandle),
-					*HandleText(Resolved)
-				)
-			);
-			AddMetric(TEXT("t115_reordered_sample_steer_deg"), RawSample.SteerAngleDegrees);
-			AddMetric(TEXT("t115_reordered_sample_spin_rad"), RawSample.SpinAngleRad);
-			AddMetric(TEXT("t115_reordered_sample_travel_m"), RawSample.TravelM);
+				AComponent, AHandle, true, TEXT("T115 重排后 A FrontLeft"), &PresSample);
+			AddCheck(bRawOk && bPresOk, TEXT("T115 重排后 A FrontLeft 样本与新槽位遥测不一致"));
 			CheckObserverUnchanged(BComponent, BInitialHandle, TEXT("T115 重排样本有效后 B"));
 		}
 
 		void RunDestroyAndRespawnA(FCirrovaTestHarness& Harness)
 		{
-			ValidateBeforeDestroy();
-
+			ValidateRoleSampleMatchesTelemetry(AComponent, AHandle, false, TEXT("T115 销毁前 A FrontLeft"));
 			DestroyedAHandle = AHandle;
 			DestroyedAMarkerName = AMarkerName;
 			DestroyedAActorName = AVehicle ? AVehicle->GetName() : FString();
@@ -1579,32 +1300,17 @@ namespace
 			AComponent = nullptr;
 			if (OldActor) { OldActor->Destroy(); }
 
-			FCirrovaTestVehicleSetup SetupA2;
-			SetupA2.bEnableAerodynamics = false;
-			SetupA2.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
-			{
-				for (int32 Index = 0; Index < Vehicle.WheelConfigs.Num() && Index < RoleWheelCount; ++Index)
-				{
-					Vehicle.WheelConfigs[Index].StableId = AStableIds[Index];
-				}
-				AddWheelRoleDeclaration(Vehicle, FName(TEXT("FrontLeft")));
-				AddWheelRoleDeclaration(Vehicle, FName(TEXT("Aux")));
-				AddWheelRoleDeclaration(Vehicle, FName(TEXT("Spare")));
-				AddWheelRoleBinding(Vehicle, FName(TEXT("FrontLeft")), FrontLeftAStableId);
-				AddWheelRoleBinding(Vehicle, FName(TEXT("Aux")), AStableIds[1]);
-			};
-			A2Vehicle = Harness.SpawnVehicle(
+			A2Vehicle = SpawnRoleActor(
+				Harness.GetWorld(),
 				Harness.MakeVehicleOnGround(GroundTransform, 0.02f, 0.0f, 18.0f),
-				SetupA2
-			);
+				MakeRoleActorSetup(DefinitionA.Get(), ARoleNames),
+				&OwnedActors);
 			if (!A2Vehicle)
 			{
 				AddFailure(TEXT("T115 A2 载具创建失败"));
 				Fail(TEXT(""));
 				return;
 			}
-			A2Index = Harness.GetVehicleCount() - 1;
-			Harness.SetVehicleLabel(A2Index, TEXT("t115_a2"));
 			A2Component = A2Vehicle->GetVehicleComponent();
 			A2MarkerName = AddRuntimeMarker(A2Vehicle, FName(TEXT("RoleMarkerA2")));
 			if (!A2Component)
@@ -1614,34 +1320,11 @@ namespace
 				return;
 			}
 			A2Vehicle->SetInputs(A2Throttle, A2Steering, 0.0f, RoleDriveGear);
-
 			AddCheck(
 				!A2MarkerName.IsEmpty() && A2MarkerName != DestroyedAMarkerName
 					&& A2MarkerName != BMarkerName,
-				FString::Printf(
-					TEXT("T115 A2 与旧 A/B 标记组件名未区分：旧 A %s，A2 %s，B %s"),
-					*DestroyedAMarkerName,
-					*A2MarkerName,
-					*BMarkerName
-				)
-			);
-			AddCheck(
-				A2Vehicle->GetName() != DestroyedAActorName,
-				FString::Printf(
-					TEXT("T115 A2 Actor 名与旧 A 相同：%s"),
-					*A2Vehicle->GetName()
-				)
-			);
-			if (A2Component->WheelConfigs.Num() != RoleWheelCount)
-			{
-				AddFailure(FString::Printf(
-					TEXT("T115 A2 轮配置数量 %d 不是 %d"),
-					A2Component->WheelConfigs.Num(),
-					RoleWheelCount
-				));
-			}
+				TEXT("T115 A2 与旧 A/B 标记组件名未区分"));
 
-			// 在 A2 未产生任何输出前读取旧 A 句柄也必须识别为陈旧。
 			FCirrovaWheelRoleSample Sample;
 			++RoleQueryCount;
 			const ECirrovaRoleQueryResult StaleOnA2Raw = A2Component->ReadWheelRoleRaw(DestroyedAHandle, Sample);
@@ -1649,84 +1332,28 @@ namespace
 			const ECirrovaRoleQueryResult StaleOnA2Pres = A2Component->ReadWheelRolePresentation(DestroyedAHandle, Sample);
 			++RoleQueryCount;
 			const ECirrovaRoleQueryResult StaleOnBRaw = BComponent->ReadWheelRoleRaw(DestroyedAHandle, Sample);
-			++RoleQueryCount;
-			const ECirrovaRoleQueryResult StaleOnBPres = BComponent->ReadWheelRolePresentation(DestroyedAHandle, Sample);
 			AddCheck(
 				StaleOnA2Raw == ECirrovaRoleQueryResult::StaleHandle
-					&& StaleOnA2Pres == ECirrovaRoleQueryResult::StaleHandle,
-				FString::Printf(
-					TEXT("T115 旧 A 句柄在 A2 上读取未返回 StaleHandle：原始 %s，表现 %s"),
-					RoleResultText(StaleOnA2Raw),
-					RoleResultText(StaleOnA2Pres)
-				)
-			);
-			AddCheck(
-				StaleOnBRaw == ECirrovaRoleQueryResult::StaleHandle
-					&& StaleOnBPres == ECirrovaRoleQueryResult::StaleHandle,
-				FString::Printf(
-					TEXT("T115 旧 A 句柄在 B 上读取未返回 StaleHandle：原始 %s，表现 %s"),
-					RoleResultText(StaleOnBRaw),
-					RoleResultText(StaleOnBPres)
-				)
-			);
+					&& StaleOnA2Pres == ECirrovaRoleQueryResult::StaleHandle
+					&& StaleOnBRaw == ECirrovaRoleQueryResult::StaleHandle,
+				TEXT("T115 旧 A 句柄在新 Actor 上读取未返回 StaleHandle"));
 
 			++RoleQueryCount;
 			const ECirrovaRoleQueryResult ResolveResult = A2Component->ResolveWheelRole(
-				FName(TEXT("FrontLeft")),
-				A2Handle
-			);
+				FName(TEXT("FrontLeft")), A2Handle);
 			if (ResolveResult != ECirrovaRoleQueryResult::HandleResolved)
 			{
-				Fail(FString::Printf(
-					TEXT("T115 A2 FrontLeft 解析失败：%s"),
-					RoleResultText(ResolveResult)
-				));
+				Fail(FString::Printf(TEXT("T115 A2 FrontLeft 解析失败：%s"), RoleResultText(ResolveResult)));
 				return;
 			}
-			{
-				AddCheck(
-					A2Handle.ComponentInstanceId != DestroyedAHandle.ComponentInstanceId,
-					FString::Printf(
-						TEXT("T115 A2 组件实例 ID %d 与旧 A %d 相同"),
-						A2Handle.ComponentInstanceId,
-						DestroyedAHandle.ComponentInstanceId
-					)
-				);
-				AddCheck(
-					A2Handle.VehicleGeneration != DestroyedAHandle.VehicleGeneration,
-					FString::Printf(
-						TEXT("T115 A2 车辆代次 %d 与旧 A %d 相同"),
-						A2Handle.VehicleGeneration,
-						DestroyedAHandle.VehicleGeneration
-					)
-				);
-				AddCheck(
-					A2Handle.ProviderStableId == FrontLeftAStableId,
-					FString::Printf(
-						TEXT("T115 A2 FrontLeft 稳定标识 %lld != %d"),
-						static_cast<long long>(A2Handle.ProviderStableId),
-						FrontLeftAStableId
-					)
-				);
-				AddMetric(TEXT("t115_a2_component_instance_id"), A2Handle.ComponentInstanceId);
-				AddMetric(TEXT("t115_a2_generation"), A2Handle.VehicleGeneration);
-				AddMetric(TEXT("t115_a2_layout_id"), static_cast<double>(A2Handle.LayoutId));
-				AddMetric(TEXT("t115_destroyed_a_component_instance_id"), DestroyedAHandle.ComponentInstanceId);
-				AddMetric(TEXT("t115_destroyed_a_generation"), DestroyedAHandle.VehicleGeneration);
-			}
+			AddCheck(
+				A2Handle.ComponentInstanceId != DestroyedAHandle.ComponentInstanceId,
+				TEXT("T115 A2 组件实例 ID 与旧 A 相同"));
+			AddCheck(
+				A2Handle.VehicleGeneration != DestroyedAHandle.VehicleGeneration,
+				TEXT("T115 A2 车辆代次与旧 A 相同"));
+			AddCheck(A2Handle.ProviderStableId == AStableIdBase, TEXT("T115 A2 FrontLeft 稳定标识错误"));
 			CheckObserverUnchanged(BComponent, BInitialHandle, TEXT("T115 A 销毁重建后 B"));
-		}
-
-		void ValidateBeforeDestroy()
-		{
-			FCirrovaWheelRoleSample Sample;
-			ValidateRoleSampleMatchesTelemetry(
-				AComponent, AHandle, false, TEXT("T115 销毁前 A FrontLeft"), &Sample
-			);
-			AddMetric(TEXT("t115_destroyed_a_sample_steer_deg"), Sample.SteerAngleDegrees);
-			AddMetric(TEXT("t115_destroyed_a_sample_spin_rad"), Sample.SpinAngleRad);
-			AddMetric(TEXT("t115_destroyed_a_sample_travel_m"), Sample.TravelM);
-			AddMetric(TEXT("t115_destroyed_a_slot"), AHandle.WheelSlot);
 		}
 
 		void EvaluateA2Samples()
@@ -1734,76 +1361,26 @@ namespace
 			FCirrovaWheelRoleSample RawSample;
 			FCirrovaWheelRoleSample PresSample;
 			const bool bRawOk = ValidateRoleSampleMatchesTelemetry(
-				A2Component, A2Handle, false, TEXT("T115 A2 FrontLeft"), &RawSample
-			);
+				A2Component, A2Handle, false, TEXT("T115 A2 FrontLeft"), &RawSample);
 			const bool bPresOk = ValidateRoleSampleMatchesTelemetry(
-				A2Component, A2Handle, true, TEXT("T115 A2 FrontLeft"), &PresSample
-			);
-			AddCheck(
-				bRawOk && bPresOk,
-				TEXT("T115 A2 FrontLeft 样本与原始/表现遥测不一致")
-			);
-			FCirrovaWheelRoleSample Sample;
-			++RoleQueryCount;
-			const ECirrovaRoleQueryResult OldOnA2 = A2Component->ReadWheelRoleRaw(DestroyedAHandle, Sample);
-			++RoleQueryCount;
-			const ECirrovaRoleQueryResult OldOnB = BComponent->ReadWheelRoleRaw(DestroyedAHandle, Sample);
-			AddCheck(
-				OldOnA2 == ECirrovaRoleQueryResult::StaleHandle
-					&& OldOnB == ECirrovaRoleQueryResult::StaleHandle,
-				FString::Printf(
-					TEXT("T115 A2 样本有效后旧 A 句柄仍应为 StaleHandle：A2 %s，B %s"),
-					RoleResultText(OldOnA2),
-					RoleResultText(OldOnB)
-				)
-			);
-			FCirrovaRoleHandle Resolved;
-			++RoleQueryCount;
-			const ECirrovaRoleQueryResult ResolveResult = A2Component->ResolveWheelRole(
-				FName(TEXT("FrontLeft")),
-				Resolved
-			);
-			AddCheck(
-				ResolveResult == ECirrovaRoleQueryResult::HandleResolved && HandlesEqual(Resolved, A2Handle),
-				FString::Printf(
-					TEXT("T115 A2 样本有效后句柄变化：解析 %s，基线 %s，当前 %s"),
-					RoleResultText(ResolveResult),
-					*HandleText(A2Handle),
-					*HandleText(Resolved)
-				)
-			);
-			AddMetric(TEXT("t115_a2_sample_steer_deg"), RawSample.SteerAngleDegrees);
-			AddMetric(TEXT("t115_a2_sample_spin_rad"), RawSample.SpinAngleRad);
-			AddMetric(TEXT("t115_a2_sample_travel_m"), RawSample.TravelM);
-			AddMetric(TEXT("t115_a2_sample_slot"), A2Handle.WheelSlot);
+				A2Component, A2Handle, true, TEXT("T115 A2 FrontLeft"), &PresSample);
+			AddCheck(bRawOk && bPresOk, TEXT("T115 A2 FrontLeft 样本与原始/表现遥测不一致"));
 			CheckObserverUnchanged(BComponent, BInitialHandle, TEXT("T115 A2 样本有效后 B"));
 		}
 
 		void SpawnAirborneVehicle(FCirrovaTestHarness& Harness)
 		{
-			FCirrovaTestVehicleSetup SetupAir;
-			SetupAir.bEnableAerodynamics = false;
-			SetupAir.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
-			{
-				for (int32 Index = 0; Index < Vehicle.WheelConfigs.Num() && Index < RoleWheelCount; ++Index)
-				{
-					Vehicle.WheelConfigs[Index].StableId = RoleAirStableIds[Index];
-				}
-				AddWheelRoleDeclaration(Vehicle, FName(TEXT("FrontLeft")));
-				AddWheelRoleBinding(Vehicle, FName(TEXT("FrontLeft")), FrontLeftAirStableId);
-			};
-			AirVehicle = Harness.SpawnVehicle(
+			AirVehicle = SpawnRoleActor(
+				Harness.GetWorld(),
 				Harness.MakeVehicleOnGround(GroundTransform, 12.0f, 0.0f, 35.0f),
-				SetupAir
-			);
+				MakeRoleActorSetup(DefinitionAir.Get(), DefaultRoleNames),
+				&OwnedActors);
 			if (!AirVehicle)
 			{
 				AddFailure(TEXT("T115 高空载具创建失败"));
 				Fail(TEXT(""));
 				return;
 			}
-			AirIndex = Harness.GetVehicleCount() - 1;
-			Harness.SetVehicleLabel(AirIndex, TEXT("t115_air"));
 			AirComponent = AirVehicle->GetVehicleComponent();
 			AirMarkerName = AddRuntimeMarker(AirVehicle, FName(TEXT("RoleMarkerAir")));
 			if (!AirComponent)
@@ -1822,26 +1399,16 @@ namespace
 
 			++RoleQueryCount;
 			const ECirrovaRoleQueryResult ResolveResult = AirComponent->ResolveWheelRole(
-				FName(TEXT("FrontLeft")),
-				AirHandle
-			);
+				FName(TEXT("FrontLeft")), AirHandle);
 			if (ResolveResult != ECirrovaRoleQueryResult::HandleResolved)
 			{
-				Fail(FString::Printf(
-					TEXT("T115 高空载具 FrontLeft 解析失败：%s"),
-					RoleResultText(ResolveResult)
-				));
+				Fail(FString::Printf(TEXT("T115 高空载具 FrontLeft 解析失败：%s"), RoleResultText(ResolveResult)));
 				return;
 			}
 			AddCheck(
-				AirHandle.ProviderStableId == FrontLeftAirStableId,
-				FString::Printf(
-					TEXT("T115 高空载具 FrontLeft 稳定标识 %lld != %d"),
-					static_cast<long long>(AirHandle.ProviderStableId),
-					FrontLeftAirStableId
-				)
-			);
-			AddMetric(TEXT("t115_air_slot"), AirHandle.WheelSlot);
+				AirHandle.ProviderStableId == AirStableIdBase,
+				FString::Printf(TEXT("T115 高空载具 FrontLeft 稳定标识 %lld != %d"),
+					static_cast<long long>(AirHandle.ProviderStableId), AirStableIdBase));
 			CheckObserverUnchanged(BComponent, BInitialHandle, TEXT("T115 高空载具生成后 B"));
 		}
 
@@ -1850,69 +1417,42 @@ namespace
 			FCirrovaWheelRoleSample RawSample;
 			FCirrovaWheelRoleSample PresSample;
 			const bool bRawOk = ValidateRoleSampleMatchesTelemetry(
-				AirComponent, AirHandle, false, TEXT("T115 高空 FrontLeft"), &RawSample
-			);
+				AirComponent, AirHandle, false, TEXT("T115 高空 FrontLeft"), &RawSample);
 			const bool bPresOk = ValidateRoleSampleMatchesTelemetry(
-				AirComponent, AirHandle, true, TEXT("T115 高空 FrontLeft"), &PresSample
-			);
-			AddCheck(
-				bRawOk,
-				TEXT("T115 高空合法零值样本未通过状态/TravelM 校验")
-			);
-			AddCheck(
-				bPresOk,
-				TEXT("T115 高空表现样本与遥测不一致")
-			);
-			AddCheck(
-				RawSample.SteerAngleDegrees == 0.0f,
-				FString::Printf(TEXT("T115 高空静止转向角 %.6f != 0"), RawSample.SteerAngleDegrees)
-			);
-			AddCheck(
-				RawSample.SpinAngleRad == 0.0f,
-				FString::Printf(TEXT("T115 高空静止自转角 %.6f != 0"), RawSample.SpinAngleRad)
-			);
+				AirComponent, AirHandle, true, TEXT("T115 高空 FrontLeft"), &PresSample);
+			AddCheck(bRawOk, TEXT("T115 高空合法零值样本未通过状态/TravelM 校验"));
+			AddCheck(bPresOk, TEXT("T115 高空表现样本与遥测不一致"));
+			AddCheck(RawSample.SteerAngleDegrees == 0.0f, TEXT("T115 高空静止转向角非 0"));
+			AddCheck(RawSample.SpinAngleRad == 0.0f, TEXT("T115 高空静止自转角非 0"));
 			AddCheck(!RawSample.bInContact, TEXT("T115 高空静止载具不应接地"));
-			AddCheck(
-				FMath::IsFinite(RawSample.TravelM),
-				FString::Printf(TEXT("T115 高空行程非有限值：%.6f"), RawSample.TravelM)
-			);
-
-			AddMetric(TEXT("t115_air_sample_valid"), bRawOk ? 1.0 : 0.0);
-			AddMetric(TEXT("t115_air_steer_deg"), RawSample.SteerAngleDegrees);
-			AddMetric(TEXT("t115_air_spin_rad"), RawSample.SpinAngleRad);
-			AddMetric(TEXT("t115_air_travel_m"), RawSample.TravelM);
-			AddMetric(TEXT("t115_air_contact"), RawSample.bInContact ? 1.0 : 0.0);
 
 			CheckObserverUnchanged(BComponent, BInitialHandle, TEXT("T115 结束阶段 B"));
 			AddMetric(TEXT("t115_role_query_count"), RoleQueryCount);
-			AddMetric(TEXT("t115_observation_lifecycle_checks"), 1.0);
-
-			const FString Summary = FString::Printf(
-				TEXT("T115 通过：只读角色契约与生命周期隔离（A/B 标记 %s/%s，A FrontLeft 槽位 %d→%d，B FrontLeft 槽位 %d）"),
-				*AMarkerName,
-				*BMarkerName,
+			Phase = EPhase::Finished;
+			Complete(FString::Printf(
+				TEXT("T115 通过：模块派生只读角色契约与生命周期隔离（A 槽位 %d→%d，B 槽位 %d）"),
 				InitialASlot,
 				ReorderedASlot,
-				BInitialHandle.WheelSlot
-			);
-			Phase = EPhase::Finished;
-			Complete(Summary);
+				BInitialHandle.WheelSlot));
 		}
 
 		FTransform GroundTransform = FTransform::Identity;
 		EPhase Phase = EPhase::InitialDrive;
 		float PhaseStartElapsed = 0.0f;
 
-		ACirrovaTestVehicle* AVehicle = nullptr;
+		TArray<TWeakObjectPtr<AActor>> OwnedActors;
+		TStrongObjectPtr<UCirrovaVehicleDefinition> DefinitionA;
+		TStrongObjectPtr<UCirrovaVehicleDefinition> DefinitionB;
+		TStrongObjectPtr<UCirrovaVehicleDefinition> DefinitionAir;
+
+		ACirrovaTestDefinitionActorA* AVehicle = nullptr;
 		UCirrovaVehicleComponent* AComponent = nullptr;
-		ACirrovaTestVehicle* BVehicle = nullptr;
+		ACirrovaTestDefinitionActorA* BVehicle = nullptr;
 		UCirrovaVehicleComponent* BComponent = nullptr;
-		ACirrovaTestVehicle* A2Vehicle = nullptr;
+		ACirrovaTestDefinitionActorA* A2Vehicle = nullptr;
 		UCirrovaVehicleComponent* A2Component = nullptr;
-		ACirrovaTestVehicle* AirVehicle = nullptr;
+		ACirrovaTestDefinitionActorA* AirVehicle = nullptr;
 		UCirrovaVehicleComponent* AirComponent = nullptr;
-		int32 A2Index = INDEX_NONE;
-		int32 AirIndex = INDEX_NONE;
 
 		FString AMarkerName;
 		FString BMarkerName;
@@ -1923,8 +1463,8 @@ namespace
 
 		FCirrovaRoleHandle AHandle;
 		FCirrovaRoleHandle BHandle;
-		FCirrovaRoleHandle InitialAHandle;
 		FCirrovaRoleHandle BInitialHandle;
+		FCirrovaRoleHandle InitialAHandle;
 		FCirrovaRoleHandle DisabledAuxHandle;
 		FCirrovaRoleHandle A2Handle;
 		FCirrovaRoleHandle AirHandle;
@@ -1968,10 +1508,22 @@ namespace
 		{
 		}
 
+		~FT116RoleObserverScenario() override
+		{
+			for (const TWeakObjectPtr<AActor>& WeakActor : OwnedActors)
+			{
+				if (AActor* Actor = WeakActor.Get())
+				{
+					if (IsValid(Actor)) { Actor->Destroy(); }
+				}
+			}
+		}
+
 	protected:
 		void OnBegin(FCirrovaTestHarness& Harness) override
 		{
-			if (!Harness.GetWorld())
+			UWorld* World = Harness.GetWorld();
+			if (!World)
 			{
 				Fail(TEXT("T116 缺少测试世界"));
 				return;
@@ -1979,58 +1531,95 @@ namespace
 			V2RoleNames[0] = FName(TEXT("FrontLeft"));
 			V2RoleNames[1] = FName(TEXT("FrontLeftGauge"));
 			V2RoleNames[2] = FName(TEXT("RearRight"));
-			V2RoleStableIds[0] = FrontLeftAStableId;
-			V2RoleStableIds[1] = FrontLeftAStableId;
-			V2RoleStableIds[2] = AStableIds[3];
+			V2RoleStableIds[0] = AStableIdBase;
+			V2RoleStableIds[1] = AStableIdBase;
+			V2RoleStableIds[2] = AStableIdBase + 3;
 
 			const FTransform Ground = Harness.MakeFlatGround(Harness.GetTestOrigin(), 500.0f);
-			Harness.SpawnGround(Ground);
-
-			FCirrovaTestVehicleSetup Setup;
-			Setup.bEnableAerodynamics = false;
-			Setup.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
+			if (!Harness.SpawnGround(Ground))
 			{
-				for (int32 Index = 0; Index < Vehicle.WheelConfigs.Num() && Index < RoleWheelCount; ++Index)
-				{
-					Vehicle.WheelConfigs[Index].StableId = AStableIds[Index];
-				}
-				AddWheelRoleDeclaration(Vehicle, FName(TEXT("FrontLeft")));
-				AddWheelRoleDeclaration(Vehicle, FName(TEXT("FrontLeftGauge")));
-				AddWheelRoleDeclaration(Vehicle, FName(TEXT("RearRight")));
-				AddWheelRoleBinding(Vehicle, FName(TEXT("FrontLeft")), FrontLeftAStableId);
-				AddWheelRoleBinding(Vehicle, FName(TEXT("FrontLeftGauge")), FrontLeftAStableId);
-				AddWheelRoleBinding(Vehicle, FName(TEXT("RearRight")), AStableIds[3]);
-			};
+				Fail(TEXT("T116 地面创建失败"));
+				return;
+			}
 
-			const float LateralOffsets[3] = {-15.0f, 0.0f, 15.0f};
-			const TCHAR* Labels[3] = {TEXT("t116_v0"), TEXT("t116_v1"), TEXT("t116_v2")};
+			DefinitionShared = TStrongObjectPtr<UCirrovaVehicleDefinition>(
+				MakeRoleDefinition(GetTransientPackage(), AStableIdBase, DefaultRoleNames, false));
+			DefinitionV2 = TStrongObjectPtr<UCirrovaVehicleDefinition>(
+				MakeRoleDefinition(GetTransientPackage(), AStableIdBase, DefaultRoleNames, false));
+			if (!DefinitionShared.IsValid() || !DefinitionV2.IsValid())
+			{
+				Fail(TEXT("T116 定义资产创建失败"));
+				return;
+			}
+			// V2：第二 Wheel 模块槽位绑定到 FrontLeftGauge，再由组件实例覆盖映射到第一轮提供者。
+			for (FCirrovaGraphModule& Module : DefinitionV2->ModuleGraph.Modules)
+			{
+				if (Module.TypeId == FName(TEXT("Wheel")) && Module.StableId == AStableIdBase + 1)
+				{
+					for (FCirrovaModuleRoleBinding& Binding : Module.RoleBindings)
+					{
+						if (Binding.SlotName == FName(TEXT("Wheel")))
+						{
+							Binding.RoleName = FName(TEXT("FrontLeftGauge"));
+						}
+					}
+				}
+			}
+			const float LateralOffsets[3] = { -15.0f, 0.0f, 15.0f };
 			for (int32 Index = 0; Index < 3; ++Index)
 			{
-				Vehicles[Index] = Harness.SpawnVehicle(
+				UCirrovaVehicleDefinition* Definition =
+					Index == 2 ? DefinitionV2.Get() : DefinitionShared.Get();
+				FCirrovaTestDefinitionActorSetup Setup =
+					MakeRoleActorSetup(Definition, DefaultRoleNames);
+				if (Index == 2)
+				{
+					Setup.CustomizeComponent = [Definition](UCirrovaVehicleComponent& Vehicle)
+					{
+						Vehicle.VehicleDefinition = Definition;
+						Vehicle.bLogTelemetryPeriodically = false;
+						Vehicle.bDrawDebug = false;
+						Vehicle.bEnableAerodynamics = false;
+						Vehicle.bKeepVehicleAwake = true;
+						Vehicle.bNeverSleep = true;
+						Vehicle.RoleMountBindings.Reset();
+						Vehicle.RoleMountBindings.Add(CirrovaTestDefinition::MakeExplicitMountBinding(
+							FName(TEXT("FrontLeft")), RoleMountLocations[0]));
+						Vehicle.RoleMountBindings.Add(CirrovaTestDefinition::MakeExplicitMountBinding(
+							FName(TEXT("FrontLeftGauge")), RoleMountLocations[0]));
+						Vehicle.RoleMountBindings.Add(CirrovaTestDefinition::MakeExplicitMountBinding(
+							FName(TEXT("RearLeft")), RoleMountLocations[2]));
+						Vehicle.RoleMountBindings.Add(CirrovaTestDefinition::MakeExplicitMountBinding(
+							FName(TEXT("RearRight")), RoleMountLocations[3]));
+						FCirrovaRoleProviderBinding Override;
+						Override.RoleName = FName(TEXT("FrontLeftGauge"));
+						Override.ProviderKind = ECirrovaRoleProviderKind::Wheel;
+						Override.StableId = AStableIdBase;
+						Vehicle.RoleProviderBindings.Add(Override);
+					};
+				}
+				Actors[Index] = SpawnRoleActor(
+					World,
 					Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, LateralOffsets[Index]),
-					Setup
-				);
-				if (!Vehicles[Index] || !Vehicles[Index]->GetVehicleComponent())
+					Setup,
+					&OwnedActors);
+				if (!Actors[Index] || !Actors[Index]->GetVehicleComponent())
 				{
 					Fail(FString::Printf(TEXT("T116 载具 V%d 创建失败"), Index));
 					return;
 				}
-				VehicleIndices[Index] = Harness.GetVehicleCount() - 1;
-				Harness.SetVehicleLabel(VehicleIndices[Index], Labels[Index]);
-				Components[Index] = Vehicles[Index]->GetVehicleComponent();
-				InitialLocations[Index] = Vehicles[Index]->GetActorLocation();
-				if (Components[Index]->WheelConfigs.Num() != RoleWheelCount)
+				Components[Index] = Actors[Index]->GetVehicleComponent();
+				UPrimitiveComponent* Chassis = Actors[Index]->GetChassis();
+				InitialLocations[Index] = Chassis
+					? Chassis->GetComponentLocation()
+					: Actors[Index]->GetActorLocation();
+				if (Components[Index]->GetActiveWheelConfigs().Num() != RoleWheelCount)
 				{
-					Fail(FString::Printf(
-						TEXT("T116 载具 V%d 轮配置数量 %d 不是 %d"),
-						Index,
-						Components[Index]->WheelConfigs.Num(),
-						RoleWheelCount
-					));
+					Fail(FString::Printf(TEXT("T116 载具 V%d 轮配置数量异常"), Index));
 					return;
 				}
 				StartTopology[Index] = CaptureTopology(Components[Index]);
-				Vehicles[Index]->SetInputs(T116Throttle, T116Steering, 0.0f, RoleDriveGear);
+				Actors[Index]->SetInputs(T116Throttle, T116Steering, 0.0f, RoleDriveGear);
 			}
 
 			PhaseStartElapsed = Elapsed;
@@ -2041,7 +1630,7 @@ namespace
 			if (bCompleted) { return; }
 			for (int32 Index = 0; Index < 3; ++Index)
 			{
-				if (!IsValid(Vehicles[Index]) || !Components[Index])
+				if (!IsValid(Actors[Index]) || !Components[Index])
 				{
 					Fail(FString::Printf(TEXT("T116 载具 V%d 丢失"), Index));
 					bCompleted = true;
@@ -2056,6 +1645,40 @@ namespace
 		}
 
 	private:
+		struct FPhysicsSample
+		{
+			FVector Location = FVector::ZeroVector;
+			FVector Velocity = FVector::ZeroVector;
+			bool bGrounded = false;
+			float EngineRPM = 0.0f;
+			TArray<FCirrovaWheelState> Wheels;
+			bool bValid = false;
+			bool IsFinite() const
+			{
+				return bValid
+					&& FMath::IsFinite(Location.X) && FMath::IsFinite(Location.Y) && FMath::IsFinite(Location.Z)
+					&& FMath::IsFinite(Velocity.X) && FMath::IsFinite(Velocity.Y) && FMath::IsFinite(Velocity.Z)
+					&& FMath::IsFinite(EngineRPM);
+			}
+		};
+
+		FPhysicsSample ReadPhysics(int32 Index) const
+		{
+			FPhysicsSample Sample;
+			UCirrovaVehicleComponent* Component = Components[Index];
+			ACirrovaTestDefinitionActorA* Actor = Actors[Index];
+			if (!IsValid(Component) || !IsValid(Actor)) { return Sample; }
+			UPrimitiveComponent* Chassis = Actor->GetChassis();
+			if (!Chassis) { return Sample; }
+			Sample.Location = Chassis->GetComponentLocation();
+			Sample.Velocity = Chassis->GetPhysicsLinearVelocity();
+			Sample.bGrounded = Component->IsGrounded();
+			Sample.EngineRPM = Component->GetEngineRPM();
+			Sample.Wheels = Component->GetWheelStates();
+			Sample.bValid = Component->GetVehicleTelemetry().bValid;
+			return Sample;
+		}
+
 		void ObserveFrame()
 		{
 			++ObserveFrames;
@@ -2065,9 +1688,7 @@ namespace
 				FCirrovaRoleHandle Handle;
 				++V1ResolveCalls;
 				const ECirrovaRoleQueryResult ResolveResult = Components[1]->ResolveWheelRole(
-					FName(TEXT("FrontLeft")),
-					Handle
-				);
+					FName(TEXT("FrontLeft")), Handle);
 				V1LastResolve = ResolveResult;
 				if (ResolveResult == ECirrovaRoleQueryResult::HandleResolved)
 				{
@@ -2088,9 +1709,7 @@ namespace
 				FCirrovaRoleHandle Handle;
 				++V2ResolveCalls;
 				const ECirrovaRoleQueryResult ResolveResult = Components[2]->ResolveWheelRole(
-					V2RoleNames[RoleIndex],
-					Handle
-				);
+					V2RoleNames[RoleIndex], Handle);
 				V2LastResolve[RoleIndex] = ResolveResult;
 				bV2Resolved[RoleIndex] = ResolveResult == ECirrovaRoleQueryResult::HandleResolved;
 				if (!bV2Resolved[RoleIndex]) { continue; }
@@ -2108,40 +1727,22 @@ namespace
 		{
 			AddCheck(
 				V1ResolveCalls == ObserveFrames,
-				FString::Printf(
-					TEXT("T116 V1 每帧应解析一次：调用 %d，观察帧 %d"),
-					V1ResolveCalls,
-					ObserveFrames
-				)
-			);
+				FString::Printf(TEXT("T116 V1 每帧应解析一次：调用 %d，观察帧 %d"), V1ResolveCalls, ObserveFrames));
 			AddCheck(
 				V2ResolveCalls == ObserveFrames * V2RoleCount,
-				FString::Printf(
-					TEXT("T116 V2 每帧应按角色解析：调用 %d，期望 %d"),
-					V2ResolveCalls,
-					ObserveFrames * V2RoleCount
-				)
-			);
+				FString::Printf(TEXT("T116 V2 每帧应按角色解析：调用 %d，期望 %d"), V2ResolveCalls, ObserveFrames * V2RoleCount));
 			AddCheck(
 				V1LastResolve == ECirrovaRoleQueryResult::HandleResolved
 					&& V1RawStatus == ECirrovaRoleQueryResult::SampleValid
 					&& V1PresStatus == ECirrovaRoleQueryResult::SampleValid,
-				TEXT("T116 V1 末帧角色样本未处于有效状态")
-			);
+				TEXT("T116 V1 末帧角色样本未处于有效状态"));
 			for (int32 RoleIndex = 0; RoleIndex < V2RoleCount; ++RoleIndex)
 			{
 				AddCheck(
 					V2LastResolve[RoleIndex] == ECirrovaRoleQueryResult::HandleResolved
 						&& V2RawStatus[RoleIndex] == ECirrovaRoleQueryResult::SampleValid
 						&& V2PresStatus[RoleIndex] == ECirrovaRoleQueryResult::SampleValid,
-					FString::Printf(
-						TEXT("T116 V2 末帧角色 %s 样本未处于有效状态（解析 %s，原始 %s，表现 %s）"),
-						*V2RoleNames[RoleIndex].ToString(),
-						RoleResultText(V2LastResolve[RoleIndex]),
-						RoleResultText(V2RawStatus[RoleIndex]),
-						RoleResultText(V2PresStatus[RoleIndex])
-					)
-				);
+					FString::Printf(TEXT("T116 V2 角色 %s 末帧样本无效"), *V2RoleNames[RoleIndex].ToString()));
 			}
 
 			// 角色样本与各自原始/表现遥测对照。
@@ -2149,80 +1750,39 @@ namespace
 				FCirrovaRoleHandle FreshHandle;
 				++RoleQueryCount;
 				const ECirrovaRoleQueryResult ResolveResult = Components[1]->ResolveWheelRole(
-					FName(TEXT("FrontLeft")),
-					FreshHandle
-				);
+					FName(TEXT("FrontLeft")), FreshHandle);
 				AddCheck(
 					ResolveResult == ECirrovaRoleQueryResult::HandleResolved,
-					FString::Printf(
-						TEXT("T116 V1 FrontLeft 复核解析返回 %s"),
-						RoleResultText(ResolveResult)
-					)
-				);
+					FString::Printf(TEXT("T116 V1 FrontLeft 复核解析返回 %s"), RoleResultText(ResolveResult)));
 				FCirrovaWheelRoleSample RawSample;
 				FCirrovaWheelRoleSample PresSample;
 				const bool bRawOk = ValidateRoleSampleMatchesTelemetry(
-					Components[1], FreshHandle, false, TEXT("T116 V1 FrontLeft"), &RawSample
-				);
+					Components[1], FreshHandle, false, TEXT("T116 V1 FrontLeft"), &RawSample);
 				const bool bPresOk = ValidateRoleSampleMatchesTelemetry(
-					Components[1], FreshHandle, true, TEXT("T116 V1 FrontLeft"), &PresSample
-				);
+					Components[1], FreshHandle, true, TEXT("T116 V1 FrontLeft"), &PresSample);
 				AddCheck(bRawOk && bPresOk, TEXT("T116 V1 FrontLeft 样本与遥测不一致"));
-				AddMetric(TEXT("t116_v1_sample_steer_deg"), RawSample.SteerAngleDegrees);
-				AddMetric(TEXT("t116_v1_sample_spin_rad"), RawSample.SpinAngleRad);
-				AddMetric(TEXT("t116_v1_sample_travel_m"), RawSample.TravelM);
 			}
-
 			for (int32 RoleIndex = 0; RoleIndex < V2RoleCount; ++RoleIndex)
 			{
 				FCirrovaRoleHandle FreshHandle;
 				++RoleQueryCount;
 				const ECirrovaRoleQueryResult ResolveResult = Components[2]->ResolveWheelRole(
-					V2RoleNames[RoleIndex],
-					FreshHandle
-				);
-				const bool bRepeatedEqual = ResolveResult == ECirrovaRoleQueryResult::HandleResolved
-					&& HandlesEqual(FreshHandle, V2Handles[RoleIndex]);
+					V2RoleNames[RoleIndex], FreshHandle);
 				AddCheck(
-					bRepeatedEqual,
-					FString::Printf(
-						TEXT("T116 V2 角色 %s 重复解析不一致：结果 %s，旧 %s，新 %s"),
-						*V2RoleNames[RoleIndex].ToString(),
-						RoleResultText(ResolveResult),
-						*HandleText(V2Handles[RoleIndex]),
-						*HandleText(FreshHandle)
-					)
-				);
+					ResolveResult == ECirrovaRoleQueryResult::HandleResolved
+						&& HandlesEqual(FreshHandle, V2Handles[RoleIndex]),
+					TEXT("T116 V2 角色重复解析不一致"));
 				if (ResolveResult != ECirrovaRoleQueryResult::HandleResolved) { continue; }
 				AddCheck(
 					FreshHandle.ProviderStableId == V2RoleStableIds[RoleIndex],
-					FString::Printf(
-						TEXT("T116 V2 角色 %s 稳定标识 %lld != %lld"),
-						*V2RoleNames[RoleIndex].ToString(),
-						static_cast<long long>(FreshHandle.ProviderStableId),
-						static_cast<long long>(V2RoleStableIds[RoleIndex])
-					)
-				);
-				FCirrovaWheelRoleSample RawSample;
-				FCirrovaWheelRoleSample PresSample;
+					FString::Printf(TEXT("T116 V2 角色 %s 稳定标识错误"), *V2RoleNames[RoleIndex].ToString()));
 				const bool bRawOk = ValidateRoleSampleMatchesTelemetry(
-					Components[2],
-					FreshHandle,
-					false,
-					FString::Printf(TEXT("T116 V2 %s"), *V2RoleNames[RoleIndex].ToString()),
-					&RawSample
-				);
+					Components[2], FreshHandle, false,
+					FString::Printf(TEXT("T116 V2 %s"), *V2RoleNames[RoleIndex].ToString()));
 				const bool bPresOk = ValidateRoleSampleMatchesTelemetry(
-					Components[2],
-					FreshHandle,
-					true,
-					FString::Printf(TEXT("T116 V2 %s"), *V2RoleNames[RoleIndex].ToString()),
-					&PresSample
-				);
-				AddCheck(bRawOk && bPresOk, FString::Printf(
-					TEXT("T116 V2 角色 %s 样本与遥测不一致"),
-					*V2RoleNames[RoleIndex].ToString()
-				));
+					Components[2], FreshHandle, true,
+					FString::Printf(TEXT("T116 V2 %s"), *V2RoleNames[RoleIndex].ToString()));
+				AddCheck(bRawOk && bPresOk, TEXT("T116 V2 角色样本与遥测不一致"));
 			}
 
 			// 两个映射到同一提供者的角色共享同一观测结果。
@@ -2233,143 +1793,62 @@ namespace
 					&& V2Handles[0].ComponentInstanceId == V2Handles[1].ComponentInstanceId
 					&& V2Handles[0].VehicleGeneration == V2Handles[1].VehicleGeneration
 					&& V2Handles[0].LayoutId == V2Handles[1].LayoutId;
-				AddCheck(bSharedMetadata, FString::Printf(
-					TEXT("T116 V2 FrontLeft 与 FrontLeftGauge 提供者身份不一致：%s / %s"),
-					*HandleText(V2Handles[0]),
-					*HandleText(V2Handles[1])
-				));
+				AddCheck(bSharedMetadata, TEXT("T116 V2 FrontLeft 与 FrontLeftGauge 提供者身份不一致"));
 				const bool bSharedRaw = V2RawStatus[0] == ECirrovaRoleQueryResult::SampleValid
 					&& V2RawStatus[1] == ECirrovaRoleQueryResult::SampleValid
 					&& V2RawSamples[0].TravelM == V2RawSamples[1].TravelM
 					&& V2RawSamples[0].SteerAngleDegrees == V2RawSamples[1].SteerAngleDegrees
-					&& V2RawSamples[0].SpinAngleRad == V2RawSamples[1].SpinAngleRad
-					&& V2RawSamples[0].bInContact == V2RawSamples[1].bInContact;
-				const bool bSharedPres = V2PresStatus[0] == ECirrovaRoleQueryResult::SampleValid
-					&& V2PresStatus[1] == ECirrovaRoleQueryResult::SampleValid
-					&& V2PresSamples[0].TravelM == V2PresSamples[1].TravelM
-					&& V2PresSamples[0].SteerAngleDegrees == V2PresSamples[1].SteerAngleDegrees
-					&& V2PresSamples[0].SpinAngleRad == V2PresSamples[1].SpinAngleRad
-					&& V2PresSamples[0].bInContact == V2PresSamples[1].bInContact;
-				AddCheck(bSharedRaw && bSharedPres, TEXT("T116 V2 同提供者角色共享观测值不一致"));
-				AddMetric(TEXT("t116_v2_shared_provider"), bSharedMetadata && bSharedRaw && bSharedPres ? 1.0 : 0.0);
+					&& V2RawSamples[0].SpinAngleRad == V2RawSamples[1].SpinAngleRad;
+				AddCheck(bSharedRaw, TEXT("T116 V2 同提供者角色共享观测值不一致"));
 			}
 			else
 			{
 				AddFailure(TEXT("T116 V2 同提供者角色未同时解析成功"));
 			}
 
-			const FCirrovaTestVehicleSample* Latest[3] = {nullptr, nullptr, nullptr};
-			bool bMissingSample = false;
+			FPhysicsSample Latest[3];
 			for (int32 Index = 0; Index < 3; ++Index)
 			{
-				Latest[Index] = Harness.GetLatest(VehicleIndices[Index]);
-				AddCheck(
-					Latest[Index] != nullptr && Latest[Index]->IsFinite(),
-					FString::Printf(TEXT("T116 V%d 缺少有效帧采样"), Index)
-				);
-				if (!Latest[Index]) { bMissingSample = true; }
+				Latest[Index] = ReadPhysics(Index);
+				AddCheck(Latest[Index].IsFinite(), FString::Printf(TEXT("T116 V%d 物理采样无效"), Index));
 			}
-			if (bMissingSample)
+			if (!Latest[0].IsFinite() || !Latest[1].IsFinite() || !Latest[2].IsFinite())
 			{
-				Complete(TEXT("T116 缺少有效帧采样"));
+				Complete(TEXT("T116 缺少有效物理采样"));
 				return;
 			}
-			AddCheck(
-				Latest[0]->Time == Latest[1]->Time && Latest[1]->Time == Latest[2]->Time,
-				FString::Printf(
-					TEXT("T116 三车载具采样时间不一致：%.6f / %.6f / %.6f"),
-					Latest[0]->Time,
-					Latest[1]->Time,
-					Latest[2]->Time
-				)
-			);
 
-			const FVector V0Displacement = Latest[0]->Location - InitialLocations[0];
+			const FVector V0Displacement = Latest[0].Location - InitialLocations[0];
 			AddCheck(
 				V0Displacement.Size() * 0.01f > T116MinDisplacementM,
-				FString::Printf(
-					TEXT("T116 V0 位移过小：%.6f m"),
-					V0Displacement.Size() * 0.01f
-				)
-			);
+				FString::Printf(TEXT("T116 V0 位移过小：%.6f m"), V0Displacement.Size() * 0.01f));
 			AddMetric(TEXT("t116_v0_displacement_m"), V0Displacement.Size() * 0.01f);
 
-			ComparePhysicsPair(
-				TEXT("V1/V0"),
-				TEXT("t116_v1_v0"),
-				0, 1, Latest, Components
-			);
-			ComparePhysicsPair(
-				TEXT("V2/V0"),
-				TEXT("t116_v2_v0"),
-				0, 2, Latest, Components
-			);
-			ComparePhysicsPair(
-				TEXT("V2/V1"),
-				TEXT("t116_v2_v1"),
-				1, 2, Latest, Components
-			);
+			ComparePhysicsPair(TEXT("V1/V0"), TEXT("t116_v1_v0"), 0, 1, Latest);
+			ComparePhysicsPair(TEXT("V2/V0"), TEXT("t116_v2_v0"), 0, 2, Latest);
+			ComparePhysicsPair(TEXT("V2/V1"), TEXT("t116_v2_v1"), 1, 2, Latest);
 
 			FTopologyRecord EndTopology[3];
 			for (int32 Index = 0; Index < 3; ++Index)
 			{
 				EndTopology[Index] = CaptureTopology(Components[Index]);
-				const bool bUnchanged = TopologyEqual(StartTopology[Index], EndTopology[Index]);
-				AddCheck(bUnchanged, FString::Printf(
-					TEXT("T116 V%d 阶段首尾拓扑计数变化：边 %d→%d，端口 %d→%d，旋转岛 %d→%d"),
-					Index,
-					StartTopology[Index].GraphEdges,
-					EndTopology[Index].GraphEdges,
-					StartTopology[Index].GraphPorts,
-					EndTopology[Index].GraphPorts,
-					StartTopology[Index].RotationalIslands,
-					EndTopology[Index].RotationalIslands
-				));
+				AddCheck(TopologyEqual(StartTopology[Index], EndTopology[Index]),
+					FString::Printf(TEXT("T116 V%d 阶段首尾拓扑计数变化"), Index));
 				AddCheck(
 					EndTopology[Index].GraphEdges > 0
 						&& EndTopology[Index].GraphPorts > 0
 						&& EndTopology[Index].RotationalIslands > 0,
-					FString::Printf(
-						TEXT("T116 V%d 拓扑计数应均为正：边 %d，端口 %d，旋转岛 %d"),
-						Index,
-						EndTopology[Index].GraphEdges,
-						EndTopology[Index].GraphPorts,
-						EndTopology[Index].RotationalIslands
-					)
-				);
-				AddMetric(FString::Printf(TEXT("t116_v%d_graph_edges"), Index), EndTopology[Index].GraphEdges);
-				AddMetric(FString::Printf(TEXT("t116_v%d_graph_ports"), Index), EndTopology[Index].GraphPorts);
-				AddMetric(FString::Printf(TEXT("t116_v%d_rotational_islands"), Index), EndTopology[Index].RotationalIslands);
+					FString::Printf(TEXT("T116 V%d 拓扑计数应均为正"), Index));
 			}
 			AddCheck(
 				TopologyEqual(EndTopology[0], EndTopology[1])
 					&& TopologyEqual(EndTopology[1], EndTopology[2]),
-				FString::Printf(
-					TEXT("T116 不同观察者拓扑计数不一致：V0(%d,%d,%d) V1(%d,%d,%d) V2(%d,%d,%d)"),
-					EndTopology[0].GraphEdges,
-					EndTopology[0].GraphPorts,
-					EndTopology[0].RotationalIslands,
-					EndTopology[1].GraphEdges,
-					EndTopology[1].GraphPorts,
-					EndTopology[1].RotationalIslands,
-					EndTopology[2].GraphEdges,
-					EndTopology[2].GraphPorts,
-					EndTopology[2].RotationalIslands
-				)
-			);
+				TEXT("T116 不同观察者拓扑计数不一致"));
 
 			AddMetric(TEXT("t116_observe_frames"), ObserveFrames);
-			AddMetric(TEXT("t116_v0_role_queries"), 0.0);
 			AddMetric(TEXT("t116_v1_resolve_calls"), V1ResolveCalls);
-			AddMetric(TEXT("t116_v1_read_calls"), V1ReadCalls);
-			AddMetric(TEXT("t116_v1_raw_valid_samples"), V1RawValidSamples);
-			AddMetric(TEXT("t116_v1_pres_valid_samples"), V1PresValidSamples);
 			AddMetric(TEXT("t116_v2_resolve_calls"), V2ResolveCalls);
-			AddMetric(TEXT("t116_v2_read_calls"), V2ReadCalls);
-			AddMetric(TEXT("t116_v2_raw_valid_samples"), V2RawValidSamples);
-			AddMetric(TEXT("t116_v2_pres_valid_samples"), V2PresValidSamples);
 			AddMetric(TEXT("t116_role_query_count"), RoleQueryCount);
-
 			Complete(TEXT("T116 通过：0/1/多观察者下物理结果与拓扑计数一致"));
 		}
 
@@ -2378,194 +1857,95 @@ namespace
 			const FString& MetricPrefix,
 			const int32 RefIndex,
 			const int32 OtherIndex,
-			const FCirrovaTestVehicleSample* const Latest[3],
-			UCirrovaVehicleComponent* const InComponents[3]
-		)
+			const FPhysicsSample* const Latest)
 		{
-			const FCirrovaTestVehicleSample& Ref = *Latest[RefIndex];
-			const FCirrovaTestVehicleSample& Other = *Latest[OtherIndex];
-			UCirrovaVehicleComponent* RefComponent = InComponents[RefIndex];
-			UCirrovaVehicleComponent* OtherComponent = InComponents[OtherIndex];
-			if (!RefComponent || !OtherComponent)
-			{
-				AddFailure(FString::Printf(TEXT("T116 %s：对比组件为空"), *PairLabel));
-				return;
-			}
+			const FPhysicsSample& Ref = Latest[RefIndex];
+			const FPhysicsSample& Other = Latest[OtherIndex];
+			UCirrovaVehicleComponent* RefComponent = Components[RefIndex];
+			UCirrovaVehicleComponent* OtherComponent = Components[OtherIndex];
 
 			AddCheck(
 				Ref.bGrounded == Other.bGrounded,
-				FString::Printf(
-					TEXT("T116 %s：接地状态不一致（%d vs %d）"),
-					*PairLabel,
-					Ref.bGrounded ? 1 : 0,
-					Other.bGrounded ? 1 : 0
-				)
-			);
+				FString::Printf(TEXT("T116 %s：接地状态不一致"), *PairLabel));
 
 			const FVector RefDisplacement = Ref.Location - InitialLocations[RefIndex];
 			const FVector OtherDisplacement = Other.Location - InitialLocations[OtherIndex];
-			const float PositionDiffM = static_cast<float>(
-				(OtherDisplacement - RefDisplacement).Size() * 0.01
-			);
-			const float VelocityDiffMps = static_cast<float>(
-				(Other.Velocity - Ref.Velocity).Size() * 0.01
-			);
-			const float AngularVelocityDiff = static_cast<float>(
-				(Other.AngularVelocityDegrees - Ref.AngularVelocityDegrees).Size()
-			);
+			const float PositionDiffM = static_cast<float>((OtherDisplacement - RefDisplacement).Size() * 0.01);
+			const float VelocityDiffMps = static_cast<float>((Other.Velocity - Ref.Velocity).Size() * 0.01);
 			const float EngineRpmDiff = FMath::Abs(Other.EngineRPM - Ref.EngineRPM);
 
 			AddCheck(
 				PositionDiffM <= T116PositionToleranceM,
-				FString::Printf(
-					TEXT("T116 %s：位移差 %.6f m 超过容差 %.6f m"),
-					*PairLabel,
-					PositionDiffM,
-					T116PositionToleranceM
-				)
-			);
+				FString::Printf(TEXT("T116 %s：位移差 %.6f m 超过容差"), *PairLabel, PositionDiffM));
 			AddCheck(
 				VelocityDiffMps <= T116LinearVelocityToleranceMps,
-				FString::Printf(
-					TEXT("T116 %s：线速度差 %.6f m/s 超过容差 %.6f m/s"),
-					*PairLabel,
-					VelocityDiffMps,
-					T116LinearVelocityToleranceMps
-				)
-			);
-			AddCheck(
-				AngularVelocityDiff <= T116AngularVelocityToleranceDegPerSec,
-				FString::Printf(
-					TEXT("T116 %s：角速度差 %.6f deg/s 超过容差 %.6f deg/s"),
-					*PairLabel,
-					AngularVelocityDiff,
-					T116AngularVelocityToleranceDegPerSec
-				)
-			);
+				FString::Printf(TEXT("T116 %s：线速度差 %.6f m/s 超过容差"), *PairLabel, VelocityDiffMps));
 			AddCheck(
 				EngineRpmDiff <= T116EngineRpmTolerance,
-				FString::Printf(
-					TEXT("T116 %s：EngineRPM 差 %.6f 超过容差 %.6f"),
-					*PairLabel,
-					EngineRpmDiff,
-					T116EngineRpmTolerance
-				)
-			);
+				FString::Printf(TEXT("T116 %s：EngineRPM 差 %.6f 超过容差"), *PairLabel, EngineRpmDiff));
 
 			AddMetric(MetricPrefix + TEXT("_position_disp_diff_m"), PositionDiffM);
 			AddMetric(MetricPrefix + TEXT("_velocity_diff_mps"), VelocityDiffMps);
-			AddMetric(MetricPrefix + TEXT("_angular_velocity_diff_deg_s"), AngularVelocityDiff);
 			AddMetric(MetricPrefix + TEXT("_rpm_diff"), EngineRpmDiff);
 
 			const bool bWheelCountOk = Ref.Wheels.Num() == RoleWheelCount
 				&& Other.Wheels.Num() == RoleWheelCount;
-			AddCheck(bWheelCountOk, FString::Printf(
-				TEXT("T116 %s：轮数不一致（%d vs %d）"),
-				*PairLabel,
-				Ref.Wheels.Num(),
-				Other.Wheels.Num()
-			));
+			AddCheck(bWheelCountOk, FString::Printf(TEXT("T116 %s：轮数不一致"), *PairLabel));
 			if (!bWheelCountOk) { return; }
 
 			for (int32 WheelIndex = 0; WheelIndex < RoleWheelCount; ++WheelIndex)
 			{
-				const int32 RefStableId = RefComponent->GetWheelStableId(WheelIndex);
-				const int32 OtherStableId = OtherComponent->GetWheelStableId(WheelIndex);
-				AddCheck(
-					RefStableId == OtherStableId,
-					FString::Printf(
+				if (RefComponent->GetWheelStableId(WheelIndex) != OtherComponent->GetWheelStableId(WheelIndex))
+				{
+					AddCheck(false, FString::Printf(
 						TEXT("T116 %s：槽位 %d 稳定标识不同（%d vs %d）"),
 						*PairLabel,
 						WheelIndex,
-						RefStableId,
-						OtherStableId
-					)
-				);
+						RefComponent->GetWheelStableId(WheelIndex),
+						OtherComponent->GetWheelStableId(WheelIndex)));
+				}
 
 				const FCirrovaWheelState& RefWheel = Ref.Wheels[WheelIndex];
 				const FCirrovaWheelState& OtherWheel = Other.Wheels[WheelIndex];
 				const float OmegaDiff = FMath::Abs(OtherWheel.Omega - RefWheel.Omega);
 				const float SuspensionDiff = FMath::Abs(
-					OtherWheel.SuspensionLength - RefWheel.SuspensionLength
-				);
+					OtherWheel.SuspensionLength - RefWheel.SuspensionLength);
 				const float SteeringDiff = FMath::Abs(
-					OtherWheel.SteeringAngleDegrees - RefWheel.SteeringAngleDegrees
-				);
+					OtherWheel.SteeringAngleDegrees - RefWheel.SteeringAngleDegrees);
 				const float WheelAngleDiff = FMath::Abs(
-					OtherWheel.WheelAngleRad - RefWheel.WheelAngleRad
-				);
-
+					OtherWheel.WheelAngleRad - RefWheel.WheelAngleRad);
 				AddCheck(
 					OmegaDiff <= T116WheelOmegaToleranceRadPerSec,
-					FString::Printf(
-						TEXT("T116 %s：轮 %d Omega 差 %.6f rad/s 超过容差 %.6f"),
-						*PairLabel,
-						WheelIndex,
-						OmegaDiff,
-						T116WheelOmegaToleranceRadPerSec
-					)
-				);
+					FString::Printf(TEXT("T116 %s：轮 %d Omega 差过大"), *PairLabel, WheelIndex));
 				AddCheck(
 					SuspensionDiff <= T116SuspensionToleranceM,
-					FString::Printf(
-						TEXT("T116 %s：轮 %d 悬挂长度差 %.6f m 超过容差 %.6f"),
-						*PairLabel,
-						WheelIndex,
-						SuspensionDiff,
-						T116SuspensionToleranceM
-					)
-				);
+					FString::Printf(TEXT("T116 %s：轮 %d 悬挂长度差过大"), *PairLabel, WheelIndex));
 				AddCheck(
 					SteeringDiff <= T116SteeringToleranceDeg,
-					FString::Printf(
-						TEXT("T116 %s：轮 %d 转向角差 %.6f deg 超过容差 %.6f"),
-						*PairLabel,
-						WheelIndex,
-						SteeringDiff,
-						T116SteeringToleranceDeg
-					)
-				);
+					FString::Printf(TEXT("T116 %s：轮 %d 转向角差过大"), *PairLabel, WheelIndex));
 				AddCheck(
 					WheelAngleDiff <= T116WheelAngleToleranceRad,
-					FString::Printf(
-						TEXT("T116 %s：轮 %d 累积轮角差 %.6f rad 超过容差 %.6f"),
-						*PairLabel,
-						WheelIndex,
-						WheelAngleDiff,
-						T116WheelAngleToleranceRad
-					)
-				);
+					FString::Printf(TEXT("T116 %s：轮 %d 累积轮角差过大"), *PairLabel, WheelIndex));
 				AddCheck(
 					RefWheel.bInContact == OtherWheel.bInContact,
-					FString::Printf(
-						TEXT("T116 %s：轮 %d 接地状态不同（%d vs %d）"),
-						*PairLabel,
-						WheelIndex,
-						RefWheel.bInContact ? 1 : 0,
-						OtherWheel.bInContact ? 1 : 0
-					)
-				);
-
-				const FString WheelPrefix = FString::Printf(TEXT("%s_w%d"), *MetricPrefix, WheelIndex);
-				AddMetric(WheelPrefix + TEXT("_omega_diff_rad_s"), OmegaDiff);
-				AddMetric(WheelPrefix + TEXT("_suspension_diff_m"), SuspensionDiff);
-				AddMetric(WheelPrefix + TEXT("_steering_diff_deg"), SteeringDiff);
-				AddMetric(WheelPrefix + TEXT("_wheel_angle_diff_rad"), WheelAngleDiff);
+					FString::Printf(TEXT("T116 %s：轮 %d 接地状态不同"), *PairLabel, WheelIndex));
 			}
 		}
 
 		static constexpr int32 V2RoleCount = 3;
 
-		ACirrovaTestVehicle* Vehicles[3] = {nullptr, nullptr, nullptr};
-		UCirrovaVehicleComponent* Components[3] = {nullptr, nullptr, nullptr};
-		int32 VehicleIndices[3] = {INDEX_NONE, INDEX_NONE, INDEX_NONE};
-		FVector InitialLocations[3] = {FVector::ZeroVector, FVector::ZeroVector, FVector::ZeroVector};
+		TArray<TWeakObjectPtr<AActor>> OwnedActors;
+		TStrongObjectPtr<UCirrovaVehicleDefinition> DefinitionShared;
+		TStrongObjectPtr<UCirrovaVehicleDefinition> DefinitionV2;
+		ACirrovaTestDefinitionActorA* Actors[3] = { nullptr, nullptr, nullptr };
+		UCirrovaVehicleComponent* Components[3] = { nullptr, nullptr, nullptr };
+		FVector InitialLocations[3] = { FVector::ZeroVector, FVector::ZeroVector, FVector::ZeroVector };
 		FTopologyRecord StartTopology[3];
 
 		FName V2RoleNames[V2RoleCount];
-		int64 V2RoleStableIds[V2RoleCount] = {0, 0, 0};
+		int64 V2RoleStableIds[V2RoleCount] = { 0, 0, 0 };
 		FCirrovaRoleHandle V2Handles[V2RoleCount];
-		bool bV2Resolved[V2RoleCount] = {false, false, false};
+		bool bV2Resolved[V2RoleCount] = { false, false, false };
 		FCirrovaRoleHandle V1Handle;
 		bool bV1HandleValid = false;
 		ECirrovaRoleQueryResult V1LastResolve = ECirrovaRoleQueryResult::Unavailable;

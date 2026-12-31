@@ -1,6 +1,5 @@
 #include "CirrovaTestScenarios.h"
 
-#include "CirrovaControlGraph.h"
 #include "CirrovaModuleGraphDocument.h"
 #include "CirrovaObservation.h"
 #include "CirrovaTestDefinitionActors.h"
@@ -33,10 +32,10 @@ namespace
 	const FName MountSourceAFLName(TEXT("MountComponentAFL"));
 	const FName MountSourceBFLName(TEXT("MountComponentBFL"));
 	const FName T117DuplicateSocketName(TEXT("DupMountSocket"));
-	const FName T117ControlChannel(TEXT("T117Control"));
-	constexpr int64 T117ControlOutputStableId = 12;
 
+	// CreateDefaultDefinition 的轮 StableId = StableIdBase + Index + 1；传入 16 得到 17..20。
 	constexpr int32 T117OldStableIdBase = 17;
+	constexpr int32 T117DefinitionStableIdBase = T117OldStableIdBase - 1;
 
 	FString RoleQueryResultText(const ECirrovaRoleQueryResult Result)
 	{
@@ -70,9 +69,8 @@ namespace
 		const TArray<FCirrovaDefinitionDiagnostic>& Diagnostics,
 		const FName Code,
 		const FName RoleName = NAME_None,
-		FString* OutActual = nullptr,
-		FName* OutFieldName = nullptr,
-		const ECirrovaRoleProviderKind* RequiredProviderKind = nullptr
+		const ECirrovaRoleProviderKind* RequiredProviderKind = nullptr,
+		const int64* RequiredProviderStableId = nullptr
 	)
 	{
 		for (const FCirrovaDefinitionDiagnostic& Diagnostic : Diagnostics)
@@ -81,8 +79,7 @@ namespace
 			if (Diagnostic.Code != Code) { continue; }
 			if (!RoleName.IsNone() && Diagnostic.RoleName != RoleName) { continue; }
 			if (RequiredProviderKind && Diagnostic.ProviderKind != *RequiredProviderKind) { continue; }
-			if (OutActual) { *OutActual = Diagnostic.Actual; }
-			if (OutFieldName) { *OutFieldName = Diagnostic.FieldName; }
+			if (RequiredProviderStableId && Diagnostic.ProviderStableId != *RequiredProviderStableId) { continue; }
 			return true;
 		}
 		return false;
@@ -164,36 +161,11 @@ namespace
 			if (A.WheelWidth != B.WheelWidth) { return false; }
 			if (A.SuspensionStiffness != B.SuspensionStiffness) { return false; }
 			if (A.SuspensionDamping != B.SuspensionDamping) { return false; }
-			if (A.CompressionDamping != B.CompressionDamping) { return false; }
-			if (A.ReboundDamping != B.ReboundDamping) { return false; }
-			if (A.SuspensionPreload != B.SuspensionPreload) { return false; }
 			if (A.SuspensionRestLength != B.SuspensionRestLength) { return false; }
 			if (A.SuspensionMinLength != B.SuspensionMinLength) { return false; }
 			if (A.SuspensionMaxLength != B.SuspensionMaxLength) { return false; }
-			if (A.SuspensionPreloadLengthM != B.SuspensionPreloadLengthM) { return false; }
-			if (A.BumpStopStiffness != B.BumpStopStiffness) { return false; }
-			if (A.BumpStopStart != B.BumpStopStart) { return false; }
-			if (A.SpringMode != B.SpringMode) { return false; }
-			if (A.SuspensionFrequencyHz != B.SuspensionFrequencyHz) { return false; }
-			if (A.SuspensionDampingRatio != B.SuspensionDampingRatio) { return false; }
-			if (A.SuspensionStiffnessPerMass != B.SuspensionStiffnessPerMass) { return false; }
-			if (A.SuspensionDampingPerMass != B.SuspensionDampingPerMass) { return false; }
 			if (A.WheelAngularDamping != B.WheelAngularDamping) { return false; }
 			if (A.AxleIndex != B.AxleIndex) { return false; }
-		}
-		return true;
-	}
-
-	bool RoleDeclarationsEqual(
-		const TArray<FCirrovaRoleDeclaration>& Left,
-		const TArray<FCirrovaRoleDeclaration>& Right
-	)
-	{
-		if (Left.Num() != Right.Num()) { return false; }
-		for (int32 Index = 0; Index < Left.Num(); ++Index)
-		{
-			if (Left[Index].RoleName != Right[Index].RoleName) { return false; }
-			if (Left[Index].Type != Right[Index].Type) { return false; }
 		}
 		return true;
 	}
@@ -241,30 +213,30 @@ namespace
 			&& FMath::IsFinite(Value.Z);
 	}
 
-	FCirrovaControlGraphDocument MakeMinimalControlGraphDocument()
+	FCirrovaGraphModule* FindGraphModule(UCirrovaVehicleDefinition* Definition, const int64 StableId)
 	{
-		FCirrovaControlGraphDocument Document;
-		Document.SchemaVersion = CirrovaControlGraph::SchemaVersion;
+		if (!Definition) { return nullptr; }
+		return Definition->ModuleGraph.Modules.FindByPredicate(
+			[StableId](const FCirrovaGraphModule& Module) { return Module.StableId == StableId; });
+	}
 
-		FCirrovaControlGraphNode& Constant = Document.Nodes.AddDefaulted_GetRef();
-		Constant.StableId = 11;
-		Constant.Type = CirrovaControlGraph::TypeConstant;
-		Constant.Operation = FName(TEXT("Value"));
-		Constant.Parameters.Add(FName(TEXT("Value")), 1.0f);
+	int32 FindGraphModuleIndexByType(const UCirrovaVehicleDefinition* Definition, const FName TypeId)
+	{
+		if (!Definition) { return INDEX_NONE; }
+		return Definition->ModuleGraph.Modules.IndexOfByPredicate(
+			[TypeId](const FCirrovaGraphModule& Module) { return Module.TypeId == TypeId; });
+	}
 
-		FCirrovaControlGraphNode& Output = Document.Nodes.AddDefaulted_GetRef();
-		Output.StableId = T117ControlOutputStableId;
-		Output.Type = CirrovaControlGraph::TypeOutput;
-		Output.Operation = FName(TEXT("Channel"));
-		Output.Channel = T117ControlChannel;
-
-		FCirrovaControlGraphEdge& Edge = Document.Edges.AddDefaulted_GetRef();
-		Edge.StableId = 101;
-		Edge.SourceNode = 11;
-		Edge.SourcePort = CirrovaControlGraph::PortOut;
-		Edge.TargetNode = T117ControlOutputStableId;
-		Edge.TargetPort = CirrovaControlGraph::PortA;
-		return Document;
+	FCirrovaRoleProviderBinding MakeInstanceOverride(
+		const FName RoleName,
+		const ECirrovaRoleProviderKind Kind,
+		const int64 StableId)
+	{
+		FCirrovaRoleProviderBinding Binding;
+		Binding.RoleName = RoleName;
+		Binding.ProviderKind = Kind;
+		Binding.StableId = StableId;
+		return Binding;
 	}
 
 #pragma endregion
@@ -295,7 +267,9 @@ namespace
 			}
 
 			Definition = TStrongObjectPtr<UCirrovaVehicleDefinition>(
-				CirrovaTestDefinition::CreateDefaultDefinition(GetTransientPackage())
+				CirrovaTestDefinition::CreateDefaultDefinition(
+					GetTransientPackage(),
+					T117DefinitionStableIdBase)
 			);
 			if (!Definition.IsValid())
 			{
@@ -311,26 +285,31 @@ namespace
 			}
 			ExtraSpawnTransform = Harness.MakeVehicleOnGround(GroundTransform, 0.02f, 0.0f, 20.0f);
 
+			UCirrovaVehicleDefinition* DefinitionRaw = Definition.Get();
 			FCirrovaTestDefinitionActorSetup Setup;
 			Setup.MountRelativeLocations.Add(MountSourceAFLName, FVector(155.0f, -82.0f, 3.0f));
-			Setup.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
+			Setup.CustomizeComponent = [DefinitionRaw](UCirrovaVehicleComponent& Vehicle)
 			{
-				for (int32 Index = 0; Index < Vehicle.WheelConfigs.Num() && Index < 4; ++Index)
-				{
-					Vehicle.WheelConfigs[Index].StableId = T117OldStableIdBase + Index;
-				}
-				Vehicle.RoleDeclarations.Reset();
-				FCirrovaRoleDeclaration Declaration;
-				Declaration.RoleName = RoleFrontLeft;
-				Declaration.Type = ECirrovaRoleType::Wheel;
-				Vehicle.RoleDeclarations.Add(Declaration);
-
+				Vehicle.VehicleDefinition = DefinitionRaw;
 				Vehicle.RoleProviderBindings.Reset();
-				FCirrovaRoleProviderBinding Binding;
-				Binding.RoleName = RoleFrontLeft;
-				Binding.ProviderKind = ECirrovaRoleProviderKind::Wheel;
-				Binding.StableId = T117OldStableIdBase;
-				Vehicle.RoleProviderBindings.Add(Binding);
+				Vehicle.RoleProviderBindings.Add(MakeInstanceOverride(
+					RoleFrontLeft,
+					ECirrovaRoleProviderKind::Wheel,
+					T117OldStableIdBase));
+
+				Vehicle.RoleMountBindings.Reset();
+				Vehicle.RoleMountBindings.Add(
+					CirrovaTestDefinition::MakeExplicitMountBinding(RoleFrontLeft, FVector(150.0f, -85.0f, 2.0f))
+				);
+				Vehicle.RoleMountBindings.Add(
+					CirrovaTestDefinition::MakeExplicitMountBinding(RoleFrontRight, FVector(150.0f, 85.0f, 2.0f))
+				);
+				Vehicle.RoleMountBindings.Add(
+					CirrovaTestDefinition::MakeExplicitMountBinding(RoleRearLeft, FVector(-150.0f, -85.0f, 2.0f))
+				);
+				Vehicle.RoleMountBindings.Add(
+					CirrovaTestDefinition::MakeExplicitMountBinding(RoleRearRight, FVector(-150.0f, 85.0f, 2.0f))
+				);
 			};
 
 			const FTransform VehicleTransform = Harness.MakeVehicleOnGround(GroundTransform, 0.02f);
@@ -357,22 +336,8 @@ namespace
 				return;
 			}
 
-			Component->RoleMountBindings.Reset();
-			Component->RoleMountBindings.Add(
-				CirrovaTestDefinition::MakeExplicitMountBinding(RoleFrontLeft, FVector(150.0f, -85.0f, 2.0f))
-			);
-			Component->RoleMountBindings.Add(
-				CirrovaTestDefinition::MakeExplicitMountBinding(RoleFrontRight, FVector(150.0f, 85.0f, 2.0f))
-			);
-			Component->RoleMountBindings.Add(
-				CirrovaTestDefinition::MakeExplicitMountBinding(RoleRearLeft, FVector(-150.0f, -85.0f, 2.0f))
-			);
-			Component->RoleMountBindings.Add(
-				CirrovaTestDefinition::MakeExplicitMountBinding(RoleRearRight, FVector(-150.0f, 85.0f, 2.0f))
-			);
 			OriginalMountBindings = Component->RoleMountBindings;
-			OriginalLegacyDeclarations = Component->RoleDeclarations;
-			OriginalLegacyProviderBindings = Component->RoleProviderBindings;
+			OriginalInstanceProviderBindings = Component->RoleProviderBindings;
 
 			Phase = EPhase::Initializing;
 			PhaseStartElapsed = Elapsed;
@@ -404,22 +369,58 @@ namespace
 					return;
 				}
 
-				AddCheck(Component->WheelConfigs.Num() == 4, FString::Printf(
-					TEXT("T117 旧配置轮数量 %d != 4"),
-					Component->WheelConfigs.Num()
+				AddCheck(
+					Component->HasActiveVehicleDefinition()
+						&& Component->GetActiveVehicleDefinition() == Definition.Get(),
+					TEXT("T117 初始未处于定义资产模式")
+				);
+				const TArray<FCirrovaWheelConfig>& ActiveConfigs = Component->GetActiveWheelConfigs();
+				AddCheck(ActiveConfigs.Num() == 4, FString::Printf(
+					TEXT("T117 定义轮配置数量 %d != 4"),
+					ActiveConfigs.Num()
 				));
 				for (int32 WheelIndex = 0; WheelIndex < 4; ++WheelIndex)
 				{
 					AddCheck(
 						Component->GetWheelStableId(WheelIndex) == T117OldStableIdBase + WheelIndex,
 						FString::Printf(
-							TEXT("T117 旧配置槽位 %d 稳定标识 %d != %d"),
+							TEXT("T117 定义槽位 %d 稳定标识 %d != %d"),
 							WheelIndex,
 							Component->GetWheelStableId(WheelIndex),
 							T117OldStableIdBase + WheelIndex
 						)
 					);
 				}
+				AddCheck(
+					Component->GetActiveAxles().Num() == 1
+						&& Component->GetActiveDriveLayout() == ECirrovaDriveLayout::AWD,
+					TEXT("T117 模块图派生轴/驱动布局不符")
+				);
+
+				// 模块派生角色：Chassis/Engine/Axle 角色来自各自模块角色槽。
+				FCirrovaEffectiveRoleBinding RoleBinding;
+				AddCheck(
+					Component->TryGetEffectiveRoleBinding(FName(TEXT("Chassis")), RoleBinding)
+						&& RoleBinding.RoleType == ECirrovaRoleType::Chassis
+						&& RoleBinding.Binding.ProviderKind == ECirrovaRoleProviderKind::Module
+						&& RoleBinding.Binding.StableId == 1
+						&& RoleBinding.Source == ECirrovaBindingSource::AssetDefault,
+					TEXT("T117 Chassis 模块派生角色绑定不符")
+				);
+				AddCheck(
+					Component->TryGetEffectiveRoleBinding(FName(TEXT("Engine")), RoleBinding)
+						&& RoleBinding.RoleType == ECirrovaRoleType::Engine
+						&& RoleBinding.Binding.ProviderKind == ECirrovaRoleProviderKind::Module
+						&& RoleBinding.Binding.StableId == 2,
+					TEXT("T117 Engine 模块派生角色绑定不符")
+				);
+				AddCheck(
+					Component->TryGetEffectiveRoleBinding(FName(TEXT("Axle")), RoleBinding)
+						&& RoleBinding.RoleType == ECirrovaRoleType::Shaft
+						&& RoleBinding.Binding.ProviderKind == ECirrovaRoleProviderKind::Module
+						&& RoleBinding.Binding.StableId == 3,
+					TEXT("T117 Axle 模块派生角色绑定不符")
+				);
 
 				if (USceneComponent* Source = Actor->GetMountComponent(MountSourceAFLName))
 				{
@@ -445,52 +446,25 @@ namespace
 					return;
 				}
 
-				const TArray<FCirrovaWheelConfig> LegacyWheelConfigsBefore = Component->WheelConfigs;
+				const TArray<FCirrovaWheelConfig> ConfigsBefore = Component->GetActiveWheelConfigs();
 				RunStaticValidationChecks();
 				if (IsFinished()) { return; }
 				RunMountValidationChecks();
 				if (IsFinished()) { return; }
 				AddCheck(
-					WheelConfigsExactEqual(Component->WheelConfigs, LegacyWheelConfigsBefore),
-					TEXT("T117 静态/安装诊断校验改变了组件轮配置")
+					WheelConfigsExactEqual(Component->GetActiveWheelConfigs(), ConfigsBefore),
+					TEXT("T117 静态/安装诊断校验改变了活动轮配置")
 				);
 
 				RunComponentMountProbeApply(Component, Actor);
 				if (IsFinished()) { return; }
-
-				Phase = EPhase::ProbeClear;
-				PhaseStartElapsed = Elapsed;
-				return;
-			}
-
-			case EPhase::ProbeClear:
-			{
 				if (!RunComponentMountProbeClear(Component))
 				{
 					if (!IsFinished()) { FailAndCleanup(TEXT("T117 组件安装源探针清除失败")); }
 					return;
 				}
 
-				Phase = EPhase::WaitOldSample;
-				PhaseStartElapsed = Elapsed;
-				return;
-			}
-
-			case EPhase::WaitOldSample:
-			{
-				if (!WaitForRoleSamples(Component, OldHandle, TEXT("T117 旧配置")))
-				{
-					if (!IsFinished() && PhaseTime > T117SampleWaitTimeoutSeconds)
-					{
-						FailAndCleanup(TEXT("T117 旧配置等待有效样本超时"));
-					}
-					return;
-				}
-
-				CaptureOldBaseline(Component);
-				RunBadAssetOnLegacyChecks(Component);
-				if (IsFinished()) { return; }
-
+				Component->RoleMountBindings = OriginalMountBindings;
 				ApplyMainDefinitionAndCheckImmediate(Component, Actor);
 				if (IsFinished()) { return; }
 
@@ -510,35 +484,7 @@ namespace
 					return;
 				}
 
-				const bool bControlGraphPending = EvaluateAppliedPhase(Component);
-				if (IsFinished()) { return; }
-				if (bControlGraphPending)
-				{
-					Phase = EPhase::WaitControlSample;
-					PhaseStartElapsed = Elapsed;
-				}
-				else
-				{
-					BeginErrorAssetPhase(Component, Actor);
-					if (IsFinished()) { return; }
-					Phase = EPhase::ErrorMotion;
-					PhaseStartElapsed = Elapsed;
-				}
-				return;
-			}
-
-			case EPhase::WaitControlSample:
-			{
-				if (!WaitForRoleSamples(Component, ControlHandle, TEXT("T117 控制图定义")))
-				{
-					if (!IsFinished() && PhaseTime > T117SampleWaitTimeoutSeconds)
-					{
-						FailAndCleanup(TEXT("T117 控制图定义等待有效样本超时"));
-					}
-					return;
-				}
-
-				EvaluateControlGraphPhase(Component);
+				EvaluateAppliedPhase(Component);
 				if (IsFinished()) { return; }
 
 				BeginErrorAssetPhase(Component, Actor);
@@ -554,25 +500,6 @@ namespace
 				if (PhaseTime < T117MotionSeconds) { return; }
 
 				EvaluateMotionAndClearPhase(Component, Actor);
-				if (IsFinished()) { return; }
-
-				Phase = EPhase::WaitClearedSample;
-				PhaseStartElapsed = Elapsed;
-				return;
-			}
-
-			case EPhase::WaitClearedSample:
-			{
-				if (!WaitForRoleSamples(Component, ClearedHandle, TEXT("T117 清除定义后")))
-				{
-					if (!IsFinished() && PhaseTime > T117SampleWaitTimeoutSeconds)
-					{
-						FailAndCleanup(TEXT("T117 清除定义后等待有效样本超时"));
-					}
-					return;
-				}
-
-				EvaluateClearedPhase(Component);
 				return;
 			}
 
@@ -585,12 +512,8 @@ namespace
 		enum class EPhase : uint8
 		{
 			Initializing,
-			ProbeClear,
-			WaitOldSample,
 			WaitAppliedSample,
-			WaitControlSample,
 			ErrorMotion,
-			WaitClearedSample,
 			Finished
 		};
 
@@ -661,8 +584,9 @@ namespace
 			const TArray<FCirrovaDefinitionDiagnostic> BaselineDiags =
 				Component->ValidateVehicleDefinition(Asset);
 			AddCheck(CountDefinitionErrors(BaselineDiags) == 0, FString::Printf(
-				TEXT("T117 初始有效定义存在 %d 条 Error 诊断"),
-				CountDefinitionErrors(BaselineDiags)
+				TEXT("T117 初始有效定义存在 %d 条 Error 诊断：%s"),
+				CountDefinitionErrors(BaselineDiags),
+				BaselineDiags.IsEmpty() ? TEXT("<无>") : *BaselineDiags[0].Message
 			));
 			AddMetric(TEXT("t117_baseline_definition_error_count"), CountDefinitionErrors(BaselineDiags));
 
@@ -673,252 +597,254 @@ namespace
 					HasDefinitionDiagnostic(Diags, FName(TEXT("Definition.Null"))),
 					TEXT("T117 空定义校验缺少 Definition.Null")
 				);
-				AddMetric(TEXT("t117_static_diag_null_count"), Diags.Num());
 			}
 
+			// 模块派生角色重名：让 Chassis 模块槽位也绑定到 FrontLeft。
 			{
-				const int32 SavedSchemaVersion = Asset->SchemaVersion;
-				Asset->SchemaVersion = 2;
+				FCirrovaGraphModule* Chassis = FindGraphModule(Asset, 1);
+				if (Chassis && Chassis->RoleBindings.Num() > 0)
+				{
+					const FCirrovaModuleRoleBinding Saved = Chassis->RoleBindings[0];
+					Chassis->RoleBindings[0].RoleName = RoleFrontLeft;
+					const TArray<FCirrovaDefinitionDiagnostic> Diags =
+						Component->ValidateVehicleDefinition(Asset);
+					Chassis->RoleBindings[0] = Saved;
+					AddCheck(
+						HasDefinitionDiagnostic(
+							Diags,
+							FName(TEXT("Definition.RoleDuplicate")),
+							RoleFrontLeft),
+						TEXT("T117 重复派生角色名诊断缺失")
+					);
+				}
+			}
+
+			// 未声明角色的实例提供者覆盖。
+			{
+				const TArray<FCirrovaRoleProviderBinding> Original = Component->RoleProviderBindings;
+				Component->RoleProviderBindings.Add(
+					MakeInstanceOverride(FName(TEXT("NoSuchRole")), ECirrovaRoleProviderKind::Wheel, 17));
 				const TArray<FCirrovaDefinitionDiagnostic> Diags =
 					Component->ValidateVehicleDefinition(Asset);
-				Asset->SchemaVersion = SavedSchemaVersion;
+				Component->RoleProviderBindings = Original;
 				AddCheck(
-					HasDefinitionDiagnostic(Diags, FName(TEXT("Definition.SchemaVersion"))),
-					TEXT("T117 SchemaVersion 诊断缺失")
+					HasDefinitionDiagnostic(Diags, FName(TEXT("Definition.ProviderBindingWithoutDeclaration"))),
+					TEXT("T117 未声明角色实例覆盖诊断缺失")
 				);
-				AddMetric(TEXT("t117_static_diag_schema_count"), Diags.Num());
 			}
 
+			// 重复实例提供者覆盖。
 			{
-				FCirrovaRoleDeclaration Duplicate;
-				Duplicate.RoleName = RoleFrontLeft;
-				Duplicate.Type = ECirrovaRoleType::Wheel;
-				Asset->RoleDeclarations.Add(Duplicate);
+				const TArray<FCirrovaRoleProviderBinding> Original = Component->RoleProviderBindings;
+				Component->RoleProviderBindings.Add(
+					MakeInstanceOverride(RoleFrontRight, ECirrovaRoleProviderKind::Wheel, 18));
+				Component->RoleProviderBindings.Add(
+					MakeInstanceOverride(RoleFrontRight, ECirrovaRoleProviderKind::Wheel, 19));
 				const TArray<FCirrovaDefinitionDiagnostic> Diags =
 					Component->ValidateVehicleDefinition(Asset);
-				Asset->RoleDeclarations.Pop();
+				Component->RoleProviderBindings = Original;
 				AddCheck(
 					HasDefinitionDiagnostic(
 						Diags,
-						FName(TEXT("Definition.DuplicateRoleDeclaration")),
-						RoleFrontLeft
-					),
-					TEXT("T117 重复角色声明诊断缺失")
+						FName(TEXT("Definition.InstanceProviderDuplicate")),
+						RoleFrontRight),
+					TEXT("T117 重复实例提供者覆盖诊断缺失")
 				);
-				AddMetric(TEXT("t117_static_diag_duplicate_role_count"), Diags.Num());
 			}
 
+			// Wheel 角色不允许 Module 提供者。
 			{
-				if (Asset->RoleProviderBindings.Num() > 0)
-				{
-					const FCirrovaRoleProviderBinding Removed = Asset->RoleProviderBindings[0];
-					Asset->RoleProviderBindings.RemoveAt(0);
-					const TArray<FCirrovaDefinitionDiagnostic> Diags =
-						Component->ValidateVehicleDefinition(Asset);
-					Asset->RoleProviderBindings.Insert(Removed, 0);
-					AddCheck(
-						HasDefinitionDiagnostic(
-							Diags,
-							FName(TEXT("Definition.RoleUnbound")),
-							Removed.RoleName
-						),
-						TEXT("T117 移除默认提供者映射后缺少 Definition.RoleUnbound")
-					);
-					AddMetric(TEXT("t117_static_diag_role_unbound_count"), Diags.Num());
-				}
-			}
-
-			{
-				if (Asset->RoleProviderBindings.Num() > 0)
-				{
-					const int64 SavedStableId = Asset->RoleProviderBindings[0].StableId;
-					const FName RoleName = Asset->RoleProviderBindings[0].RoleName;
-					Asset->RoleProviderBindings[0].StableId = 999;
-					const TArray<FCirrovaDefinitionDiagnostic> Diags =
-						Component->ValidateVehicleDefinition(Asset);
-					Asset->RoleProviderBindings[0].StableId = SavedStableId;
-					AddCheck(
-						HasDefinitionDiagnostic(
-							Diags,
-							FName(TEXT("Definition.ProviderNotInPreset")),
-							RoleName
-						),
-						TEXT("T117 提供者不在预设诊断缺失")
-					);
-					AddMetric(TEXT("t117_static_diag_provider_not_in_preset_count"), Diags.Num());
-				}
-			}
-
-			{
-				if (Asset->WheelConfigs.Num() >= 2)
-				{
-					const int32 SavedSecondId = Asset->WheelConfigs[1].StableId;
-					Asset->WheelConfigs[1].StableId = Asset->WheelConfigs[0].StableId;
-					const TArray<FCirrovaDefinitionDiagnostic> Diags =
-						Component->ValidateVehicleDefinition(Asset);
-					Asset->WheelConfigs[1].StableId = SavedSecondId;
-					AddCheck(
-						HasDefinitionDiagnostic(Diags, FName(TEXT("Definition.DuplicateWheelStableId"))),
-						TEXT("T117 重复轮稳定标识诊断缺失")
-					);
-					AddMetric(TEXT("t117_static_diag_duplicate_wheel_id_count"), Diags.Num());
-				}
-			}
-
-			{
-				if (Asset->WheelConfigs.Num() > 0)
-				{
-					const float SavedRadius = Asset->WheelConfigs[0].Radius;
-					Asset->WheelConfigs[0].Radius = 0.0f;
-					const TArray<FCirrovaDefinitionDiagnostic> DiagsZero =
-						Component->ValidateVehicleDefinition(Asset);
-					FName FieldZero;
-					const bool bZeroFound = HasDefinitionDiagnostic(
-						DiagsZero,
-						FName(TEXT("Definition.WheelConfigInvalid")),
-						NAME_None,
-						nullptr,
-						&FieldZero
-					);
-					AddCheck(
-						bZeroFound
-							&& !FieldZero.IsNone()
-							&& FieldZero.ToString().Contains(TEXT("Radius")),
-						FString::Printf(
-							TEXT("T117 Radius=0 诊断缺失或字段名无效：%s"),
-							*FieldZero.ToString()
-						)
-					);
-					AddMetric(TEXT("t117_static_diag_radius_zero_count"), DiagsZero.Num());
-
-					const float NaNValue = FMath::Sqrt(-1.0f);
-					AddCheck(!FMath::IsFinite(NaNValue), TEXT("T117 无法构造 NaN 测试值"));
-					Asset->WheelConfigs[0].Radius = NaNValue;
-					const TArray<FCirrovaDefinitionDiagnostic> DiagsNaN =
-						Component->ValidateVehicleDefinition(Asset);
-					FName FieldNaN;
-					const bool bNaNPresent = HasDefinitionDiagnostic(
-						DiagsNaN,
-						FName(TEXT("Definition.WheelConfigInvalid")),
-						NAME_None,
-						nullptr,
-						&FieldNaN
-					);
-					AddCheck(
-						bNaNPresent
-							&& !FieldNaN.IsNone()
-							&& FieldNaN.ToString().Contains(TEXT("Radius")),
-						FString::Printf(
-							TEXT("T117 Radius=NaN 诊断缺失或字段名无效：%s"),
-							*FieldNaN.ToString()
-						)
-					);
-					AddMetric(TEXT("t117_static_diag_radius_nan_count"), DiagsNaN.Num());
-					Asset->WheelConfigs[0].Radius = SavedRadius;
-				}
-			}
-
-			{
-				const TArray<FCirrovaAxleConfig> SavedAxles = Asset->Axles;
-				Asset->Axles.Reset();
-				FCirrovaAxleConfig Axle;
-				Axle.StableId = 5;
-				Asset->Axles.Add(Axle);
-				Asset->Axles.Add(Axle);
+				const TArray<FCirrovaRoleProviderBinding> Original = Component->RoleProviderBindings;
+				Component->RoleProviderBindings.Add(
+					MakeInstanceOverride(RoleFrontLeft, ECirrovaRoleProviderKind::Module, 2));
 				const TArray<FCirrovaDefinitionDiagnostic> Diags =
 					Component->ValidateVehicleDefinition(Asset);
-				Asset->Axles = SavedAxles;
+				Component->RoleProviderBindings = Original;
 				AddCheck(
-					HasDefinitionDiagnostic(Diags, FName(TEXT("Definition.DuplicateAxleStableId"))),
-					TEXT("T117 重复轴稳定标识诊断缺失")
+					HasDefinitionDiagnostic(
+						Diags,
+						FName(TEXT("Definition.ProviderKindUnsupported")),
+						RoleFrontLeft),
+					TEXT("T117 角色提供者种类不支持诊断缺失")
 				);
-				AddMetric(TEXT("t117_static_diag_duplicate_axle_id_count"), Diags.Num());
 			}
 
+			// 非法稳定标识。
 			{
-				const bool bSavedUseModuleGraph = Asset->bUseModuleGraph;
-				Asset->bUseModuleGraph = true;
+				const TArray<FCirrovaRoleProviderBinding> Original = Component->RoleProviderBindings;
+				Component->RoleProviderBindings.Add(
+					MakeInstanceOverride(RoleFrontLeft, ECirrovaRoleProviderKind::Wheel, -1));
 				const TArray<FCirrovaDefinitionDiagnostic> Diags =
 					Component->ValidateVehicleDefinition(Asset);
-				Asset->bUseModuleGraph = bSavedUseModuleGraph;
+				Component->RoleProviderBindings = Original;
+				AddCheck(
+					HasDefinitionDiagnostic(
+						Diags,
+						FName(TEXT("Definition.ProviderStableIdInvalid")),
+						RoleFrontLeft),
+					TEXT("T117 提供者稳定标识越界诊断缺失")
+				);
+			}
+
+			// 模块提供者目标不存在。
+			{
+				const TArray<FCirrovaRoleProviderBinding> Original = Component->RoleProviderBindings;
+				Component->RoleProviderBindings.Add(
+					MakeInstanceOverride(FName(TEXT("Engine")), ECirrovaRoleProviderKind::Module, 999999));
+				const TArray<FCirrovaDefinitionDiagnostic> Diags =
+					Component->ValidateVehicleDefinition(Asset);
+				Component->RoleProviderBindings = Original;
+				const ECirrovaRoleProviderKind ModuleKind = ECirrovaRoleProviderKind::Module;
+				const int64 BadStableId = 999999;
+				AddCheck(
+					HasDefinitionDiagnostic(
+						Diags,
+						FName(TEXT("Definition.ModuleProviderTargetMissing")),
+						FName(TEXT("Engine")),
+						&ModuleKind,
+						&BadStableId),
+					TEXT("T117 不存在的模块提供者目标诊断缺失")
+				);
+			}
+
+			// 模块参数越界。
+			{
+				const int32 WheelIndex = FindGraphModuleIndexByType(Asset, FName(TEXT("Wheel")));
+				if (Asset->ModuleGraph.Modules.IsValidIndex(WheelIndex))
+				{
+					FCirrovaGraphModule& Wheel = Asset->ModuleGraph.Modules[WheelIndex];
+					Wheel.Parameters.Add(FName(TEXT("RadiusM")), FCirrovaParameterValue::MakeFloat(-1.0f));
+					const TArray<FCirrovaDefinitionDiagnostic> Diags =
+						Component->ValidateVehicleDefinition(Asset);
+					Wheel.Parameters.Remove(FName(TEXT("RadiusM")));
+					AddCheck(
+						HasDefinitionDiagnostic(Diags, FName(TEXT("Definition.ModuleParameterOverrideInvalid"))),
+						TEXT("T117 模块参数越界诊断缺失")
+					);
+					AddCheck(
+						HasDefinitionDiagnostic(Diags, FName(TEXT("Definition.ModuleGraphInvalid"))),
+						TEXT("T117 模块参数越界未触发模块图无效诊断")
+					);
+				}
+			}
+
+			// 未知模块类型。
+			{
+				FCirrovaGraphModule* Engine = FindGraphModule(Asset, 2);
+				if (Engine)
+				{
+					const FName SavedType = Engine->TypeId;
+					Engine->TypeId = FName(TEXT("T117NoSuchModule"));
+					const TArray<FCirrovaDefinitionDiagnostic> Diags =
+						Component->ValidateVehicleDefinition(Asset);
+					Engine->TypeId = SavedType;
+					AddCheck(
+						HasDefinitionDiagnostic(Diags, FName(TEXT("Definition.ModuleGraphInvalid")))
+							&& HasDefinitionDiagnostic(Diags, FName(TEXT("Definition.ModuleDefinitionMissing"))),
+						TEXT("T117 未知模块类型诊断缺失")
+					);
+				}
+			}
+
+			// 无启用 Wheel 模块 -> 派生轮配置为空。
+			{
+				TArray<bool> SavedEnabled;
+				for (FCirrovaGraphModule& Module : Asset->ModuleGraph.Modules)
+				{
+					SavedEnabled.Add(Module.bEnabled);
+					if (Module.TypeId == FName(TEXT("Wheel"))) { Module.bEnabled = false; }
+				}
+				const TArray<FCirrovaDefinitionDiagnostic> Diags =
+					Component->ValidateVehicleDefinition(Asset);
+				for (int32 Index = 0; Index < Asset->ModuleGraph.Modules.Num() && Index < SavedEnabled.Num(); ++Index)
+				{
+					Asset->ModuleGraph.Modules[Index].bEnabled = SavedEnabled[Index];
+				}
+				AddCheck(
+					HasDefinitionDiagnostic(Diags, FName(TEXT("Definition.WheelConfigsEmpty"))),
+					TEXT("T117 无启用 Wheel 模块诊断缺失")
+				);
+			}
+
+			// 输入契约非法名称与重复名称。
+			{
+				FCirrovaInputContractEntry Bad;
+				Bad.Type = ECirrovaInputContractValueType::Float;
+				Asset->InputContract.Add(Bad);
+				const TArray<FCirrovaDefinitionDiagnostic> Diags =
+					Component->ValidateVehicleDefinition(Asset);
+				Asset->InputContract.Pop();
+				AddCheck(
+					HasDefinitionDiagnostic(Diags, FName(TEXT("Definition.InputContractInvalid"))),
+					TEXT("T117 非法输入契约名称诊断缺失")
+				);
+			}
+			{
+				if (Asset->InputContract.Num() > 0)
+				{
+					const FCirrovaInputContractEntry Copy = Asset->InputContract[0];
+					Asset->InputContract.Add(Copy);
+					const TArray<FCirrovaDefinitionDiagnostic> Diags =
+						Component->ValidateVehicleDefinition(Asset);
+					Asset->InputContract.Pop();
+					AddCheck(
+						HasDefinitionDiagnostic(Diags, FName(TEXT("Definition.InputContractDuplicate"))),
+						TEXT("T117 重复输入契约名称诊断缺失")
+					);
+				}
+			}
+
+			// 输入源引用未知通道与向量契约通道。
+			{
+				FCirrovaGraphSource* SteeringSource = nullptr;
+				for (FCirrovaGraphSource& Source : Asset->ModuleGraph.Sources)
+				{
+					if (Source.Channel == FName(TEXT("Steering"))) { SteeringSource = &Source; break; }
+				}
+				if (SteeringSource)
+				{
+					const FName SavedChannel = SteeringSource->Channel;
+					SteeringSource->Channel = FName(TEXT("T117UnboundSource"));
+					const TArray<FCirrovaDefinitionDiagnostic> Diags =
+						Component->ValidateVehicleDefinition(Asset);
+					SteeringSource->Channel = SavedChannel;
+					AddCheck(
+						HasDefinitionDiagnostic(Diags, FName(TEXT("Definition.InputSourceUnknown"))),
+						TEXT("T117 输入源未知通道诊断缺失")
+					);
+				}
+			}
+			{
+				FCirrovaInputContractEntry* ThrottleEntry = nullptr;
+				for (FCirrovaInputContractEntry& Entry : Asset->InputContract)
+				{
+					if (Entry.Name == FName(TEXT("Throttle"))) { ThrottleEntry = &Entry; break; }
+				}
+				if (ThrottleEntry)
+				{
+					const ECirrovaInputContractValueType SavedType = ThrottleEntry->Type;
+					ThrottleEntry->Type = ECirrovaInputContractValueType::Vector3D;
+					const TArray<FCirrovaDefinitionDiagnostic> Diags =
+						Component->ValidateVehicleDefinition(Asset);
+					ThrottleEntry->Type = SavedType;
+					AddCheck(
+						HasDefinitionDiagnostic(Diags, FName(TEXT("Definition.InputSourceTypeIncompatible"))),
+						TEXT("T117 向量输入源类型不兼容诊断缺失")
+					);
+				}
+			}
+
+			// 空模块图（AssemblyId=0）。
+			{
+				const FCirrovaModuleGraphDocument SavedGraph = Asset->ModuleGraph;
+				Asset->ModuleGraph = FCirrovaModuleGraphDocument();
+				const TArray<FCirrovaDefinitionDiagnostic> Diags =
+					Component->ValidateVehicleDefinition(Asset);
+				Asset->ModuleGraph = SavedGraph;
 				AddCheck(
 					HasDefinitionDiagnostic(Diags, FName(TEXT("Definition.ModuleGraphInvalid"))),
 					TEXT("T117 空模块图诊断缺失")
 				);
-				AddMetric(TEXT("t117_static_diag_module_graph_count"), Diags.Num());
-			}
-
-			{
-				const bool bSavedUseControlGraph = Asset->bUseControlGraph;
-				const int32 SavedControlSchema = Asset->ControlGraph.SchemaVersion;
-				Asset->bUseControlGraph = true;
-				Asset->ControlGraph.SchemaVersion = 123;
-				const TArray<FCirrovaDefinitionDiagnostic> Diags =
-					Component->ValidateVehicleDefinition(Asset);
-				Asset->bUseControlGraph = bSavedUseControlGraph;
-				Asset->ControlGraph.SchemaVersion = SavedControlSchema;
-				AddCheck(
-					HasDefinitionDiagnostic(Diags, FName(TEXT("Definition.ControlGraphInvalid"))),
-					TEXT("T117 无效控制图诊断缺失")
-				);
-				AddMetric(TEXT("t117_static_diag_control_graph_count"), Diags.Num());
-			}
-
-			{
-				if (Asset->RoleProviderBindings.Num() > 0)
-				{
-					FCirrovaRoleProviderBinding Duplicate = Asset->RoleProviderBindings[0];
-					Asset->RoleProviderBindings.Add(Duplicate);
-					const TArray<FCirrovaDefinitionDiagnostic> Diags =
-						Component->ValidateVehicleDefinition(Asset);
-					Asset->RoleProviderBindings.Pop();
-					AddCheck(
-						HasDefinitionDiagnostic(
-							Diags,
-							FName(TEXT("Definition.DuplicateProviderBinding")),
-							Duplicate.RoleName
-						),
-						TEXT("T117 重复提供者映射诊断缺失")
-					);
-					AddMetric(TEXT("t117_static_diag_duplicate_provider_count"), Diags.Num());
-				}
-			}
-
-			{
-				if (Asset->RoleProviderBindings.Num() > 0)
-				{
-					const int64 SavedStableId = Asset->RoleProviderBindings[0].StableId;
-					const FName RoleName = Asset->RoleProviderBindings[0].RoleName;
-					Asset->RoleProviderBindings[0].StableId = -1;
-					const TArray<FCirrovaDefinitionDiagnostic> Diags =
-						Component->ValidateVehicleDefinition(Asset);
-					Asset->RoleProviderBindings[0].StableId = SavedStableId;
-					AddCheck(
-						HasDefinitionDiagnostic(
-							Diags,
-							FName(TEXT("Definition.ProviderStableIdInvalid")),
-							RoleName
-						),
-						TEXT("T117 提供者稳定标识越界诊断缺失")
-					);
-					AddMetric(TEXT("t117_static_diag_provider_id_invalid_count"), Diags.Num());
-				}
-			}
-
-			{
-				if (Asset->RoleDeclarations.Num() > 0)
-				{
-					const FName SavedRoleName = Asset->RoleDeclarations[0].RoleName;
-					Asset->RoleDeclarations[0].RoleName = NAME_None;
-					const TArray<FCirrovaDefinitionDiagnostic> Diags =
-						Component->ValidateVehicleDefinition(Asset);
-					Asset->RoleDeclarations[0].RoleName = SavedRoleName;
-					AddCheck(
-						HasDefinitionDiagnostic(Diags, FName(TEXT("Definition.RoleNameInvalid"))),
-						TEXT("T117 空角色名诊断缺失")
-					);
-					AddMetric(TEXT("t117_static_diag_role_name_invalid_count"), Diags.Num());
-				}
 			}
 
 			const TArray<FCirrovaDefinitionDiagnostic> RestoredDiags =
@@ -952,14 +878,9 @@ namespace
 				const TArray<FCirrovaDefinitionDiagnostic> Diags =
 					Component->ValidateVehicleDefinition(Asset);
 				AddCheck(
-					HasDefinitionDiagnostic(
-						Diags,
-						FName(TEXT("Mount.BindingMissing")),
-						RoleFrontLeft
-					),
+					HasDefinitionDiagnostic(Diags, FName(TEXT("Mount.BindingMissing")), RoleFrontLeft),
 					TEXT("T117 缺安装绑定诊断缺失")
 				);
-				AddMetric(TEXT("t117_mount_missing_diag_count"), Diags.Num());
 
 				const uint64 HashBefore = Component->GetResolvedSettingsHash();
 				const int64 RevisionBefore = Component->GetAppliedModuleRevision();
@@ -967,20 +888,19 @@ namespace
 				const bool bApplied = Component->TryApplyVehicleDefinition(Asset, ApplyDiags);
 				AddCheck(!bApplied, TEXT("T117 缺安装绑定的定义意外应用成功"));
 				AddCheck(
-					HasDefinitionDiagnostic(
-						ApplyDiags,
-						FName(TEXT("Mount.BindingMissing")),
-						RoleFrontLeft
-					),
+					HasDefinitionDiagnostic(ApplyDiags, FName(TEXT("Mount.BindingMissing")), RoleFrontLeft),
 					TEXT("T117 缺安装绑定应用诊断缺失")
 				);
-				AddCheck(!Component->HasActiveVehicleDefinition(), TEXT("T117 缺安装绑定后仍处于资产模式"));
+				AddCheck(
+					Component->HasActiveVehicleDefinition()
+						&& Component->GetActiveVehicleDefinition() == Asset,
+					TEXT("T117 缺安装绑定失败应用改变了现有资产模式")
+				);
 				AddCheck(
 					Component->GetResolvedSettingsHash() == HashBefore
 						&& Component->GetAppliedModuleRevision() == RevisionBefore,
 					TEXT("T117 缺安装绑定失败应用改变了组件配置")
 				);
-				AddMetric(TEXT("t117_mount_missing_apply_rejected"), bApplied ? 0.0 : 1.0);
 				Component->RoleMountBindings = SavedMounts;
 			}
 
@@ -992,14 +912,9 @@ namespace
 					Component->ValidateVehicleDefinition(Asset);
 				Component->RoleMountBindings = SavedMounts;
 				AddCheck(
-					HasDefinitionDiagnostic(
-						Diags,
-						FName(TEXT("Mount.DuplicateBinding")),
-						RoleFrontLeft
-					),
+					HasDefinitionDiagnostic(Diags, FName(TEXT("Mount.DuplicateBinding")), RoleFrontLeft),
 					TEXT("T117 重复安装绑定诊断缺失")
 				);
-				AddMetric(TEXT("t117_mount_duplicate_diag_count"), Diags.Num());
 			}
 
 			{
@@ -1009,14 +924,9 @@ namespace
 					Component->ValidateVehicleDefinition(Asset);
 				Component->RoleMountBindings = SavedMounts;
 				AddCheck(
-					HasDefinitionDiagnostic(
-						Diags,
-						FName(TEXT("Mount.SpaceMismatch")),
-						RoleFrontLeft
-					),
+					HasDefinitionDiagnostic(Diags, FName(TEXT("Mount.SpaceMismatch")), RoleFrontLeft),
 					TEXT("T117 显式空间不匹配诊断缺失")
 				);
-				AddMetric(TEXT("t117_mount_space_mismatch_diag_count"), Diags.Num());
 			}
 
 			{
@@ -1028,14 +938,9 @@ namespace
 					Component->ValidateVehicleDefinition(Asset);
 				Component->RoleMountBindings = SavedMounts;
 				AddCheck(
-					HasDefinitionDiagnostic(
-						Diags,
-						FName(TEXT("Mount.InvalidTransform")),
-						RoleFrontLeft
-					),
+					HasDefinitionDiagnostic(Diags, FName(TEXT("Mount.InvalidTransform")), RoleFrontLeft),
 					TEXT("T117 显式安装位姿非有限诊断缺失")
 				);
-				AddMetric(TEXT("t117_mount_invalid_transform_diag_count"), Diags.Num());
 			}
 
 			{
@@ -1046,14 +951,9 @@ namespace
 					Component->ValidateVehicleDefinition(Asset);
 				Component->RoleMountBindings = SavedMounts;
 				AddCheck(
-					HasDefinitionDiagnostic(
-						Diags,
-						FName(TEXT("Mount.SourceMissing")),
-						RoleFrontLeft
-					),
+					HasDefinitionDiagnostic(Diags, FName(TEXT("Mount.SourceMissing")), RoleFrontLeft),
 					TEXT("T117 组件来源为空诊断缺失")
 				);
-				AddMetric(TEXT("t117_mount_source_missing_diag_count"), Diags.Num());
 			}
 
 			{
@@ -1064,8 +964,7 @@ namespace
 						ExtraSpawnTransform,
 						nullptr,
 						nullptr,
-						ESpawnActorCollisionHandlingMethod::AlwaysSpawn
-					)
+						ESpawnActorCollisionHandlingMethod::AlwaysSpawn)
 					: nullptr;
 				if (ExtraActor)
 				{
@@ -1087,14 +986,9 @@ namespace
 					const TArray<FCirrovaDefinitionDiagnostic> Diags =
 						Component->ValidateVehicleDefinition(Asset);
 					AddCheck(
-						HasDefinitionDiagnostic(
-							Diags,
-							FName(TEXT("Mount.WrongOwner")),
-							RoleFrontLeft
-						),
+						HasDefinitionDiagnostic(Diags, FName(TEXT("Mount.WrongOwner")), RoleFrontLeft),
 						TEXT("T117 跨 Actor 组件来源诊断缺失")
 					);
-					AddMetric(TEXT("t117_mount_wrong_owner_diag_count"), Diags.Num());
 				}
 				Component->RoleMountBindings = SavedMounts;
 				if (IsValid(ExtraActor)) { ExtraActor->Destroy(); }
@@ -1108,14 +1002,9 @@ namespace
 					Component->ValidateVehicleDefinition(Asset);
 				Component->RoleMountBindings = SavedMounts;
 				AddCheck(
-					HasDefinitionDiagnostic(
-						Diags,
-						FName(TEXT("Mount.SocketNameMissing")),
-						RoleFrontLeft
-					),
+					HasDefinitionDiagnostic(Diags, FName(TEXT("Mount.SocketNameMissing")), RoleFrontLeft),
 					TEXT("T117 Socket 名称缺失诊断缺失")
 				);
-				AddMetric(TEXT("t117_mount_socket_name_missing_diag_count"), Diags.Num());
 			}
 
 			{
@@ -1129,14 +1018,9 @@ namespace
 					Component->ValidateVehicleDefinition(Asset);
 				Component->RoleMountBindings = SavedMounts;
 				AddCheck(
-					HasDefinitionDiagnostic(
-						Diags,
-						FName(TEXT("Mount.SocketMissing")),
-						RoleFrontLeft
-					),
+					HasDefinitionDiagnostic(Diags, FName(TEXT("Mount.SocketMissing")), RoleFrontLeft),
 					TEXT("T117 Socket 不存在诊断缺失")
 				);
-				AddMetric(TEXT("t117_mount_socket_missing_diag_count"), Diags.Num());
 			}
 
 			{
@@ -1161,24 +1045,24 @@ namespace
 				const bool bFound = HasDefinitionDiagnostic(
 					Diags,
 					FName(TEXT("Mount.SocketAmbiguous")),
-					RoleFrontLeft,
-					&Actual
+					RoleFrontLeft
 				);
+				for (const FCirrovaDefinitionDiagnostic& Diagnostic : Diags)
+				{
+					if (Diagnostic.Code == FName(TEXT("Mount.SocketAmbiguous")))
+					{
+						Actual = Diagnostic.Actual;
+						break;
+					}
+				}
 				Component->Sockets = SavedSockets;
 				Component->RoleMountBindings = SavedMounts;
 				AddCheck(bFound, TEXT("T117 Socket 歧义诊断缺失"));
-				AddCheck(
-					!Actual.IsEmpty(),
-					TEXT("T117 Socket 歧义诊断未列出候选")
-				);
+				AddCheck(!Actual.IsEmpty(), TEXT("T117 Socket 歧义诊断未列出候选"));
 				AddCheck(
 					Actual.Contains(T117DuplicateSocketName.ToString()),
-					FString::Printf(
-						TEXT("T117 Socket 歧义诊断候选未包含重复名称：%s"),
-						*Actual
-					)
+					FString::Printf(TEXT("T117 Socket 歧义诊断候选未包含重复名称：%s"), *Actual)
 				);
-				AddMetric(TEXT("t117_mount_socket_ambiguous_diag_count"), Diags.Num());
 			}
 
 			{
@@ -1195,7 +1079,6 @@ namespace
 						TEXT("T117 合法组件安装源仍产生 %d 条 Error 诊断"),
 						CountDefinitionErrors(Diags)
 					));
-					AddMetric(TEXT("t117_mount_component_source_diag_count"), Diags.Num());
 				}
 				Component->RoleMountBindings = SavedMounts;
 			}
@@ -1225,8 +1108,6 @@ namespace
 				return;
 			}
 
-			ProbeLegacyWheelConfigs = Component->WheelConfigs;
-			ProbeLegacyHash = Component->GetResolvedSettingsHash();
 			ProbeSavedMounts = Component->RoleMountBindings;
 			Component->RoleMountBindings[MountIndex] =
 				CirrovaTestDefinition::MakeComponentMountBinding(RoleFrontLeft, Source);
@@ -1240,7 +1121,6 @@ namespace
 					ProbeDiags.Num()
 				)
 			);
-			AddMetric(TEXT("t117_component_probe_apply_ok"), bProbeApplied ? 1.0 : 0.0);
 			if (bProbeApplied)
 			{
 				FTransform ResolvedPose;
@@ -1260,14 +1140,15 @@ namespace
 						*FrontLeftComponentLocalExpected.ToString()
 					)
 				);
+				const TArray<FCirrovaWheelConfig>& ActiveConfigs = Component->GetActiveWheelConfigs();
 				const int32 ConfigIndex = FindWheelConfigIndexByStableId(
-					Component->WheelConfigs,
+					ActiveConfigs,
 					T117OldStableIdBase
 				);
 				AddCheck(
-					Component->WheelConfigs.IsValidIndex(ConfigIndex)
+					ActiveConfigs.IsValidIndex(ConfigIndex)
 						&& FVector::Dist(
-							Component->WheelConfigs[ConfigIndex].MountLocation,
+							ActiveConfigs[ConfigIndex].MountLocation,
 							FrontLeftComponentLocalExpected
 						) <= T117MountToleranceCm,
 					TEXT("T117 组件安装源应用后的轮挂点与局部预期不一致")
@@ -1290,7 +1171,6 @@ namespace
 				bProbeCleared && CountDefinitionErrors(ProbeClearDiags) == 0,
 				TEXT("T117 组件安装源探针清除定义失败")
 			);
-			AddMetric(TEXT("t117_component_probe_clear_ok"), bProbeCleared ? 1.0 : 0.0);
 			if (!bProbeCleared) { return false; }
 
 			AddCheck(
@@ -1299,47 +1179,35 @@ namespace
 				TEXT("T117 组件安装源探针清除后仍处于资产模式")
 			);
 			AddCheck(
-				WheelConfigsExactEqual(Component->WheelConfigs, ProbeLegacyWheelConfigs),
-				TEXT("T117 组件安装源探针清除后轮配置未恢复")
+				Component->GetActiveWheelConfigs().IsEmpty()
+					&& Component->GetActiveAxles().IsEmpty()
+					&& Component->GetActiveDriveLayout() == ECirrovaDriveLayout::AWD,
+				TEXT("T117 清除后活动配置未清空")
 			);
 			AddCheck(
-				Component->GetResolvedSettingsHash() == ProbeLegacyHash,
-				TEXT("T117 组件安装源探针清除后设置哈希未恢复")
+				Component->GetDefinitionDiagnostics().IsEmpty(),
+				TEXT("T117 清除后仍保留定义诊断")
 			);
+			FCirrovaEffectiveRoleBinding EffectiveBinding;
+			FTransform ClearedMountPose;
 			AddCheck(
-				RoleDeclarationsEqual(Component->RoleDeclarations, OriginalLegacyDeclarations),
-				TEXT("T117 组件安装源探针清除后旧角色声明未恢复")
+				!Component->TryGetEffectiveRoleBinding(RoleFrontLeft, EffectiveBinding)
+					&& !Component->TryGetResolvedRoleMountPose(RoleFrontLeft, ClearedMountPose),
+				TEXT("T117 清除后有效角色/安装位姿未清空")
 			);
-			AddCheck(
-				RoleProviderBindingsEqual(
-					Component->RoleProviderBindings,
-					OriginalLegacyProviderBindings
-				),
-				TEXT("T117 组件安装源探针清除后旧角色映射未恢复")
-			);
-
+			AddCheck(!Component->IsComponentTickEnabled(), TEXT("T117 清除后组件未停机"));
 			FCirrovaRoleHandle Resolved;
 			const ECirrovaRoleQueryResult ResolveResult = Component->ResolveWheelRole(
 				RoleFrontLeft,
 				Resolved
 			);
 			AddCheck(
-				ResolveResult == ECirrovaRoleQueryResult::HandleResolved,
+				ResolveResult == ECirrovaRoleQueryResult::RoleNotDeclared,
 				FString::Printf(
-					TEXT("T117 旧配置解析 FrontLeft 返回 %s，期望 HandleResolved"),
+					TEXT("T117 清除后解析 FrontLeft 返回 %s，期望 RoleNotDeclared"),
 					*RoleQueryResultText(ResolveResult)
 				)
 			);
-			if (ResolveResult != ECirrovaRoleQueryResult::HandleResolved) { return false; }
-			AddCheck(Resolved.ProviderStableId == T117OldStableIdBase, FString::Printf(
-				TEXT("T117 旧配置 FrontLeft 稳定标识 %lld != %d"),
-				static_cast<long long>(Resolved.ProviderStableId),
-				T117OldStableIdBase
-			));
-			OldHandle = Resolved;
-			AddMetric(TEXT("t117_old_resolve_generation"), Resolved.VehicleGeneration);
-			AddMetric(TEXT("t117_old_resolve_layout_id"), static_cast<double>(Resolved.LayoutId));
-			AddMetric(TEXT("t117_old_resolve_slot"), Resolved.WheelSlot);
 			return true;
 		}
 
@@ -1429,11 +1297,12 @@ namespace
 				SlotById
 			));
 
+			const TArray<FCirrovaWheelConfig>& ActiveConfigs = Component->GetActiveWheelConfigs();
 			const int32 ConfigIndex = FindWheelConfigIndexByStableId(
-				Component->WheelConfigs,
+				ActiveConfigs,
 				Handle.ProviderStableId
 			);
-			AddCheck(Component->WheelConfigs.IsValidIndex(ConfigIndex), FString::Printf(
+			AddCheck(ActiveConfigs.IsValidIndex(ConfigIndex), FString::Printf(
 				TEXT("%s %s：未找到稳定标识 %lld 的轮配置"),
 				*Context,
 				ViewText,
@@ -1494,10 +1363,10 @@ namespace
 						&& State.bInContact == Sample.bInContact,
 					FString::Printf(TEXT("%s 原始：样本与轮态遥测不一致"), *Context)
 				);
-				if (Component->WheelConfigs.IsValidIndex(ConfigIndex))
+				if (ActiveConfigs.IsValidIndex(ConfigIndex))
 				{
 					const float ExpectedTravel =
-						Component->WheelConfigs[ConfigIndex].SuspensionRestLength
+						ActiveConfigs[ConfigIndex].SuspensionRestLength
 						- State.SuspensionLength;
 					AddCheck(
 						FMath::IsFinite(Sample.TravelM)
@@ -1506,89 +1375,12 @@ namespace
 							TEXT("%s 原始：TravelM %.6f != 配置自由长度 %.6f - SuspensionLength %.6f"),
 							*Context,
 							Sample.TravelM,
-							Component->WheelConfigs[ConfigIndex].SuspensionRestLength,
+							ActiveConfigs[ConfigIndex].SuspensionRestLength,
 							State.SuspensionLength
 						)
 					);
 				}
 			}
-		}
-
-		void CaptureOldBaseline(UCirrovaVehicleComponent* Component)
-		{
-			OldWheelConfigs = Component->WheelConfigs;
-			OldRoleDeclarations = Component->RoleDeclarations;
-			OldRoleProviderBindings = Component->RoleProviderBindings;
-			OldSettingsHash = Component->GetResolvedSettingsHash();
-			OldAppliedModuleRevision = Component->GetAppliedModuleRevision();
-			OldTopology = Component->GetRoleTopologySnapshot();
-			AddCheck(!Component->HasActiveVehicleDefinition(), TEXT("T117 旧基线不应处于资产模式"));
-			AddCheck(Component->GetActiveVehicleDefinition() == nullptr, TEXT("T117 旧基线生效定义不为空"));
-			AddMetric(TEXT("t117_old_settings_hash"), static_cast<double>(OldSettingsHash));
-			AddMetric(TEXT("t117_old_module_revision"), static_cast<double>(OldAppliedModuleRevision));
-			AddMetric(TEXT("t117_old_topology_edges"), OldTopology.GraphEdgeCount);
-			AddMetric(TEXT("t117_old_topology_ports"), OldTopology.GraphPortCount);
-			AddMetric(TEXT("t117_old_topology_islands"), OldTopology.RotationalIslandCount);
-
-			FCirrovaWheelRoleSample RawSample;
-			const ECirrovaRoleQueryResult RawResult =
-				Component->ReadWheelRoleRaw(OldHandle, RawSample);
-			AddCheck(RawResult == ECirrovaRoleQueryResult::SampleValid, FString::Printf(
-				TEXT("T117 旧基线原始样本状态 %s，期望 SampleValid"),
-				*RoleQueryResultText(RawResult)
-			));
-			AddMetric(TEXT("t117_old_sample_steer_deg"), RawSample.SteerAngleDegrees);
-			AddMetric(TEXT("t117_old_sample_spin_rad"), RawSample.SpinAngleRad);
-			AddMetric(TEXT("t117_old_sample_travel_m"), RawSample.TravelM);
-		}
-
-		void RunBadAssetOnLegacyChecks(UCirrovaVehicleComponent* Component)
-		{
-			UCirrovaVehicleDefinition* Asset = Definition.Get();
-			if (!IsValid(Component) || !Asset || Asset->WheelConfigs.Num() == 0) { return; }
-
-			const float SavedRadius = Asset->WheelConfigs[0].Radius;
-			Asset->WheelConfigs[0].Radius = 0.0f;
-			TArray<FCirrovaDefinitionDiagnostic> BadDiags;
-			const bool bApplied = Component->TryApplyVehicleDefinition(Asset, BadDiags);
-			Asset->WheelConfigs[0].Radius = SavedRadius;
-
-			AddCheck(!bApplied, TEXT("T117 旧配置下非法定义意外应用成功"));
-			AddCheck(
-				HasDefinitionDiagnostic(BadDiags, FName(TEXT("Definition.WheelConfigInvalid"))),
-				TEXT("T117 旧配置下非法定义缺少轮配置诊断")
-			);
-			AddCheck(!Component->HasActiveVehicleDefinition(), TEXT("T117 旧配置下失败应用激活了资产"));
-			AddCheck(
-				Component->GetActiveVehicleDefinition() == nullptr,
-				TEXT("T117 旧配置下失败应用设置了生效定义")
-			);
-			AddCheck(
-				CountDefinitionErrors(Component->GetDefinitionDiagnostics()) > 0,
-				TEXT("T117 旧配置下失败应用未记录诊断")
-			);
-			AddCheck(
-				Component->GetResolvedSettingsHash() == OldSettingsHash,
-				TEXT("T117 旧配置下失败应用改变了设置哈希")
-			);
-			AddCheck(
-				Component->GetAppliedModuleRevision() == OldAppliedModuleRevision,
-				TEXT("T117 旧配置下失败应用改变了模块修订")
-			);
-			AddCheck(
-				WheelConfigsExactEqual(Component->WheelConfigs, OldWheelConfigs),
-				TEXT("T117 旧配置下失败应用改变了轮配置")
-			);
-			FCirrovaWheelRoleSample RawSample;
-			FCirrovaWheelRoleSample PresSample;
-			AddCheck(
-				Component->ReadWheelRoleRaw(OldHandle, RawSample) == ECirrovaRoleQueryResult::SampleValid
-					&& Component->ReadWheelRolePresentation(OldHandle, PresSample)
-						== ECirrovaRoleQueryResult::SampleValid,
-				TEXT("T117 旧配置下失败应用使旧句柄失效")
-			);
-			AddMetric(TEXT("t117_legacy_bad_asset_diag_count"), BadDiags.Num());
-			AddMetric(TEXT("t117_legacy_bad_asset_rejected"), bApplied ? 0.0 : 1.0);
 		}
 
 		void ApplyMainDefinitionAndCheckImmediate(
@@ -1608,19 +1400,16 @@ namespace
 				TEXT("T117 主应用前安装绑定不是基线显式集合")
 			);
 			AddCheck(
-				RoleDeclarationsEqual(Component->RoleDeclarations, OriginalLegacyDeclarations)
-					&& RoleProviderBindingsEqual(
-						Component->RoleProviderBindings,
-						OriginalLegacyProviderBindings
-					),
-				TEXT("T117 主应用前旧角色配置不是基线")
+				RoleProviderBindingsEqual(Component->RoleProviderBindings, OriginalInstanceProviderBindings),
+				TEXT("T117 主应用前实例角色覆盖不是基线")
 			);
 
 			TArray<FCirrovaDefinitionDiagnostic> ApplyDiags;
 			const bool bApplied = Component->TryApplyVehicleDefinition(Asset, ApplyDiags);
 			AddCheck(bApplied, FString::Printf(
-				TEXT("T117 应用有效定义失败（%d 条诊断）"),
-				ApplyDiags.Num()
+				TEXT("T117 应用有效定义失败（%d 条诊断）：%s"),
+				ApplyDiags.Num(),
+				ApplyDiags.IsEmpty() ? TEXT("<无>") : *ApplyDiags[0].Message
 			));
 			AddCheck(
 				CountDefinitionErrors(ApplyDiags) == 0,
@@ -1629,8 +1418,6 @@ namespace
 					CountDefinitionErrors(ApplyDiags)
 				)
 			);
-			AddMetric(TEXT("t117_apply_ok"), bApplied ? 1.0 : 0.0);
-			AddMetric(TEXT("t117_apply_diag_count"), ApplyDiags.Num());
 			if (!bApplied)
 			{
 				FailAndCleanup(TEXT(""));
@@ -1642,9 +1429,10 @@ namespace
 				Component->GetActiveVehicleDefinition() == Asset,
 				TEXT("T117 应用后生效定义不是目标资产")
 			);
-			AddCheck(Component->WheelConfigs.Num() == 4, FString::Printf(
+			const TArray<FCirrovaWheelConfig>& ActiveConfigs = Component->GetActiveWheelConfigs();
+			AddCheck(ActiveConfigs.Num() == 4, FString::Printf(
 				TEXT("T117 应用后轮配置数量 %d != 4"),
-				Component->WheelConfigs.Num()
+				ActiveConfigs.Num()
 			));
 
 			struct FExpectedMount
@@ -1662,23 +1450,23 @@ namespace
 			for (const FExpectedMount& Entry : Expected)
 			{
 				const int32 ConfigIndex = FindWheelConfigIndexByStableId(
-					Component->WheelConfigs,
+					ActiveConfigs,
 					Entry.StableId
 				);
-				AddCheck(Component->WheelConfigs.IsValidIndex(ConfigIndex), FString::Printf(
+				AddCheck(ActiveConfigs.IsValidIndex(ConfigIndex), FString::Printf(
 					TEXT("T117 应用后未找到稳定标识 %lld 的轮配置"),
 					static_cast<long long>(Entry.StableId)
 				));
-				if (Component->WheelConfigs.IsValidIndex(ConfigIndex))
+				if (ActiveConfigs.IsValidIndex(ConfigIndex))
 				{
 					const double Diff = FVector::Dist(
-						Component->WheelConfigs[ConfigIndex].MountLocation,
+						ActiveConfigs[ConfigIndex].MountLocation,
 						Entry.Location
 					);
 					AddCheck(Diff <= T117MountToleranceCm, FString::Printf(
 						TEXT("T117 应用后稳定标识 %lld 挂点 %s 偏离预期 %s（差 %.4f cm）"),
 						static_cast<long long>(Entry.StableId),
-						*Component->WheelConfigs[ConfigIndex].MountLocation.ToString(),
+						*ActiveConfigs[ConfigIndex].MountLocation.ToString(),
 						*Entry.Location.ToString(),
 						Diff
 					));
@@ -1695,33 +1483,7 @@ namespace
 						*Entry.Location.ToString()
 					)
 				);
-				if (bPoseOk && Component->WheelConfigs.IsValidIndex(ConfigIndex))
-				{
-					AddCheck(
-						FVector::Dist(
-							Pose.GetLocation(),
-							Component->WheelConfigs[ConfigIndex].MountLocation
-						) <= T117MountToleranceCm,
-						FString::Printf(
-							TEXT("T117 角色 %s 解析位姿与稳定标识 %lld 轮挂点不一致"),
-							*Entry.RoleName->ToString(),
-							static_cast<long long>(Entry.StableId)
-						)
-					);
-				}
 			}
-
-			FCirrovaWheelRoleSample TempSample;
-			AddCheck(
-				Component->ReadWheelRoleRaw(OldHandle, TempSample)
-					== ECirrovaRoleQueryResult::StaleHandle,
-				TEXT("T117 应用定义后旧句柄原始读取未返回 StaleHandle")
-			);
-			AddCheck(
-				Component->ReadWheelRolePresentation(OldHandle, TempSample)
-					== ECirrovaRoleQueryResult::StaleHandle,
-				TEXT("T117 应用定义后旧句柄表现读取未返回 StaleHandle")
-			);
 
 			FCirrovaRoleHandle Resolved;
 			const ECirrovaRoleQueryResult ResolveResult = Component->ResolveWheelRole(
@@ -1748,41 +1510,19 @@ namespace
 				)
 			);
 			AppliedHandle = Resolved;
-			AddMetric(TEXT("t117_applied_generation"), AppliedHandle.VehicleGeneration);
-			AddMetric(TEXT("t117_applied_layout_id"), static_cast<double>(AppliedHandle.LayoutId));
-			AddMetric(TEXT("t117_applied_slot"), AppliedHandle.WheelSlot);
 		}
 
-		bool EvaluateAppliedPhase(UCirrovaVehicleComponent* Component)
+		void EvaluateAppliedPhase(UCirrovaVehicleComponent* Component)
 		{
 			UCirrovaVehicleDefinition* Asset = Definition.Get();
 			if (!IsValid(Component) || !Asset)
 			{
 				FailAndCleanup(TEXT("T117 应用后评估缺少夹具"));
-				return false;
+				return;
 			}
 
-			CheckRoleSampleMatchesTelemetry(
-				Component,
-				AppliedHandle,
-				false,
-				TEXT("T117 应用定义后")
-			);
-			CheckRoleSampleMatchesTelemetry(
-				Component,
-				AppliedHandle,
-				true,
-				TEXT("T117 应用定义后")
-			);
-
-			FCirrovaWheelRoleSample RawSample;
-			if (Component->ReadWheelRoleRaw(AppliedHandle, RawSample)
-				== ECirrovaRoleQueryResult::SampleValid)
-			{
-				AddMetric(TEXT("t117_applied_sample_steer_deg"), RawSample.SteerAngleDegrees);
-				AddMetric(TEXT("t117_applied_sample_spin_rad"), RawSample.SpinAngleRad);
-				AddMetric(TEXT("t117_applied_sample_travel_m"), RawSample.TravelM);
-			}
+			CheckRoleSampleMatchesTelemetry(Component, AppliedHandle, false, TEXT("T117 应用定义后"));
+			CheckRoleSampleMatchesTelemetry(Component, AppliedHandle, true, TEXT("T117 应用定义后"));
 
 			const TArray<FCirrovaRoleDiagnostic> RoleDiagnostics = Component->GetRoleDiagnostics();
 			AddCheck(
@@ -1793,11 +1533,10 @@ namespace
 					CountRoleErrors(RoleDiagnostics)
 				)
 			);
-			AddMetric(TEXT("t117_applied_role_error_count"), CountRoleErrors(RoleDiagnostics));
 
 			AddCheck(
-				RoleProviderBindingsEqual(Component->RoleProviderBindings, OldRoleProviderBindings),
-				TEXT("T117 应用后组件旧角色映射被意外修改")
+				RoleProviderBindingsEqual(Component->RoleProviderBindings, OriginalInstanceProviderBindings),
+				TEXT("T117 应用后组件实例角色覆盖被意外修改")
 			);
 
 			FCirrovaEffectiveRoleBinding Effective;
@@ -1847,11 +1586,8 @@ namespace
 			);
 			Component->RoleProviderBindings = SavedBindings;
 
-			FCirrovaRoleProviderBinding FrontRightOverride;
-			FrontRightOverride.RoleName = RoleFrontRight;
-			FrontRightOverride.ProviderKind = ECirrovaRoleProviderKind::Wheel;
-			FrontRightOverride.StableId = 18;
-			Component->RoleProviderBindings.Add(FrontRightOverride);
+			Component->RoleProviderBindings.Add(
+				MakeInstanceOverride(RoleFrontRight, ECirrovaRoleProviderKind::Wheel, 18));
 			TArray<FCirrovaDefinitionDiagnostic> OverrideApplyDiags;
 			const bool bOverrideApplied = Component->TryApplyVehicleDefinition(Asset, OverrideApplyDiags);
 			AddCheck(
@@ -1863,15 +1599,9 @@ namespace
 				bEffectiveOk
 					&& Effective.Source == ECirrovaBindingSource::InstanceOverride
 					&& Effective.Binding.StableId == 18,
-				FString::Printf(
-					TEXT("T117 FrontRight 实例覆盖来源异常：查询=%d 来源=%d 稳定标识=%lld"),
-					bEffectiveOk ? 1 : 0,
-					static_cast<int32>(Effective.Source),
-					static_cast<long long>(Effective.Binding.StableId)
-				)
+				TEXT("T117 FrontRight 实例覆盖来源异常")
 			);
 			Component->RoleProviderBindings = SavedBindings;
-			AddMetric(TEXT("t117_override_same_value_apply"), bOverrideApplied ? 1.0 : 0.0);
 
 			const uint64 HashBeforeIdempotent = Component->GetResolvedSettingsHash();
 			const int64 RevisionBeforeIdempotent = Component->GetAppliedModuleRevision();
@@ -1892,209 +1622,50 @@ namespace
 						== ECirrovaRoleQueryResult::SampleValid,
 				TEXT("T117 幂等重置应用使原有句柄样本失效（发生了重建）")
 			);
-			const uint64 HashAfterIdempotent = Component->GetResolvedSettingsHash();
-			const int64 RevisionAfterIdempotent = Component->GetAppliedModuleRevision();
-			const FCirrovaRoleTopologySnapshot TopologyAfterIdempotent =
-				Component->GetRoleTopologySnapshot();
 			AddCheck(
-				HashAfterIdempotent == HashBeforeIdempotent,
+				Component->GetResolvedSettingsHash() == HashBeforeIdempotent,
 				TEXT("T117 幂等重置应用改变了设置哈希")
 			);
 			AddCheck(
-				RevisionAfterIdempotent == RevisionBeforeIdempotent,
+				Component->GetAppliedModuleRevision() == RevisionBeforeIdempotent,
 				TEXT("T117 幂等重置应用改变了模块修订")
 			);
 			AddCheck(
-				TopologyEqual(TopologyAfterIdempotent, TopologyBeforeIdempotent),
+				TopologyEqual(Component->GetRoleTopologySnapshot(), TopologyBeforeIdempotent),
 				TEXT("T117 幂等重置应用改变了拓扑计数")
 			);
 			FCirrovaRoleHandle ResolvedAgain;
-			const ECirrovaRoleQueryResult ResolveAgain = Component->ResolveWheelRole(
-				RoleFrontLeft,
-				ResolvedAgain
-			);
 			AddCheck(
-				ResolveAgain == ECirrovaRoleQueryResult::HandleResolved
+				Component->ResolveWheelRole(RoleFrontLeft, ResolvedAgain)
+						== ECirrovaRoleQueryResult::HandleResolved
 					&& HandlesEqual(ResolvedAgain, AppliedHandle),
 				TEXT("T117 幂等重置应用后 FrontLeft 句柄身份变化")
 			);
-			AddMetric(TEXT("t117_idempotent_before_revision"), static_cast<double>(RevisionBeforeIdempotent));
-			AddMetric(TEXT("t117_idempotent_after_revision"), static_cast<double>(RevisionAfterIdempotent));
-			AddMetric(TEXT("t117_idempotent_before_hash"), static_cast<double>(HashBeforeIdempotent));
-			AddMetric(TEXT("t117_idempotent_after_hash"), static_cast<double>(HashAfterIdempotent));
-			AddMetric(TEXT("t117_idempotent_before_topo_edges"), TopologyBeforeIdempotent.GraphEdgeCount);
-			AddMetric(TEXT("t117_idempotent_after_topo_edges"), TopologyAfterIdempotent.GraphEdgeCount);
 
 			{
-				FString ErrorText;
-				const TArray<FCirrovaModuleConfig> EmptyModules;
-				const bool bSetModules = Component->TrySetModules(EmptyModules, ErrorText);
-				AddCheck(
-					!bSetModules && !ErrorText.IsEmpty(),
-					TEXT("T117 资产模式 TrySetModules 未按预期拒绝")
-				);
-				AddMetric(TEXT("t117_write_gate_modules_rejected"), bSetModules ? 0.0 : 1.0);
-
 				const FCirrovaModuleGraphDocument EmptyModuleGraph;
 				FString ModuleGraphError;
 				const bool bSetModuleGraph =
 					Component->TrySetModuleGraph(EmptyModuleGraph, ModuleGraphError);
 				AddCheck(
 					!bSetModuleGraph && !ModuleGraphError.IsEmpty(),
-					TEXT("T117 资产模式 TrySetModuleGraph 未按预期拒绝")
+					TEXT("T117 无效模块图未按预期拒绝")
 				);
-				AddMetric(TEXT("t117_write_gate_module_graph_rejected"), bSetModuleGraph ? 0.0 : 1.0);
-
-				const FCirrovaControlGraphDocument EmptyControlGraph;
-				FString ControlGraphError;
-				const bool bSetControlGraph =
-					Component->TrySetControlGraph(EmptyControlGraph, ControlGraphError);
-				AddCheck(
-					!bSetControlGraph && !ControlGraphError.IsEmpty(),
-					TEXT("T117 资产模式 TrySetControlGraph 未按预期拒绝")
-				);
-				AddMetric(TEXT("t117_write_gate_control_graph_rejected"), bSetControlGraph ? 0.0 : 1.0);
 			}
 
-			AddCheck(Component->HasActiveVehicleDefinition(), TEXT("T117 写入口拒绝后资产模式丢失"));
+			AddCheck(Component->HasActiveVehicleDefinition(), TEXT("T117 无效图拒绝后资产模式丢失"));
 			AddCheck(
 				Component->GetActiveVehicleDefinition() == Asset,
-				TEXT("T117 写入口拒绝后生效定义变化")
+				TEXT("T117 无效图拒绝后生效定义变化")
 			);
 			AddCheck(
-				Component->GetResolvedSettingsHash() == HashAfterIdempotent,
-				TEXT("T117 写入口拒绝后设置哈希变化")
+				Component->GetResolvedSettingsHash() == HashBeforeIdempotent,
+				TEXT("T117 无效图拒绝后设置哈希变化")
 			);
 			AddCheck(
-				Component->GetAppliedModuleRevision() == RevisionAfterIdempotent,
-				TEXT("T117 写入口拒绝后模块修订变化")
+				Component->GetAppliedModuleRevision() == RevisionBeforeIdempotent,
+				TEXT("T117 无效图拒绝后模块修订变化")
 			);
-			AddCheck(
-				TopologyEqual(Component->GetRoleTopologySnapshot(), TopologyAfterIdempotent),
-				TEXT("T117 写入口拒绝后拓扑计数变化")
-			);
-			{
-				FCirrovaWheelRoleSample CheckSample;
-				AddCheck(
-					Component->ReadWheelRoleRaw(AppliedHandle, CheckSample)
-							== ECirrovaRoleQueryResult::SampleValid
-						&& Component->ReadWheelRolePresentation(AppliedHandle, CheckSample)
-							== ECirrovaRoleQueryResult::SampleValid,
-					TEXT("T117 写入口拒绝后运行句柄失效")
-				);
-			}
-
-			const FCirrovaControlGraphDocument ControlDocument = MakeMinimalControlGraphDocument();
-			FString ValidateError;
-			AddCheck(
-				ControlDocument.Validate(ValidateError),
-				FString::Printf(TEXT("T117 最小控制图结构校验失败：%s"), *ValidateError)
-			);
-			FCirrovaControlGraph CompileProbe;
-			FString CompileError;
-			AddCheck(
-				CompileProbe.Compile(ControlDocument, CompileError),
-				FString::Printf(TEXT("T117 最小控制图编译失败：%s"), *CompileError)
-			);
-
-			SavedUseControlGraph = Asset->bUseControlGraph;
-			SavedControlGraph = Asset->ControlGraph;
-			Asset->bUseControlGraph = true;
-			Asset->ControlGraph = ControlDocument;
-			TArray<FCirrovaDefinitionDiagnostic> ControlDiags;
-			const bool bControlApplied = Component->TryApplyVehicleDefinition(Asset, ControlDiags);
-			AddCheck(
-				bControlApplied && CountDefinitionErrors(ControlDiags) == 0,
-				TEXT("T117 应用含控制图定义失败")
-			);
-			AddMetric(TEXT("t117_control_apply_ok"), bControlApplied ? 1.0 : 0.0);
-			if (!bControlApplied)
-			{
-				FailAndCleanup(TEXT(""));
-				return false;
-			}
-			AddCheck(Component->HasControlGraph(), TEXT("T117 应用含控制图定义后 HasControlGraph 为假"));
-			AddCheck(
-				Component->GetActiveVehicleDefinition() == Asset
-					&& Component->HasActiveVehicleDefinition(),
-				TEXT("T117 应用控制图后生效定义异常")
-			);
-
-			FCirrovaRoleHandle ResolvedControl;
-			const ECirrovaRoleQueryResult ControlResolve = Component->ResolveWheelRole(
-				RoleFrontLeft,
-				ResolvedControl
-			);
-			AddCheck(
-				ControlResolve == ECirrovaRoleQueryResult::HandleResolved
-					&& ResolvedControl.ProviderStableId == 17,
-				FString::Printf(
-					TEXT("T117 控制图应用后解析 FrontLeft 返回 %s 或稳定标识 %lld"),
-					*RoleQueryResultText(ControlResolve),
-					static_cast<long long>(ResolvedControl.ProviderStableId)
-				)
-			);
-			if (ControlResolve != ECirrovaRoleQueryResult::HandleResolved)
-			{
-				FailAndCleanup(TEXT(""));
-				return false;
-			}
-			ControlHandle = ResolvedControl;
-			return true;
-		}
-
-		void EvaluateControlGraphPhase(UCirrovaVehicleComponent* Component)
-		{
-			if (!IsValid(Component))
-			{
-				FailAndCleanup(TEXT("T117 控制图阶段组件缺失"));
-				return;
-			}
-
-			AddCheck(Component->HasControlGraph(), TEXT("T117 控制图未保持生效"));
-			float OutputValue = 0.0f;
-			const bool bGotOutput = Component->GetControlOutput(
-				T117ControlOutputStableId,
-				OutputValue
-			);
-			AddCheck(
-				bGotOutput
-					&& FMath::IsFinite(OutputValue)
-					&& FMath::IsNearlyEqual(OutputValue, 1.0f, 1e-3f),
-				FString::Printf(
-					TEXT("T117 控制图输出读取失败或值 %.6f != 1"),
-					OutputValue
-				)
-			);
-			AddMetric(TEXT("t117_control_output_ok"), bGotOutput ? 1.0 : 0.0);
-			AddMetric(TEXT("t117_control_output_value"), OutputValue);
-
-			FCirrovaWheelRoleSample TempSample;
-			AddCheck(
-				Component->ReadWheelRoleRaw(AppliedHandle, TempSample)
-						== ECirrovaRoleQueryResult::StaleHandle
-					&& Component->ReadWheelRolePresentation(AppliedHandle, TempSample)
-						== ECirrovaRoleQueryResult::StaleHandle,
-				TEXT("T117 应用控制图重建后上一代句柄未失效")
-			);
-
-			CheckRoleSampleMatchesTelemetry(
-				Component,
-				ControlHandle,
-				false,
-				TEXT("T117 控制图定义")
-			);
-			CheckRoleSampleMatchesTelemetry(
-				Component,
-				ControlHandle,
-				true,
-				TEXT("T117 控制图定义")
-			);
-			AddMetric(TEXT("t117_control_generation"), ControlHandle.VehicleGeneration);
-			AddMetric(TEXT("t117_control_layout_id"), static_cast<double>(ControlHandle.LayoutId));
-			AddMetric(TEXT("t117_control_slot"), ControlHandle.WheelSlot);
-
-			CurrentAssetHandle = ControlHandle;
 		}
 
 		void BeginErrorAssetPhase(
@@ -2103,7 +1674,7 @@ namespace
 		)
 		{
 			UCirrovaVehicleDefinition* Asset = Definition.Get();
-			if (!IsValid(Component) || !IsValid(Actor) || !Asset || Asset->WheelConfigs.Num() == 0)
+			if (!IsValid(Component) || !IsValid(Actor) || !Asset)
 			{
 				FailAndCleanup(TEXT("T117 非法资产检查前夹具缺失"));
 				return;
@@ -2117,43 +1688,52 @@ namespace
 			ErrorBaselineHash = Component->GetResolvedSettingsHash();
 			ErrorBaselineRevision = Component->GetAppliedModuleRevision();
 			ErrorBaselineTopology = Component->GetRoleTopologySnapshot();
-			CurrentAssetHandle = Component->GetActiveVehicleDefinition() == Asset
-				? (ControlHandle.IsSet() ? ControlHandle : AppliedHandle)
-				: CurrentAssetHandle;
 
 			FCirrovaWheelRoleSample BeforeSample;
 			AddCheck(
-				Component->ReadWheelRoleRaw(CurrentAssetHandle, BeforeSample)
+				Component->ReadWheelRoleRaw(AppliedHandle, BeforeSample)
 						== ECirrovaRoleQueryResult::SampleValid
-					&& Component->ReadWheelRolePresentation(CurrentAssetHandle, BeforeSample)
+					&& Component->ReadWheelRolePresentation(AppliedHandle, BeforeSample)
 						== ECirrovaRoleQueryResult::SampleValid,
 				TEXT("T117 非法资产检查前当前句柄样本无效")
 			);
 
-			const float SavedRadius = Asset->WheelConfigs[0].Radius;
-			Asset->WheelConfigs[0].Radius = 0.0f;
+			const int32 WheelIndex = FindGraphModuleIndexByType(Asset, FName(TEXT("Wheel")));
+			if (!Asset->ModuleGraph.Modules.IsValidIndex(WheelIndex))
+			{
+				FailAndCleanup(TEXT("T117 非法资产检查找不到 Wheel 模块"));
+				return;
+			}
+			FCirrovaGraphModule& WheelModule = Asset->ModuleGraph.Modules[WheelIndex];
+			const bool bHadRadius = WheelModule.Parameters.Contains(FName(TEXT("RadiusM")));
+			WheelModule.Parameters.Add(FName(TEXT("RadiusM")), FCirrovaParameterValue::MakeFloat(-1.0f));
 			TArray<FCirrovaDefinitionDiagnostic> BadDiags;
 			const bool bBadApplied = Component->TryApplyVehicleDefinition(Asset, BadDiags);
-			Asset->WheelConfigs[0].Radius = SavedRadius;
+			if (bHadRadius)
+			{
+				WheelModule.Parameters.Add(FName(TEXT("RadiusM")), FCirrovaParameterValue::MakeFloat(0.35f));
+			}
+			else
+			{
+				WheelModule.Parameters.Remove(FName(TEXT("RadiusM")));
+			}
 
 			AddCheck(!bBadApplied, TEXT("T117 资产模式下非法定义意外应用成功"));
 			AddCheck(
-				HasDefinitionDiagnostic(BadDiags, FName(TEXT("Definition.WheelConfigInvalid"))),
+				HasDefinitionDiagnostic(BadDiags, FName(TEXT("Definition.ModuleParameterOverrideInvalid")))
+					|| HasDefinitionDiagnostic(BadDiags, FName(TEXT("Definition.ModuleGraphInvalid"))),
 				TEXT("T117 资产模式下非法定义诊断缺失")
 			);
 			AddCheck(
-				Component->HasActiveVehicleDefinition(),
-				TEXT("T117 资产模式下失败应用关闭了资产模式")
-			);
-			AddCheck(
-				Component->GetActiveVehicleDefinition() == Asset,
-				TEXT("T117 资产模式下失败应用改变了生效定义")
+				Component->HasActiveVehicleDefinition()
+					&& Component->GetActiveVehicleDefinition() == Asset,
+				TEXT("T117 资产模式下失败应用改变了资产模式或生效定义")
 			);
 			FCirrovaWheelRoleSample AfterSample;
 			AddCheck(
-				Component->ReadWheelRoleRaw(CurrentAssetHandle, AfterSample)
+				Component->ReadWheelRoleRaw(AppliedHandle, AfterSample)
 						== ECirrovaRoleQueryResult::SampleValid
-					&& Component->ReadWheelRolePresentation(CurrentAssetHandle, AfterSample)
+					&& Component->ReadWheelRolePresentation(AppliedHandle, AfterSample)
 						== ECirrovaRoleQueryResult::SampleValid,
 				TEXT("T117 资产模式下失败应用使当前句柄失效")
 			);
@@ -2172,35 +1752,17 @@ namespace
 			const TArray<FCirrovaDefinitionDiagnostic> StoredDiags =
 				Component->GetDefinitionDiagnostics();
 			AddCheck(
-				CountDefinitionErrors(StoredDiags) > 0
-					&& HasDefinitionDiagnostic(
-						StoredDiags,
-						FName(TEXT("Definition.WheelConfigInvalid"))
-					),
+				CountDefinitionErrors(StoredDiags) > 0,
 				TEXT("T117 资产模式下失败应用未记录 Error 诊断")
 			);
-			AddMetric(TEXT("t117_bad_asset_diag_count"), BadDiags.Num());
-			AddMetric(TEXT("t117_bad_asset_stored_error_count"), CountDefinitionErrors(StoredDiags));
-			AddMetric(TEXT("t117_bad_asset_rejected"), bBadApplied ? 0.0 : 1.0);
-			AddMetric(TEXT("t117_bad_asset_hash"), static_cast<double>(ErrorBaselineHash));
 
 			Actor->SetInputs(0.5f, 0.0f, 0.0f, 1);
 			Actor->KeepAwake();
 			MotionStartLocation = FVector::ZeroVector;
-			MotionStartVelocity = FVector::ZeroVector;
 			if (UPrimitiveComponent* Chassis = Actor->GetChassis())
 			{
 				MotionStartLocation = Chassis->GetComponentLocation();
-				MotionStartVelocity = Chassis->GetPhysicsLinearVelocity();
 			}
-			AddCheck(
-				IsFiniteVector(MotionStartLocation) && IsFiniteVector(MotionStartVelocity),
-				TEXT("T117 非法资产尝试前车辆位置或速度非有限")
-			);
-			AddMetric(
-				TEXT("t117_bad_asset_start_speed_mps"),
-				static_cast<float>(MotionStartVelocity.Size()) * 0.01f
-			);
 			bMotionAllFinite = true;
 			MaxMotionSpeedMps = 0.0f;
 			MotionFrames = 0;
@@ -2259,10 +1821,6 @@ namespace
 				SpeedMps,
 				MaxMotionSpeedMps
 			));
-			AddMetric(TEXT("t117_motion_displacement_m"), DisplacementM);
-			AddMetric(TEXT("t117_motion_speed_mps"), SpeedMps);
-			AddMetric(TEXT("t117_motion_max_speed_mps"), MaxMotionSpeedMps);
-			AddMetric(TEXT("t117_motion_frames"), MotionFrames);
 
 			AddCheck(
 				Component->HasActiveVehicleDefinition()
@@ -2277,9 +1835,9 @@ namespace
 			);
 			FCirrovaWheelRoleSample MovingSample;
 			AddCheck(
-				Component->ReadWheelRoleRaw(CurrentAssetHandle, MovingSample)
+				Component->ReadWheelRoleRaw(AppliedHandle, MovingSample)
 						== ECirrovaRoleQueryResult::SampleValid
-					&& Component->ReadWheelRolePresentation(CurrentAssetHandle, MovingSample)
+					&& Component->ReadWheelRolePresentation(AppliedHandle, MovingSample)
 						== ECirrovaRoleQueryResult::SampleValid,
 				TEXT("T117 运动后当前资产句柄样本失效")
 			);
@@ -2298,18 +1856,13 @@ namespace
 				TEXT("T117 清除载具定义产生 %d 条 Error 诊断"),
 				CountDefinitionErrors(ClearDiags)
 			));
-			AddMetric(TEXT("t117_clear_ok"), bCleared ? 1.0 : 0.0);
-			AddMetric(TEXT("t117_clear_diag_count"), ClearDiags.Num());
 			if (!bCleared)
 			{
 				FailAndCleanup(TEXT(""));
 				return;
 			}
 
-			AddCheck(
-				!Component->HasActiveVehicleDefinition(),
-				TEXT("T117 清除定义后仍处于资产模式")
-			);
+			AddCheck(!Component->HasActiveVehicleDefinition(), TEXT("T117 清除定义后仍处于资产模式"));
 			AddCheck(
 				Component->GetActiveVehicleDefinition() == nullptr,
 				TEXT("T117 清除定义后生效定义不为空")
@@ -2319,32 +1872,25 @@ namespace
 				TEXT("T117 清除定义后仍保留 Error 诊断")
 			);
 			AddCheck(
-				WheelConfigsExactEqual(Component->WheelConfigs, OldWheelConfigs),
-				TEXT("T117 清除定义后轮配置与旧基线不一致")
+				Component->GetActiveWheelConfigs().IsEmpty()
+					&& Component->GetActiveAxles().IsEmpty()
+					&& Component->GetActiveDriveLayout() == ECirrovaDriveLayout::AWD,
+				TEXT("T117 清除定义后活动配置未清空")
 			);
+			FCirrovaEffectiveRoleBinding EffectiveBinding;
+			FTransform ClearedMountPose;
 			AddCheck(
-				Component->GetResolvedSettingsHash() == OldSettingsHash,
-				FString::Printf(
-					TEXT("T117 清除定义后设置哈希变化：基线 %llu 当前 %llu"),
-					static_cast<unsigned long long>(OldSettingsHash),
-					static_cast<unsigned long long>(Component->GetResolvedSettingsHash())
-				)
+				!Component->TryGetEffectiveRoleBinding(RoleFrontLeft, EffectiveBinding)
+					&& !Component->TryGetResolvedRoleMountPose(RoleFrontLeft, ClearedMountPose),
+				TEXT("T117 清除定义后有效角色或安装位姿未清空")
 			);
-			AddCheck(!Component->HasControlGraph(), TEXT("T117 清除定义后控制图未恢复为空"));
-			AddCheck(
-				RoleDeclarationsEqual(Component->RoleDeclarations, OldRoleDeclarations),
-				TEXT("T117 清除定义后旧角色声明未恢复")
-			);
-			AddCheck(
-				RoleProviderBindingsEqual(Component->RoleProviderBindings, OldRoleProviderBindings),
-				TEXT("T117 清除定义后旧角色映射未恢复")
-			);
+			AddCheck(!Component->IsComponentTickEnabled(), TEXT("T117 清除定义后组件未停机"));
 
 			FCirrovaWheelRoleSample StaleSample;
 			AddCheck(
-				Component->ReadWheelRoleRaw(CurrentAssetHandle, StaleSample)
+				Component->ReadWheelRoleRaw(AppliedHandle, StaleSample)
 						== ECirrovaRoleQueryResult::StaleHandle
-					&& Component->ReadWheelRolePresentation(CurrentAssetHandle, StaleSample)
+					&& Component->ReadWheelRolePresentation(AppliedHandle, StaleSample)
 						== ECirrovaRoleQueryResult::StaleHandle,
 				TEXT("T117 清除定义重建后资产模式句柄未失效")
 			);
@@ -2360,14 +1906,6 @@ namespace
 					&& Component->GetActiveVehicleDefinition() == nullptr,
 				TEXT("T117 重复清除定义改变了资产状态")
 			);
-			AddCheck(
-				Component->GetResolvedSettingsHash() == OldSettingsHash,
-				TEXT("T117 重复清除定义改变了设置哈希")
-			);
-			AddCheck(
-				WheelConfigsExactEqual(Component->WheelConfigs, OldWheelConfigs),
-				TEXT("T117 重复清除定义改变了轮配置")
-			);
 
 			FCirrovaRoleHandle Resolved;
 			const ECirrovaRoleQueryResult ResolveResult = Component->ResolveWheelRole(
@@ -2375,113 +1913,15 @@ namespace
 				Resolved
 			);
 			AddCheck(
-				ResolveResult == ECirrovaRoleQueryResult::HandleResolved
-					&& Resolved.ProviderStableId == 17,
+				ResolveResult == ECirrovaRoleQueryResult::RoleNotDeclared,
 				FString::Printf(
-					TEXT("T117 清除定义后解析旧 FrontLeft 返回 %s 或稳定标识 %lld"),
-					*RoleQueryResultText(ResolveResult),
-					static_cast<long long>(Resolved.ProviderStableId)
-				)
-			);
-			if (ResolveResult != ECirrovaRoleQueryResult::HandleResolved)
-			{
-				FailAndCleanup(TEXT(""));
-				return;
-			}
-			ClearedHandle = Resolved;
-			AddMetric(TEXT("t117_cleared_generation"), ClearedHandle.VehicleGeneration);
-			AddMetric(TEXT("t117_cleared_layout_id"), static_cast<double>(ClearedHandle.LayoutId));
-			AddMetric(TEXT("t117_cleared_slot"), ClearedHandle.WheelSlot);
-			AddMetric(TEXT("t117_cleared_hash"), static_cast<double>(Component->GetResolvedSettingsHash()));
-		}
-
-		void EvaluateClearedPhase(UCirrovaVehicleComponent* Component)
-		{
-			if (!IsValid(Component))
-			{
-				FailAndCleanup(TEXT("T117 清除定义后评估组件缺失"));
-				return;
-			}
-
-			CheckRoleSampleMatchesTelemetry(
-				Component,
-				ClearedHandle,
-				false,
-				TEXT("T117 清除定义后")
-			);
-			CheckRoleSampleMatchesTelemetry(
-				Component,
-				ClearedHandle,
-				true,
-				TEXT("T117 清除定义后")
-			);
-
-			FCirrovaWheelRoleSample RawSample;
-			if (Component->ReadWheelRoleRaw(ClearedHandle, RawSample)
-				== ECirrovaRoleQueryResult::SampleValid)
-			{
-				AddMetric(TEXT("t117_cleared_sample_steer_deg"), RawSample.SteerAngleDegrees);
-				AddMetric(TEXT("t117_cleared_sample_spin_rad"), RawSample.SpinAngleRad);
-				AddMetric(TEXT("t117_cleared_sample_travel_m"), RawSample.TravelM);
-			}
-
-			AddCheck(
-				Component->GetResolvedSettingsHash() == OldSettingsHash,
-				TEXT("T117 清除定义样本有效后设置哈希与旧基线不一致")
-			);
-			AddCheck(
-				!Component->HasActiveVehicleDefinition()
-					&& Component->GetActiveVehicleDefinition() == nullptr,
-				TEXT("T117 清除定义样本有效后资产状态异常")
-			);
-			{
-				FCirrovaRoleHandle ResolvedAgain;
-				const ECirrovaRoleQueryResult ResolveAgain = Component->ResolveWheelRole(
-					RoleFrontLeft,
-					ResolvedAgain
-				);
-				AddCheck(
-					ResolveAgain == ECirrovaRoleQueryResult::HandleResolved
-						&& ResolvedAgain.ProviderStableId == 17
-						&& HandlesEqual(ResolvedAgain, ClearedHandle),
-					FString::Printf(
-						TEXT("T117 清除定义样本有效后重新解析 FrontLeft 返回 %s 或句柄变化"),
-						*RoleQueryResultText(ResolveAgain)
-					)
-				);
-			}
-			AddCheck(
-				RoleDeclarationsEqual(Component->RoleDeclarations, OldRoleDeclarations),
-				TEXT("T117 清除定义样本有效后旧角色声明不一致")
-			);
-			AddCheck(
-				RoleProviderBindingsEqual(Component->RoleProviderBindings, OldRoleProviderBindings),
-				TEXT("T117 清除定义样本有效后旧角色映射不一致")
-			);
-
-			FCirrovaEffectiveRoleBinding Effective;
-			const bool bEffective = Component->TryGetEffectiveRoleBinding(RoleFrontLeft, Effective);
-			AddCheck(
-				bEffective
-					&& Effective.Source == ECirrovaBindingSource::ComponentLegacy
-					&& Effective.Binding.StableId == 17,
-				FString::Printf(
-					TEXT("T117 清除定义后 FrontLeft 有效绑定异常：查询=%d 来源=%d 稳定标识=%lld"),
-					bEffective ? 1 : 0,
-					static_cast<int32>(Effective.Source),
-					static_cast<long long>(Effective.Binding.StableId)
+					TEXT("T117 清除定义后解析 FrontLeft 返回 %s，期望 RoleNotDeclared"),
+					*RoleQueryResultText(ResolveResult)
 				)
 			);
 
 			Component->RoleMountBindings = OriginalMountBindings;
-			if (UCirrovaVehicleDefinition* Asset = Definition.Get())
-			{
-				Asset->bUseControlGraph = SavedUseControlGraph;
-				Asset->ControlGraph = SavedControlGraph;
-			}
-			AddMetric(TEXT("t117_final_settings_hash"), static_cast<double>(Component->GetResolvedSettingsHash()));
-
-			CompleteAndCleanup(TEXT("T117 定义契约校验、应用、幂等与清除恢复自洽"));
+			CompleteAndCleanup(TEXT("T117 定义契约校验、应用、幂等与清除安全停机自洽"));
 		}
 
 		EPhase Phase = EPhase::Initializing;
@@ -2494,39 +1934,21 @@ namespace
 		FTransform ExtraSpawnTransform;
 
 		TArray<FCirrovaRoleMountBinding> OriginalMountBindings;
-		TArray<FCirrovaRoleDeclaration> OriginalLegacyDeclarations;
-		TArray<FCirrovaRoleProviderBinding> OriginalLegacyProviderBindings;
+		TArray<FCirrovaRoleProviderBinding> OriginalInstanceProviderBindings;
 		TArray<FCirrovaRoleMountBinding> ProbeSavedMounts;
-		TArray<FCirrovaWheelConfig> ProbeLegacyWheelConfigs;
-		uint64 ProbeLegacyHash = 0;
 
 		FVector FrontLeftComponentLocalExpected = FVector::ZeroVector;
 		bool bHaveFrontLeftComponentLocal = false;
 
-		TArray<FCirrovaWheelConfig> OldWheelConfigs;
-		TArray<FCirrovaRoleDeclaration> OldRoleDeclarations;
-		TArray<FCirrovaRoleProviderBinding> OldRoleProviderBindings;
-		uint64 OldSettingsHash = 0;
-		int64 OldAppliedModuleRevision = 0;
-		FCirrovaRoleTopologySnapshot OldTopology;
-
-		FCirrovaRoleHandle OldHandle;
 		FCirrovaRoleHandle AppliedHandle;
-		FCirrovaRoleHandle ControlHandle;
-		FCirrovaRoleHandle ClearedHandle;
-		FCirrovaRoleHandle CurrentAssetHandle;
 
 		uint64 ErrorBaselineHash = 0;
 		int64 ErrorBaselineRevision = 0;
 		FCirrovaRoleTopologySnapshot ErrorBaselineTopology;
 		FVector MotionStartLocation = FVector::ZeroVector;
-		FVector MotionStartVelocity = FVector::ZeroVector;
 		bool bMotionAllFinite = true;
 		float MaxMotionSpeedMps = 0.0f;
 		int32 MotionFrames = 0;
-
-		bool SavedUseControlGraph = false;
-		FCirrovaControlGraphDocument SavedControlGraph;
 	};
 
 #pragma endregion

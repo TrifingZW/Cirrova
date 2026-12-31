@@ -37,7 +37,7 @@ namespace
 			Setup.bUseNativeSuspension = false;
 			Setup.ChassisMassKg = CirrovaTestT30::MassKg;
 
-			FCirrovaModuleConfig Balloon;
+			FCirrovaTestModuleConfig Balloon;
 			Balloon.TypeId = TEXT("Balloon");
 			Balloon.LocalTransform = FTransform::Identity;
 			Balloon.Parameters.Add(TEXT("LiftN"), CirrovaTestT30::LiftN);
@@ -225,7 +225,7 @@ namespace
 			Setup.bUseNativeSuspension = false;
 			Setup.ChassisMassKg = CirrovaTestT31::MassKg;
 
-			FCirrovaModuleConfig Umbrella;
+			FCirrovaTestModuleConfig Umbrella;
 			Umbrella.TypeId = TEXT("Umbrella");
 			Umbrella.LocalTransform = FTransform::Identity;
 			Umbrella.Parameters.Add(TEXT("DragAreaM2"), CirrovaTestT31::DragAreaM2);

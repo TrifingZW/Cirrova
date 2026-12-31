@@ -140,7 +140,7 @@ static void TestGraphAndSignal()
 
 static void TestEngineAndDrivetrain()
 {
-	// Legacy linear torque decline
+	// Linear torque decline
 	FEngine Engine(100.0f, 100.0f, 1.0f);
 	CHECK_NEAR(Engine.Torque(1.0f, 0.0f), 100.0f, 1e-4);
 	CHECK_NEAR(Engine.Torque(1.0f, 50.0f), 50.0f, 1e-4);
@@ -187,7 +187,8 @@ static void TestEngineAndDrivetrain()
 		FGraph Graph;
 		auto Cockpit = Graph.AddNode(std::make_shared<FCockpitInput>());
 		auto EngineNode = Graph.AddNode(std::make_shared<FEngine>(100.0f, 100.0f, 1.0f));
-		auto Gearbox = Graph.AddNode(std::make_shared<FGearbox>(std::vector<float>{0.5f}, 1.0f));
+		auto Gearbox = Graph.AddNode(std::make_shared<FGearbox>(
+			std::vector<float>{0.5f}, std::vector<float>{}, 1.0f, 1.0f));
 		auto Wheel = Graph.AddNode(std::make_shared<FWheel>(1.0f, 5.0f, 0.3f));
 		auto CPorts = PortsOf(Graph, Cockpit);
 		auto EPorts = PortsOf(Graph, EngineNode);
@@ -209,7 +210,8 @@ static void TestEngineAndDrivetrain()
 		// Effective inertia: 1.0 + 0.2 + 2.0*0.25 = 1.7, wheel side 1.7/0.25 = 6.8
 		FGraph InertiaGraph;
 		auto E2 = InertiaGraph.AddNode(std::make_shared<FEngine>(100.0f, 100.0f, 1.0f));
-		auto G2 = InertiaGraph.AddNode(std::make_shared<FGearbox>(std::vector<float>{0.5f}, 0.2f));
+		auto G2 = InertiaGraph.AddNode(std::make_shared<FGearbox>(
+			std::vector<float>{0.5f}, std::vector<float>{}, 1.0f, 0.2f));
 		auto W2 = InertiaGraph.AddNode(std::make_shared<FWheel>(2.0f, 0.0f, 0.3f));
 		auto E2P = PortsOf(InertiaGraph, E2);
 		auto G2P = PortsOf(InertiaGraph, G2);
@@ -227,7 +229,8 @@ static void TestEngineAndDrivetrain()
 		FGraph NeutralGraph;
 		auto C3 = NeutralGraph.AddNode(std::make_shared<FCockpitInput>());
 		auto E3 = NeutralGraph.AddNode(std::make_shared<FEngine>(100.0f, 100.0f, 1.0f));
-		auto G3 = NeutralGraph.AddNode(std::make_shared<FGearbox>(std::vector<float>{0.5f}, 1.0f));
+		auto G3 = NeutralGraph.AddNode(std::make_shared<FGearbox>(
+			std::vector<float>{0.5f}, std::vector<float>{}, 1.0f, 1.0f));
 		auto W3 = NeutralGraph.AddNode(std::make_shared<FWheel>(1.0f, 5.0f, 0.3f));
 		auto C3P = PortsOf(NeutralGraph, C3);
 		auto E3P = PortsOf(NeutralGraph, E3);
@@ -1030,18 +1033,19 @@ static void TestMotorAndGearboxExtensions()
 		CHECK(GearCoupling(GearUnit, std::nanf("")).Kind == FRotationalCoupling::EKind::Disconnected);
 	}
 
-	// 旧构造保持前进齿比、无倒挡、主减速比 1
+	// 单前进挡：无倒挡、主减速比 1
 	{
-		auto Legacy = std::make_shared<FGearbox>(std::vector<float>{0.5f}, 1.0f);
-		CHECK(Legacy->ForwardGearCount() == 1);
-		CHECK(Legacy->ReverseGearCount() == 0);
-		CHECK_NEAR(Legacy->FinalDriveRatio(), 1.0f, 1e-6);
-		const FRotationalCoupling Forward = GearCoupling(Legacy, 1.0f);
+		auto SingleForwardGear = std::make_shared<FGearbox>(
+			std::vector<float>{0.5f}, std::vector<float>{}, 1.0f, 1.0f);
+		CHECK(SingleForwardGear->ForwardGearCount() == 1);
+		CHECK(SingleForwardGear->ReverseGearCount() == 0);
+		CHECK_NEAR(SingleForwardGear->FinalDriveRatio(), 1.0f, 1e-6);
+		const FRotationalCoupling Forward = GearCoupling(SingleForwardGear, 1.0f);
 		CHECK(Forward.Kind == FRotationalCoupling::EKind::Ratios);
 		if (Forward.Ratios.size() == 1) { CHECK_NEAR(Forward.Ratios[0].second, 0.5f, 1e-6); }
-		CHECK(GearCoupling(Legacy, -1.0f).Kind == FRotationalCoupling::EKind::Disconnected);
-		CHECK(GearCoupling(Legacy, 0.0f).Kind == FRotationalCoupling::EKind::Disconnected);
-		CHECK(GearCoupling(Legacy, 2.0f).Kind == FRotationalCoupling::EKind::Disconnected);
+		CHECK(GearCoupling(SingleForwardGear, -1.0f).Kind == FRotationalCoupling::EKind::Disconnected);
+		CHECK(GearCoupling(SingleForwardGear, 0.0f).Kind == FRotationalCoupling::EKind::Disconnected);
+		CHECK(GearCoupling(SingleForwardGear, 2.0f).Kind == FRotationalCoupling::EKind::Disconnected);
 	}
 
 	// 非法/零/非有限齿比不传播到耦合
@@ -1165,7 +1169,8 @@ static void TestMaxAngularVelocityClamp()
 		Limited->Inertia = 1.0f;
 		Limited->Limit = 5.0f;
 		auto DriverNode = Graph.AddNode(Driver);
-		auto GearNode = Graph.AddNode(std::make_shared<FGearbox>(std::vector<float>{0.5f}, 0.1f));
+		auto GearNode = Graph.AddNode(std::make_shared<FGearbox>(
+			std::vector<float>{0.5f}, std::vector<float>{}, 1.0f, 0.1f));
 		auto LimitedNode = Graph.AddNode(Limited);
 		auto DP = PortsOf(Graph, DriverNode);
 		auto GP = PortsOf(Graph, GearNode);
@@ -2009,10 +2014,10 @@ static void TestFrictionCombine()
 	};
 
 	// TireTimesGroundRoot 公式
-	FCirrovaFrictionCombineOutput Legacy = CombineFriction(ECirrovaFrictionCombine::TireTimesGroundRoot, In);
-	CHECK_NEAR(Legacy.LongitudinalCoefficient, 1.2f, 1e-6);
-	CHECK_NEAR(Legacy.LateralCoefficient, 1.2f, 1e-6);
-	CHECK_NEAR(Legacy.StaticScale, 1.0f, 1e-6);
+	FCirrovaFrictionCombineOutput GroundRootFormula = CombineFriction(ECirrovaFrictionCombine::TireTimesGroundRoot, In);
+	CHECK_NEAR(GroundRootFormula.LongitudinalCoefficient, 1.2f, 1e-6);
+	CHECK_NEAR(GroundRootFormula.LateralCoefficient, 1.2f, 1e-6);
+	CHECK_NEAR(GroundRootFormula.StaticScale, 1.0f, 1e-6);
 
 	FCirrovaFrictionCombineInput HardGround = In;
 	HardGround.GroundFriction = 4.0f;
@@ -2126,12 +2131,12 @@ static void TestFrictionCombine()
 	CHECK_NEAR(AvgClampOut.LongitudinalCoefficient, 2.0f, 1e-6);
 	CHECK_NEAR(AvgClampOut.LateralCoefficient, 2.0f, 1e-6);
 
-	FCirrovaFrictionCombineInput NonLegacyStatic = In;
-	NonLegacyStatic.GroundStaticFriction = 4.0f;
-	NonLegacyStatic.StaticScale = 1.2f;
-	NonLegacyStatic.TireLongitudinalCoefficient = 1.0f;
-	NonLegacyStatic.TireLateralCoefficient = 1.0f;
-	const FCirrovaFrictionCombineOutput MultiplyStaticOut = CombineFriction(ECirrovaFrictionCombine::Multiply, NonLegacyStatic);
+	FCirrovaFrictionCombineInput MultiplyStatic = In;
+	MultiplyStatic.GroundStaticFriction = 4.0f;
+	MultiplyStatic.StaticScale = 1.2f;
+	MultiplyStatic.TireLongitudinalCoefficient = 1.0f;
+	MultiplyStatic.TireLateralCoefficient = 1.0f;
+	const FCirrovaFrictionCombineOutput MultiplyStaticOut = CombineFriction(ECirrovaFrictionCombine::Multiply, MultiplyStatic);
 	CHECK_NEAR(MultiplyStaticOut.StaticScale, 1.2f * SqrtTwo, 1e-5);
 
 	// 自定义策略与输入清洗
@@ -2160,11 +2165,11 @@ static void TestFrictionCombine()
 	CHECK_NEAR(CustomOut.LateralCoefficient, 0.6f, 1e-6);
 	CHECK_NEAR(CustomOut.StaticScale, 1.5f, 1e-6);
 
-	const FCirrovaFrictionCombineOutput LegacyRef = CombineFriction(ECirrovaFrictionCombine::TireTimesGroundRoot, In);
+	const FCirrovaFrictionCombineOutput GroundRootRef = CombineFriction(ECirrovaFrictionCombine::TireTimesGroundRoot, In);
 	const FCirrovaFrictionCombineOutput CustomNullOut = CombineFriction(ECirrovaFrictionCombine::Custom, In, nullptr);
-	CHECK(CustomNullOut.LongitudinalCoefficient == LegacyRef.LongitudinalCoefficient);
-	CHECK(CustomNullOut.LateralCoefficient == LegacyRef.LateralCoefficient);
-	CHECK(CustomNullOut.StaticScale == LegacyRef.StaticScale);
+	CHECK(CustomNullOut.LongitudinalCoefficient == GroundRootRef.LongitudinalCoefficient);
+	CHECK(CustomNullOut.LateralCoefficient == GroundRootRef.LateralCoefficient);
+	CHECK(CustomNullOut.StaticScale == GroundRootRef.StaticScale);
 
 	FFrictionCombineTestPolicy Partial;
 	Partial.Output.LongitudinalCoefficient = std::nanf("");
@@ -2175,18 +2180,18 @@ static void TestFrictionCombine()
 	CHECK_NEAR(PartialOut.LateralCoefficient, 0.5f, 1e-6);
 	CHECK_NEAR(PartialOut.StaticScale, 1.0f, 1e-6);
 
-	FCirrovaFrictionCombineInput LegacyHigh = In;
-	LegacyHigh.GroundStaticFriction = 4.0f;
-	LegacyHigh.StaticScale = 1.1f;
-	const FCirrovaFrictionCombineOutput LegacyHighOut = CombineFriction(ECirrovaFrictionCombine::TireTimesGroundRoot, LegacyHigh);
+	FCirrovaFrictionCombineInput HighStatic = In;
+	HighStatic.GroundStaticFriction = 4.0f;
+	HighStatic.StaticScale = 1.1f;
+	const FCirrovaFrictionCombineOutput HighStaticOut = CombineFriction(ECirrovaFrictionCombine::TireTimesGroundRoot, HighStatic);
 	FFrictionCombineTestPolicy AllBad;
 	AllBad.Output.LongitudinalCoefficient = std::nanf("");
 	AllBad.Output.LateralCoefficient = std::numeric_limits<float>::infinity();
 	AllBad.Output.StaticScale = std::nanf("");
-	const FCirrovaFrictionCombineOutput AllBadOut = CombineFriction(ECirrovaFrictionCombine::Custom, LegacyHigh, &AllBad);
-	CHECK_NEAR(AllBadOut.LongitudinalCoefficient, LegacyHighOut.LongitudinalCoefficient, 1e-6);
-	CHECK_NEAR(AllBadOut.LateralCoefficient, LegacyHighOut.LateralCoefficient, 1e-6);
-	CHECK_NEAR(AllBadOut.StaticScale, LegacyHighOut.StaticScale, 1e-6);
+	const FCirrovaFrictionCombineOutput AllBadOut = CombineFriction(ECirrovaFrictionCombine::Custom, HighStatic, &AllBad);
+	CHECK_NEAR(AllBadOut.LongitudinalCoefficient, HighStaticOut.LongitudinalCoefficient, 1e-6);
+	CHECK_NEAR(AllBadOut.LateralCoefficient, HighStaticOut.LateralCoefficient, 1e-6);
+	CHECK_NEAR(AllBadOut.StaticScale, HighStaticOut.StaticScale, 1e-6);
 
 	FFrictionCombineTestPolicy ClampingPolicy;
 	ClampingPolicy.Output.LongitudinalCoefficient = -3.0f;
@@ -3788,7 +3793,8 @@ static FGearStepOutcome RunGearScenario(const bool bImplicit)
 	FGearStepOutcome Outcome;
 	FGraph Graph;
 	auto EngineNode = Graph.AddNode(std::make_shared<FEngine>(100.0f, 100.0f, 1.0f));
-	auto Gearbox = Graph.AddNode(std::make_shared<FGearbox>(std::vector<float>{0.5f}, 0.2f));
+	auto Gearbox = Graph.AddNode(std::make_shared<FGearbox>(
+		std::vector<float>{0.5f}, std::vector<float>{}, 1.0f, 0.2f));
 	auto Wheel = Graph.AddNode(std::make_shared<FWheel>(2.0f, 0.0f, 0.3f));
 	auto EP = PortsOf(Graph, EngineNode);
 	auto GP = PortsOf(Graph, Gearbox);

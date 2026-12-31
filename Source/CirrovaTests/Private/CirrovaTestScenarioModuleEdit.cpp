@@ -6,12 +6,12 @@ namespace
 	constexpr double Accel = 6.0;
 	constexpr float BurnSeconds = 1.5f;
 
-	FCirrovaModuleConfig Thruster(int64 Id, FName Channel, FRotator Rotation)
+	FCirrovaTestModuleConfig Thruster(int64 Id, FName Channel, FRotator Rotation)
 	{
-		FCirrovaModuleConfig Config;
+		FCirrovaTestModuleConfig Config;
 		Config.TypeId = TEXT("Thruster");
 		Config.StableId = Id;
-		Config.TriggerChannel = Channel;
+		Config.Channel = Channel;
 		Config.LocalTransform.SetRotation(Rotation.Quaternion());
 		Config.Parameters.Add(TEXT("ThrustN"), 6000.0f);
 		return Config;
@@ -28,7 +28,7 @@ namespace
 		double PhaseStart = 0, WindowStart = 0, StartVz = 0, RemovalVx = 0;
 		FVector WindowVelocity = FVector::ZeroVector;
 		int32 Samples = 0;
-		FCirrovaModuleConfig PrivateSide, PrivateOpposite, NamedSide, Forward, Rocket;
+		FCirrovaTestModuleConfig PrivateSide, PrivateOpposite, NamedSide, Forward, Rocket;
 
 		void OnBegin(FCirrovaTestHarness& Harness) override
 		{
@@ -51,20 +51,23 @@ namespace
 			Rig->ZeroMotion();
 		}
 
-		bool Apply(UCirrovaVehicleComponent& Vehicle, const TArray<FCirrovaModuleConfig>& Candidate)
+		bool Apply(UCirrovaVehicleComponent& Vehicle, const TArray<FCirrovaTestModuleConfig>& Candidate)
 		{
 			FString Error;
-			if (Vehicle.TrySetModules(Candidate, Error)) { return true; }
+			if (Vehicle.TrySetModuleGraph(MakeModuleGraphFromConfigs(Candidate), Error)) { return true; }
 			Fail(TEXT("Valid edit rejected: ") + Error);
 			return false;
 		}
 
-		void ExpectRejection(UCirrovaVehicleComponent& Vehicle, const FCirrovaModuleConfig& Bad, const TCHAR* Label)
+		void ExpectRejection(UCirrovaVehicleComponent& Vehicle, const FCirrovaTestModuleConfig& Bad, const TCHAR* Label)
 		{
 			FString Error;
-			const bool bAccepted = Vehicle.TrySetModules({NamedSide, Bad}, Error);
+			const bool bAccepted = Vehicle.TrySetModuleGraph(
+				MakeModuleGraphFromConfigs({NamedSide, Bad}),
+				Error
+			);
 			AddCheck(!bAccepted && !Error.IsEmpty(), FString::Printf(TEXT("%s: expected false and a reason"), Label));
-			AddCheck(!Vehicle.SetTriggerChannel(Bad.TriggerChannel, true), TEXT("Rejected channel became addressable"));
+			AddCheck(!Vehicle.SetTriggerChannel(Bad.Channel, true), TEXT("Rejected channel became addressable"));
 		}
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override
@@ -119,7 +122,7 @@ namespace
 				// share a new, initially low channel. Boost moves to a different +Y effector.
 				RemovalVx = V.X;
 				Forward.StableId = 50;
-				Forward.TriggerChannel = Rocket.TriggerChannel = TEXT("Cold");
+				Forward.Channel = Rocket.Channel = TEXT("Cold");
 				if (!Apply(Vehicle, {PrivateOpposite, NamedSide, Forward, PrivateSide, Rocket})) { return; }
 				AddCheck(!Vehicle.SetTriggerChannel(TEXT("Launch"), true), TEXT("Removed Launch still resolves"));
 				Phase = EPhase::Rewired;
@@ -128,12 +131,12 @@ namespace
 				CheckMotion(TEXT("rewired"), FVector(0, 2 * Accel, 0));
 				AddCheck(FMath::Abs(V.X - RemovalVx) < 0.6, TEXT("Removed thruster did not promptly coast at its attained speed"));
 				CheckBurn();
-				Forward.TriggerChannel = Rocket.TriggerChannel = TEXT("Hot");
+				Forward.Channel = Rocket.Channel = TEXT("Hot");
 				if (!Apply(Vehicle, {Rocket, Forward, NamedSide, PrivateSide, PrivateOpposite})) { return; }
 				AddCheck(Vehicle.SetTriggerChannel(TEXT("Hot"), true), TEXT("New Hot channel unavailable on return"));
 				{
-					FCirrovaModuleConfig Bad = NamedSide;
-					Bad.TriggerChannel = TEXT("Rejected");
+					FCirrovaTestModuleConfig Bad = NamedSide;
+					Bad.Channel = TEXT("Rejected");
 					ExpectRejection(Vehicle, Bad, TEXT("duplicate StableId"));
 					Bad.StableId = 99;
 					Bad.TypeId = TEXT("T28UnknownType");

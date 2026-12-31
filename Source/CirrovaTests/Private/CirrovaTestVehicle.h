@@ -2,12 +2,77 @@
 
 #include "CoreMinimal.h"
 #include "CirrovaVehicleComponent.h"
+#include "CirrovaModuleGraphDocument.h"
 #include "Components/BoxComponent.h"
 #include "GameFramework/Actor.h"
 #include "PhysicsEngine/ClusterUnionComponent.h"
 #include "CirrovaTestVehicle.generated.h"
 
 class UBoxComponent;
+class UCirrovaVehicleDefinition;
+
+/** 测试模块配置：与运行时配置相同，并附带测试夹具的命名触发通道。 */
+USTRUCT()
+struct FCirrovaTestModuleConfig
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FName TypeId = NAME_None;
+
+	UPROPERTY()
+	int64 StableId = 0;
+
+	UPROPERTY()
+	FName Channel = NAME_None;
+
+	UPROPERTY()
+	bool bEnabled = true;
+
+	UPROPERTY()
+	FTransform LocalTransform = FTransform::Identity;
+
+	UPROPERTY()
+	TMap<FName, FCirrovaParameterValue> Parameters;
+
+	float GetParameter(const FName Key, const float Default) const
+	{
+		const FCirrovaParameterValue* Value = Parameters.Find(Key);
+		if (!Value) { return Default; }
+		const float Numeric = Value->GetNumeric(Default);
+		return FMath::IsFinite(Numeric) ? Numeric : Default;
+	}
+
+	FCirrovaModuleConfig ToConfig() const
+	{
+		FCirrovaModuleConfig Config;
+		Config.TypeId = TypeId;
+		Config.StableId = StableId;
+		Config.bEnabled = bEnabled;
+		Config.LocalTransform = LocalTransform;
+		Config.Parameters = Parameters;
+		return Config;
+	}
+};
+
+/** 把模块配置列表转为显式模块图文档；保留正数 StableId，通道相同的配置共享一个控制源。 */
+FCirrovaModuleGraphDocument MakeModuleGraphFromConfigs(
+	const TArray<FCirrovaTestModuleConfig>& Configs,
+	int64 AssemblyId = 1
+);
+
+/** 物理回归夹具的测试预设配置：轮/轴/驱动布局与角色映射。 */
+struct FCirrovaTestPresetConfig
+{
+	TArray<FCirrovaWheelConfig> WheelConfigs;
+	TArray<FCirrovaAxleConfig> Axles;
+	ECirrovaDriveLayout DriveLayout = ECirrovaDriveLayout::AWD;
+	TArray<FCirrovaRoleDeclaration> RoleDeclarations;
+	TArray<FCirrovaRoleProviderBinding> RoleProviderBindings;
+};
+
+/** 按当前轮配置填充默认车轮角色声明与提供者绑定。 */
+void FillDefaultTestPresetRoles(FCirrovaTestPresetConfig& Config);
 
 /**
  * 测试用 Cluster Union 物理根组件。
@@ -65,7 +130,14 @@ struct FCirrovaTestVehicleSetup
 	float TorqueVectoringStrength = 300.0f;
 	// 测试用 Cluster Union 物理根（复合底盘：UClusterUnionComponent 根 + 盒体子件）。
 	bool bUseClusterUnionRoot = false;
-	TArray<FCirrovaModuleConfig> Modules;
+	// 预设轮配置；为空时使用默认四轮（StableId 0..3，前两轮可转向）。
+	TArray<FCirrovaWheelConfig> WheelConfigs;
+	// 预设轴配置；为空时交由预设推导。
+	TArray<FCirrovaAxleConfig> Axles;
+	// 运行时模块图模块配置；在组件 BeginPlay 后提交。
+	TArray<FCirrovaTestModuleConfig> Modules;
+	// 在预设配置写入组件前自定义测试预设配置。
+	TFunction<void(FCirrovaTestPresetConfig&)> CustomizeDefinition;
 	// 扩展设置。
 	int32 ActiveProbeInterval = 1;
 	int32 InactiveProbeInterval = 1;
@@ -98,11 +170,14 @@ public:
 	ACirrovaTestVehicle();
 
 	virtual void PostInitializeComponents() override;
+	virtual void BeginPlay() override;
 
 	// 在 FinishSpawning 前写入装配参数。
 	void Configure(const FCirrovaTestVehicleSetup& InSetup);
 
 	UCirrovaVehicleComponent* GetVehicleComponent() const { return Vehicle.Get(); }
+	// 物理回归夹具不创建定义资产。
+	UCirrovaVehicleDefinition* GetTestDefinition() const { return nullptr; }
 	// 当前活动根图元：Cluster Union 模式下返回集群根，默认返回盒形底盘。
 	UPrimitiveComponent* GetChassis() const;
 	bool UsesClusterUnionRoot() const { return bUseClusterUnionRoot && ClusterRoot != nullptr; }
@@ -169,6 +244,12 @@ private:
 	ECirrovaDriveLayout DriveLayout = ECirrovaDriveLayout::AWD;
 
 	UPROPERTY()
+	TArray<FCirrovaWheelConfig> WheelConfigs;
+
+	UPROPERTY()
+	TArray<FCirrovaAxleConfig> Axles;
+
+	UPROPERTY()
 	ECirrovaWheelProbeMode ProbeMode = ECirrovaWheelProbeMode::Cylinder;
 
 	UPROPERTY()
@@ -232,7 +313,7 @@ private:
 	float TorqueVectoringStrength = 300.0f;
 
 	UPROPERTY()
-	TArray<FCirrovaModuleConfig> Modules;
+	TArray<FCirrovaTestModuleConfig> Modules;
 
 	UPROPERTY()
 	int32 ActiveProbeInterval = 1;
@@ -270,5 +351,6 @@ private:
 	UPROPERTY()
 	FCirrovaLeanAssistConfig LeanAssist;
 
+	TFunction<void(FCirrovaTestPresetConfig&)> CustomizeDefinition;
 	TFunction<void(UCirrovaVehicleComponent&)> CustomizeComponent;
 };

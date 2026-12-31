@@ -151,7 +151,8 @@ namespace CirrovaTestDefinition
 	FCirrovaWheelConfig MakeDefaultWheelConfig(int32 StableId, bool bSteerable);
 
 	// 构造默认轮式定义资产；返回裸指针，由调用方通过 TStrongObjectPtr 或外层 Actor 保活。
-	UCirrovaVehicleDefinition* CreateDefaultDefinition(UObject* Outer, int32 StableIdBase = 17);
+	// 车轮 StableId 为 StableIdBase + Index + 1，默认 16 对应 17..20。
+	UCirrovaVehicleDefinition* CreateDefaultDefinition(UObject* Outer, int32 StableIdBase = 16);
 
 	// 显式底盘局部安装绑定。
 	FCirrovaRoleMountBinding MakeExplicitMountBinding(FName RoleName, const FVector& LocalLocationCm);

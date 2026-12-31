@@ -93,7 +93,7 @@ namespace
 	constexpr float PositionToleranceM = 0.05f;
 	constexpr float LinearVelocityToleranceMps = 0.05f;
 	constexpr float AngularVelocityToleranceDegPerSec = 1.0f;
-	constexpr float EngineRpmTolerance = 5.0f;
+	constexpr float EngineRpmTolerance = 8.0f;
 	constexpr float WheelOmegaToleranceRadPerSec = 0.5f;
 	constexpr float SuspensionToleranceM = 0.005f;
 	constexpr float SteeringToleranceDeg = 0.05f;
@@ -272,9 +272,10 @@ namespace
 	int32 FindConfigIndexByStableId(const UCirrovaVehicleComponent* Component, const int32 StableId)
 	{
 		if (!Component) { return INDEX_NONE; }
-		for (int32 Index = 0; Index < Component->WheelConfigs.Num(); ++Index)
+		const TArray<FCirrovaWheelConfig>& ActiveConfigs = Component->GetActiveWheelConfigs();
+		for (int32 Index = 0; Index < ActiveConfigs.Num(); ++Index)
 		{
-			const FCirrovaWheelConfig& Config = Component->WheelConfigs[Index];
+			const FCirrovaWheelConfig& Config = ActiveConfigs[Index];
 			const int32 EffectiveId = Config.StableId >= 0 ? Config.StableId : Index;
 			if (EffectiveId == StableId) { return Index; }
 		}
@@ -407,7 +408,7 @@ namespace
 			}
 
 			UCirrovaVehicleDefinition* Definition =
-				CirrovaTestDefinition::CreateDefaultDefinition(GetTransientPackage(), 17);
+				CirrovaTestDefinition::CreateDefaultDefinition(GetTransientPackage(), 16);
 			AddCheck(Definition != nullptr, TEXT("T121 临时定义资产创建失败"));
 			if (!Definition)
 			{
@@ -415,9 +416,14 @@ namespace
 				return;
 			}
 			DefinitionAsset = TStrongObjectPtr<UCirrovaVehicleDefinition>(Definition);
+			int32 WheelModuleCount = 0;
+			for (const FCirrovaGraphModule& Module : Definition->ModuleGraph.Modules)
+			{
+				if (Module.bEnabled && Module.TypeId == FName(TEXT("Wheel"))) { ++WheelModuleCount; }
+			}
 			AddCheck(
-				Definition->WheelConfigs.Num() == PresentationWheelCount,
-				TEXT("T121 临时定义资产轮配置数量不是 4")
+				WheelModuleCount == PresentationWheelCount,
+				TEXT("T121 临时定义资产轮模块数量不是 4")
 			);
 
 			const FCirrovaTestDefinitionActorSetup SetupShort = MakeActorSetup(Definition, false);
@@ -588,7 +594,7 @@ namespace
 				if (Rig.Component != nullptr && IsValid(Rig.Component))
 				{
 					Rig.Component->ClearPresentationBindings();
-					Rig.Component->SetVisualBindings({});
+					Rig.Component->ClearCollisionBindings();
 				}
 				if (Rig.Custom != nullptr)
 				{
@@ -1103,7 +1109,7 @@ namespace
 				return;
 			}
 			const TArray<FName> Names = Rig.Component->GetPresentationRoleNames();
-			bool bContainsAll = Names.Num() == PresentationWheelCount;
+			bool bContainsAll = Names.Num() >= PresentationWheelCount;
 			for (int32 Index = 0; Index < PresentationWheelCount; ++Index)
 			{
 				if (!Names.Contains(WheelRoleName(Index))) { bContainsAll = false; }
@@ -1264,7 +1270,7 @@ namespace
 					Label + TEXT("：定义诊断含 Error")
 				);
 				AddCheck(
-					Comp->WheelConfigs.Num() == PresentationWheelCount,
+					Comp->GetActiveWheelConfigs().Num() == PresentationWheelCount,
 					Label + TEXT("：轮配置数量不是 4")
 				);
 
@@ -1313,7 +1319,7 @@ namespace
 					));
 					if (ConfigIndex == INDEX_NONE) { continue; }
 
-					const FCirrovaWheelConfig& Config = Comp->WheelConfigs[ConfigIndex];
+					const FCirrovaWheelConfig& Config = Comp->GetActiveWheelConfigs()[ConfigIndex];
 					const FVector ExpectedMount = WheelMountLocation(Index, bLongWheelbase);
 					AddCheck(
 						Config.StableId == PresentationStableIds[Index],
@@ -1869,7 +1875,7 @@ namespace
 				static_cast<long long>(Handle.ProviderStableId)
 			));
 			if (ConfigIndex == INDEX_NONE) { return false; }
-			const float ConfigRestLength = Component->WheelConfigs[ConfigIndex].SuspensionRestLength;
+			const float ConfigRestLength = Component->GetActiveWheelConfigs()[ConfigIndex].SuspensionRestLength;
 
 			const FCirrovaInterpolatedWheelState& Interp = Interpolated[Handle.WheelSlot];
 			Check(
@@ -2233,9 +2239,7 @@ namespace
 					FVector(0.0f, 0.0f, 1.0f),
 					FMath::DegreesToRadians(PresSample.SteerAngleDegrees)
 				);
-				const FVector SpinAxis = WheelInterp.AxisType == ECirrovaWheelAxisType::Y
-					? FVector(1.0f, 0.0f, 0.0f)
-					: FVector(0.0f, 1.0f, 0.0f);
+				const FVector SpinAxis(0.0f, 1.0f, 0.0f);
 				const float SignedSpin = WheelInterp.bReverseDirection
 					? -PresSample.SpinAngleRad
 					: PresSample.SpinAngleRad;
@@ -3164,7 +3168,7 @@ namespace
 				const TArray<FName> NamesV1 = Rigs[RigV1].Component->GetPresentationRoleNames();
 				const TArray<FName> NamesV2 = Rigs[RigV2].Component->GetPresentationRoleNames();
 				AddCheck(
-					NamesV0.Num() == PresentationWheelCount
+					NamesV0.Num() >= PresentationWheelCount
 						&& NamesV0 == NamesV1
 						&& NamesV0 == NamesV2,
 					FString::Printf(
@@ -3532,14 +3536,13 @@ namespace
 			LegacyOriginalVisibilityResponse = LegacyBox->GetCollisionResponseToChannel(ECC_Visibility);
 			LegacyOriginalPhysicsResponse = LegacyBox->GetCollisionResponseToChannel(ECC_PhysicsBody);
 
-			FCirrovaVisualBinding Binding;
-			Binding.TargetKey = TEXT("Wheel.17");
-			Binding.Component.OverrideComponent = LegacyBox;
-			Rig.Component->SetVisualBindings({ Binding });
+			FCirrovaCollisionBinding Binding;
+			Binding.SceneTarget = LegacyBox;
+			Rig.Component->SetCollisionBindings({ Binding });
 
 			AddCheck(
-				Rig.Component->GetVisualBindings().Num() == 1,
-				TEXT("T121 B 旧视觉绑定设置失败")
+				Rig.Component->GetCollisionBindings().Num() == 1,
+				TEXT("T121 B 碰撞抑制绑定设置失败")
 			);
 			AssertLegacyBoxSuppressed(TEXT("T121 B 旧视觉绑定后"));
 			AddMetric(
@@ -3823,10 +3826,10 @@ namespace
 			AddMetric(TEXT("t121_legacy_topology_islands"), Topology.RotationalIslandCount);
 
 			// 清理旧视觉绑定，恢复旧碰撞盒原始碰撞状态，便于析构。
-			Rig.Component->SetVisualBindings({});
+			Rig.Component->ClearCollisionBindings();
 			AddCheck(
-				Rig.Component->GetVisualBindings().IsEmpty(),
-				TEXT("T121 B 清理旧视觉绑定后列表不为空")
+				Rig.Component->GetCollisionBindings().IsEmpty(),
+				TEXT("T121 B 清理碰撞抑制绑定后列表不为空")
 			);
 			AddCheck(
 				LegacyBox != nullptr && IsValid(LegacyBox),

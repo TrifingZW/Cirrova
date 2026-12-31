@@ -694,10 +694,10 @@ namespace
 
 			if (StageIndex == 0)
 			{
-				AddCheck(!Component->HasActiveVehicleDefinition(),
-					TEXT("T147 legacy_no_asset unexpectedly has active definition"));
+				AddCheck(Component->HasActiveVehicleDefinition(),
+					TEXT("T147 baseline stage did not have active definition"));
 				AddCheck(InstanceCount == 0 && SubscriptionCount == 0,
-					TEXT("T147 legacy_no_asset unexpectedly has gameplay behaviors"));
+					TEXT("T147 baseline stage unexpectedly has gameplay behaviors"));
 				AddCheck(Plan.Observations.Num() > 0,
 					TEXT("T147 legacy_no_asset applied plan has no observations"));
 				LastPlanObservations = Plan.Observations.Num();

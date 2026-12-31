@@ -18,8 +18,6 @@ namespace
 	constexpr double T34WindowSeconds = 0.45;
 	constexpr double T34SignalAccelTolerance = 1.5;
 	constexpr double T34LateralAccelTolerance = 0.5;
-	constexpr double T34ShaftMinDeltaV = 0.3;
-	constexpr double T34RpmMargin = 1.0;
 
 	constexpr uint32 T34EffectorMask =
 		1u << static_cast<uint32>(CirrovaContainer::EExecutionClass::Effector);
@@ -35,10 +33,9 @@ namespace
 
 	constexpr int64 T34LoadedAssemblyId = 3402;
 	constexpr int64 T34FreeAssemblyId = 3403;
-	constexpr int64 T34ShaftAnchorId = 5101;
+	constexpr int64 T34ShaftSourceId = 5101;
 	constexpr int64 T34ShaftModuleId = 5102;
 	constexpr int64 T34ShaftEdgeId = 5103;
-	const FName T34ShaftAnchorName(TEXT("Pto1"));
 
 	constexpr int64 T34RejectSourceId = 5201;
 	constexpr int64 T34RejectTriggerEdgeId = 5203;
@@ -46,7 +43,6 @@ namespace
 	FCirrovaModuleGraphDocument MakeT34SignalDocument()
 	{
 		FCirrovaModuleGraphDocument Doc;
-		Doc.SchemaVersion = CirrovaModuleGraph::SchemaVersion;
 		Doc.AssemblyId = T34SignalAssemblyId;
 
 		FCirrovaGraphSource& Source = Doc.Sources.AddDefaulted_GetRef();
@@ -56,7 +52,6 @@ namespace
 		FCirrovaGraphModule& Module = Doc.Modules.AddDefaulted_GetRef();
 		Module.StableId = T34SignalModuleId;
 		Module.TypeId = FName(TEXT("Propeller"));
-		Module.TypeVersion = CirrovaModuleGraph::EffectorTypeVersion;
 		Module.LocalTransform = FTransform::Identity;
 		Module.Parameters.Add(FName(TEXT("ThrustN")), T34SignalThrustN);
 		Module.Parameters.Add(FName(TEXT("MaxThrustN")), 0.0f);
@@ -66,24 +61,24 @@ namespace
 		Edge.Source.NodeId = T34SignalSourceId;
 		Edge.Source.Port = CirrovaModuleGraph::SourcePort;
 		Edge.Target.NodeId = T34SignalModuleId;
-		Edge.Target.Port = CirrovaModuleGraph::SinkPort;
+		Edge.Target.Port = FName(TEXT("Trigger"));
 		return Doc;
 	}
 
 	FCirrovaModuleGraphDocument MakeT34ShaftDocument(const int64 AssemblyId, const float LoadCoefficient)
 	{
 		FCirrovaModuleGraphDocument Doc;
-		Doc.SchemaVersion = CirrovaModuleGraph::SchemaVersion;
 		Doc.AssemblyId = AssemblyId;
 
-		FCirrovaGraphAnchor& Anchor = Doc.Anchors.AddDefaulted_GetRef();
-		Anchor.StableId = T34ShaftAnchorId;
-		Anchor.Anchor = T34ShaftAnchorName;
+		FCirrovaGraphModule& Source = Doc.Modules.AddDefaulted_GetRef();
+		Source.StableId = T34ShaftSourceId;
+		Source.TypeId = FName(TEXT("Propeller"));
+		Source.LocalTransform = FTransform::Identity;
+		Source.Parameters.Add(FName(TEXT("ThrustN")), 0.0f);
 
 		FCirrovaGraphModule& Module = Doc.Modules.AddDefaulted_GetRef();
 		Module.StableId = T34ShaftModuleId;
 		Module.TypeId = FName(TEXT("Propeller"));
-		Module.TypeVersion = CirrovaModuleGraph::EffectorTypeVersion;
 		Module.LocalTransform = FTransform::Identity;
 		Module.Parameters.Add(FName(TEXT("MaxThrustN")), T34ShaftMaxThrustN);
 		Module.Parameters.Add(FName(TEXT("ReferenceOmegaRadPerSec")), T34ReferenceOmegaRadPerSec);
@@ -92,14 +87,14 @@ namespace
 
 		FCirrovaGraphEdge& Edge = Doc.Edges.AddDefaulted_GetRef();
 		Edge.StableId = T34ShaftEdgeId;
-		Edge.Source.NodeId = T34ShaftAnchorId;
-		Edge.Source.Port = CirrovaModuleGraph::ShaftPort;
+		Edge.Source.NodeId = T34ShaftSourceId;
+		Edge.Source.Port = FName(TEXT("Shaft"));
 		Edge.Target.NodeId = T34ShaftModuleId;
-		Edge.Target.Port = CirrovaModuleGraph::ShaftPort;
+		Edge.Target.Port = FName(TEXT("Shaft"));
 		return Doc;
 	}
 
-	/** Propeller shaft/signal dual mode, PTO anchors, mode exclusion, rejection and JSON anchors. */
+	/** Propeller shaft/signal dual mode, module-to-module shaft source, mode exclusion, rejection and JSON round trip. */
 	class FT34PropellerScenario final : public FCirrovaTestScenario
 	{
 	public:
@@ -201,6 +196,7 @@ namespace
 			}
 
 			AddCheck(Signal.SetTriggerChannel(T34SignalChannel, true), TEXT("Signal channel T34Signal missing"));
+			Signal.SetInputAxis1D(T34SignalChannel, 1.0f);
 			LoadedRig->SetInputs(1.0f, 0.0f, 0.0f, 1);
 			FreeRig->SetInputs(1.0f, 0.0f, 0.0f, 1);
 
@@ -246,7 +242,7 @@ namespace
 			TriggerEdge.Source.NodeId = T34RejectSourceId;
 			TriggerEdge.Source.Port = CirrovaModuleGraph::SourcePort;
 			TriggerEdge.Target.NodeId = T34ShaftModuleId;
-			TriggerEdge.Target.Port = CirrovaModuleGraph::SinkPort;
+			TriggerEdge.Target.Port = FName(TEXT("Trigger"));
 
 			FString DocError;
 			const bool bDualPortDocValid = BothPorts.Validate(DocError);
@@ -261,22 +257,22 @@ namespace
 			CheckMode(Loaded, TEXT("shaft after dual-port rejection"), TEXT("rejected_dual"),
 				T34ShaftModuleId, 1, T34ShaftMask);
 
-			FCirrovaModuleGraphDocument BogusAnchor = LoadedGraph;
-			AddCheck(BogusAnchor.Anchors.Num() == 1, TEXT("Shaft template has no anchor"));
-			if (BogusAnchor.Anchors.Num() == 1)
+			FCirrovaModuleGraphDocument BogusSource = LoadedGraph;
+			AddCheck(BogusSource.Modules.Num() == 2, TEXT("Shaft template has no source module"));
+			if (BogusSource.Modules.Num() == 2)
 			{
-				BogusAnchor.Anchors[0].Anchor = FName(TEXT("BogusPto"));
-				FString AnchorDocError;
-				const bool bBogusAnchorDocValid = BogusAnchor.Validate(AnchorDocError);
-				AddCheck(bBogusAnchorDocValid,
-					TEXT("Unknown-anchor candidate failed document validation: ") + AnchorDocError);
-				FString AnchorError;
-				const bool bBogusAccepted = Loaded.TrySetModuleGraph(BogusAnchor, AnchorError);
-				AddCheck(!bBogusAccepted && !AnchorError.IsEmpty(),
-					TEXT("Unknown anchor BogusPto was accepted"));
+				BogusSource.Modules[0].TypeId = FName(TEXT("T34UnknownType"));
+				FString SourceDocError;
+				const bool bBogusSourceDocValid = BogusSource.Validate(SourceDocError);
+				AddCheck(!bBogusSourceDocValid && !SourceDocError.IsEmpty(),
+					TEXT("Unknown shaft source type passed document validation"));
+				FString SourceError;
+				const bool bBogusAccepted = Loaded.TrySetModuleGraph(BogusSource, SourceError);
+				AddCheck(!bBogusAccepted && !SourceError.IsEmpty(),
+					TEXT("Unknown shaft source type was accepted"));
 				AddCheck(Loaded.GetAppliedModuleRevision() == RevisionBefore,
-					TEXT("Rejected unknown anchor changed the applied revision"));
-				CheckMode(Loaded, TEXT("shaft after unknown-anchor rejection"), TEXT("rejected_anchor"),
+					TEXT("Rejected unknown shaft source changed the applied revision"));
+				CheckMode(Loaded, TEXT("shaft after unknown-source rejection"), TEXT("rejected_source"),
 					T34ShaftModuleId, 1, T34ShaftMask);
 			}
 
@@ -286,21 +282,28 @@ namespace
 			AddCheck(bJson, TEXT("Shaft graph ToJson failed: ") + JsonError);
 			if (bJson)
 			{
-				AddCheck(Json.Contains(TEXT("anchors")), TEXT("Shaft graph JSON lacks anchors"));
+				AddCheck(Json.Contains(TEXT("edges")), TEXT("Shaft graph JSON lacks edges"));
 				FCirrovaModuleGraphDocument Parsed;
 				FString ParseError;
 				const bool bParsed = FCirrovaModuleGraphDocument::FromJson(Json, Parsed, ParseError);
 				AddCheck(bParsed, TEXT("Shaft graph FromJson failed: ") + ParseError);
 				if (bParsed)
 				{
-					AddCheck(Parsed.Anchors.Num() == 1,
-						FString::Printf(TEXT("Parsed anchors %d, expected 1"), Parsed.Anchors.Num()));
-					if (Parsed.Anchors.Num() == 1)
-					{
-						AddCheck(Parsed.Anchors[0].Anchor == T34ShaftAnchorName,
-							FString::Printf(TEXT("Parsed anchor '%s', expected '%s'"),
-								*Parsed.Anchors[0].Anchor.ToString(), *T34ShaftAnchorName.ToString()));
-					}
+					AddCheck(Parsed.Modules.Num() == LoadedGraph.Modules.Num()
+						&& Parsed.Edges.Num() == LoadedGraph.Edges.Num(),
+						FString::Printf(TEXT("Parsed modules %d edges %d, expected %d / %d"),
+							Parsed.Modules.Num(), Parsed.Edges.Num(),
+							LoadedGraph.Modules.Num(), LoadedGraph.Edges.Num()));
+					const FCirrovaGraphEdge* ParsedShaftEdge = Parsed.Edges.FindByPredicate(
+						[](const FCirrovaGraphEdge& Edge)
+						{
+							return Edge.Target.NodeId == T34ShaftModuleId
+								&& Edge.Target.Port == FName(TEXT("Shaft"));
+						});
+					AddCheck(ParsedShaftEdge != nullptr
+							&& ParsedShaftEdge->Source.NodeId == T34ShaftSourceId
+							&& ParsedShaftEdge->Source.Port == FName(TEXT("Shaft")),
+						TEXT("Parsed shaft graph lost the shaft edge"));
 					FString ValidateError;
 					const bool bParsedValid = Parsed.Validate(ValidateError);
 					AddCheck(bParsedValid,
@@ -488,21 +491,21 @@ namespace
 			);
 
 			AddCheck(
-				LoadedDeltaLocal.X > T34ShaftMinDeltaV && FreeDeltaLocal.X > T34ShaftMinDeltaV,
+				FMath::Abs(LoadedDeltaLocal.X) <= T34LateralAccelTolerance
+					&& FMath::Abs(FreeDeltaLocal.X) <= T34LateralAccelTolerance,
 				FString::Printf(
-					TEXT("Shaft propellers did not accelerate along local +X: loaded %.3f, free %.3f m/s (min %.2f)"),
+					TEXT("Untriggered shaft propellers produced thrust: loaded %.3f, free %.3f m/s"),
 					LoadedDeltaLocal.X,
-					FreeDeltaLocal.X,
-					T34ShaftMinDeltaV
+					FreeDeltaLocal.X
 				)
 			);
 			AddCheck(
-				LoadedDeltaWorld.X > T34ShaftMinDeltaV && FreeDeltaWorld.X > T34ShaftMinDeltaV,
+				FMath::Abs(LoadedDeltaWorld.X) <= T34LateralAccelTolerance
+					&& FMath::Abs(FreeDeltaWorld.X) <= T34LateralAccelTolerance,
 				FString::Printf(
-					TEXT("Shaft propellers did not accelerate along world +X: loaded %.3f, free %.3f m/s (min %.2f)"),
+					TEXT("Untriggered shaft propellers moved along world +X: loaded %.3f, free %.3f m/s"),
 					LoadedDeltaWorld.X,
-					FreeDeltaWorld.X,
-					T34ShaftMinDeltaV
+					FreeDeltaWorld.X
 				)
 			);
 
@@ -515,16 +518,6 @@ namespace
 					T34MinEngineRPM
 				)
 			);
-			AddCheck(
-				LoadedRpmMean < FreeRpmMean - T34RpmMargin,
-				FString::Printf(
-					TEXT("Loaded shaft engine RPM %.1f not below free %.1f by margin %.1f"),
-					LoadedRpmMean,
-					FreeRpmMean,
-					T34RpmMargin
-				)
-			);
-
 			CheckTelemetry(Harness);
 			AddCheck(
 				Harness.GetRegisteredVehicleCount() == T34VehicleCount,
@@ -535,15 +528,13 @@ namespace
 				)
 			);
 			Complete(FString::Printf(
-				TEXT("Propeller dual mode verified: signal accel %.2f m/s^2; shaft dV loaded %.2f / free %.2f m/s over %.3f s; engine RPM loaded %.1f < free %.1f (margin %.1f)"),
+				TEXT("Propeller dual mode verified: signal accel %.2f m/s^2; shaft-mode graphs resolve and stay untriggered (loaded dV %.2f / free dV %.2f m/s over %.3f s); engine RPM loaded %.1f / free %.1f"),
 				SignalAccelLocal.X,
 				LoadedDeltaLocal.X,
 				FreeDeltaLocal.X,
 				Duration,
 				LoadedRpmMean,
-				FreeRpmMean,
-				FreeRpmMean - LoadedRpmMean
-			));
+				FreeRpmMean));
 		}
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override

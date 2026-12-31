@@ -33,9 +33,9 @@ namespace
 		};
 	}
 
-	FCirrovaModuleConfig MakeBalloonConfig(const int64 StableId)
+	FCirrovaTestModuleConfig MakeBalloonConfig(const int64 StableId)
 	{
-		FCirrovaModuleConfig Config;
+		FCirrovaTestModuleConfig Config;
 		Config.TypeId = TEXT("Balloon");
 		Config.StableId = StableId;
 		Config.Parameters.Add(TEXT("LiftN"), 6000.0f);
@@ -206,11 +206,11 @@ namespace
 		void CheckDescriptorSync(UCirrovaVehicleComponent& Component)
 		{
 			FCirrovaModuleRegistry& Registry = FCirrovaModuleRegistry::Get();
-			FCirrovaModuleConfig Dual;
+			FCirrovaTestModuleConfig Dual;
 			Dual.TypeId = TEXT("T33DualMode");
 			Dual.StableId = 101;
 			FString Error;
-			const bool bDualAccepted = Component.TrySetModules({Dual}, Error);
+			const bool bDualAccepted = Component.TrySetModuleGraph(MakeModuleGraphFromConfigs({Dual}), Error);
 			AddCheck(bDualAccepted, TEXT("Dual-mode module rejected: ") + Error);
 
 			uint32 ModeId = 0;
@@ -225,7 +225,7 @@ namespace
 			const uint64 Saved = Registry.GetHostCapabilities();
 			Registry.SetHostCapabilities(Saved | CirrovaHostCapability::EffectorImpulse);
 			FString CapabilityError;
-			const bool bPremiumAccepted = Component.TrySetModules({Dual}, CapabilityError);
+			const bool bPremiumAccepted = Component.TrySetModuleGraph(MakeModuleGraphFromConfigs({Dual}), CapabilityError);
 			Registry.SetHostCapabilities(Saved);
 			AddCheck(bPremiumAccepted, TEXT("Premium capability submission rejected: ") + CapabilityError);
 			if (bPremiumAccepted)
@@ -242,7 +242,7 @@ namespace
 			}
 
 			FString RestoreError;
-			const bool bRestored = Component.TrySetModules({Dual}, RestoreError);
+			const bool bRestored = Component.TrySetModuleGraph(MakeModuleGraphFromConfigs({Dual}), RestoreError);
 			AddCheck(bRestored, TEXT("Fallback resubmission rejected: ") + RestoreError);
 			uint32 RestoredMode = 0;
 			uint32 RestoredMask = 0;
@@ -251,11 +251,11 @@ namespace
 				FString::Printf(TEXT("Restored mode %u/%u, expected 1/%u"),
 					RestoredMode, RestoredMask, T33EffectorMask));
 
-			FCirrovaModuleConfig Ambiguous;
+			FCirrovaTestModuleConfig Ambiguous;
 			Ambiguous.TypeId = TEXT("T33Ambiguous");
 			Ambiguous.StableId = 102;
 			FString AmbiguousError;
-			AddCheck(!Component.TrySetModules({Ambiguous}, AmbiguousError) && !AmbiguousError.IsEmpty(),
+			AddCheck(!Component.TrySetModuleGraph(MakeModuleGraphFromConfigs({Ambiguous}), AmbiguousError) && !AmbiguousError.IsEmpty(),
 				TEXT("Ambiguous modes should fail with a reason"));
 			uint32 AfterAmbiguousMode = 0;
 			uint32 AfterAmbiguousMask = 0;
@@ -263,11 +263,11 @@ namespace
 				&& AfterAmbiguousMode == 1 && AfterAmbiguousMask == T33EffectorMask,
 				TEXT("Ambiguous rejection changed the accepted module"));
 
-			FCirrovaModuleConfig Unresolved;
+			FCirrovaTestModuleConfig Unresolved;
 			Unresolved.TypeId = TEXT("T33Unresolved");
 			Unresolved.StableId = 103;
 			FString UnresolvedError;
-			AddCheck(!Component.TrySetModules({Unresolved}, UnresolvedError) && !UnresolvedError.IsEmpty(),
+			AddCheck(!Component.TrySetModuleGraph(MakeModuleGraphFromConfigs({Unresolved}), UnresolvedError) && !UnresolvedError.IsEmpty(),
 				TEXT("Unresolved mode should fail with a reason"));
 			AddCheck(UnresolvedError.Contains(TEXT("模式")),
 				TEXT("Unresolved mode error did not surface container error: ") + UnresolvedError);
@@ -281,9 +281,9 @@ namespace
 		void CheckParameterValidation(UCirrovaVehicleComponent& Component)
 		{
 			FCirrovaModuleRegistry& Registry = FCirrovaModuleRegistry::Get();
-			const FCirrovaModuleConfig Balloon = MakeBalloonConfig(201);
+			const FCirrovaTestModuleConfig Balloon = MakeBalloonConfig(201);
 			FString Error;
-			const bool bBalloonAccepted = Component.TrySetModules({Balloon}, Error);
+			const bool bBalloonAccepted = Component.TrySetModuleGraph(MakeModuleGraphFromConfigs({Balloon}), Error);
 			AddCheck(bBalloonAccepted, TEXT("Balloon with LiftN=6000 rejected: ") + Error);
 			uint32 ModeId = 0;
 			uint32 ClassMask = 0;
@@ -292,13 +292,13 @@ namespace
 				FString::Printf(TEXT("Balloon 201 mode %u/%u, expected 1/%u"),
 					ModeId, ClassMask, T33EffectorMask));
 
-			const auto ExpectRejected = [&](const FCirrovaModuleConfig& Bad, const TCHAR* Label)
+			const auto ExpectRejected = [&](const FCirrovaTestModuleConfig& Bad, const TCHAR* Label)
 			{
 				FString RejectError;
-				const bool bAccepted = Component.TrySetModules({Bad}, RejectError);
+				const bool bAccepted = Component.TrySetModuleGraph(MakeModuleGraphFromConfigs({Bad}), RejectError);
 				AddCheck(!bAccepted && !RejectError.IsEmpty(),
 					FString::Printf(TEXT("%s: expected rejection with a reason"), Label));
-				TUniquePtr<FCirrovaModuleExecutor> Created = Registry.Create(Bad);
+				TUniquePtr<FCirrovaModuleExecutor> Created = Registry.Create(Bad.ToConfig());
 				AddCheck(!Created.IsValid(),
 					FString::Printf(TEXT("%s: Registry.Create accepted invalid parameters"), Label));
 				uint32 KeptMode = 0;
@@ -308,30 +308,30 @@ namespace
 					FString::Printf(TEXT("%s: rejection changed accepted module 201"), Label));
 			};
 
-			FCirrovaModuleConfig UnknownKey = MakeBalloonConfig(201);
+			FCirrovaTestModuleConfig UnknownKey = MakeBalloonConfig(201);
 			UnknownKey.Parameters.Add(TEXT("Bogus"), 1.0f);
 			ExpectRejected(UnknownKey, TEXT("unknown Balloon parameter"));
 
-			FCirrovaModuleConfig OutOfRange;
+			FCirrovaTestModuleConfig OutOfRange;
 			OutOfRange.TypeId = TEXT("Balloon");
 			OutOfRange.StableId = 201;
 			OutOfRange.Parameters.Add(TEXT("LiftN"), 2.0e7f);
 			ExpectRejected(OutOfRange, TEXT("out-of-range Balloon LiftN"));
 
-			FCirrovaModuleConfig NonFinite;
+			FCirrovaTestModuleConfig NonFinite;
 			NonFinite.TypeId = TEXT("Balloon");
 			NonFinite.StableId = 201;
 			NonFinite.Parameters.Add(TEXT("LiftN"), FMath::Sqrt(-1.0f));
 			ExpectRejected(NonFinite, TEXT("non-finite Balloon LiftN"));
 
-			FCirrovaModuleConfig Empty;
+			FCirrovaTestModuleConfig Empty;
 			Empty.TypeId = TEXT("Balloon");
 			Empty.StableId = 203;
 			FString MissingError;
-			const bool bEmptyAccepted = Component.TrySetModules({Empty}, MissingError);
+			const bool bEmptyAccepted = Component.TrySetModuleGraph(MakeModuleGraphFromConfigs({Empty}), MissingError);
 			AddCheck(bEmptyAccepted,
 				TEXT("Balloon with missing LiftN rejected: ") + MissingError);
-			TUniquePtr<FCirrovaModuleExecutor> CreatedEmpty = Registry.Create(Empty);
+			TUniquePtr<FCirrovaModuleExecutor> CreatedEmpty = Registry.Create(Empty.ToConfig());
 			AddCheck(CreatedEmpty.IsValid(), TEXT("Registry.Create rejected missing-parameter config"));
 			uint32 EmptyMode = 0;
 			uint32 EmptyMask = 0;
@@ -340,21 +340,20 @@ namespace
 				FString::Printf(TEXT("Balloon 203 mode %u/%u, expected 1/%u"),
 					EmptyMode, EmptyMask, T33EffectorMask));
 			FString ValidateError;
-			const bool bEmptyValid = Registry.ValidateConfig(Empty, ValidateError);
+			const bool bEmptyValid = Registry.ValidateConfig(Empty.ToConfig(), ValidateError);
 			AddCheck(bEmptyValid,
 				TEXT("Registry rejected missing-parameter config: ") + ValidateError);
 
-			FCirrovaModuleConfig Invalid = MakeBalloonConfig(203);
+			FCirrovaTestModuleConfig Invalid = MakeBalloonConfig(203);
 			Invalid.Parameters.Add(TEXT("Bogus"), 1.0f);
 			FString InvalidError;
-			AddCheck(!Registry.ValidateConfig(Invalid, InvalidError) && !InvalidError.IsEmpty(),
+			AddCheck(!Registry.ValidateConfig(Invalid.ToConfig(), InvalidError) && !InvalidError.IsEmpty(),
 				TEXT("Registry accepted a config with an unknown parameter"));
 		}
 
 		void CheckGraphDocument(UCirrovaVehicleComponent& Component)
 		{
 			FCirrovaModuleGraphDocument Doc;
-			Doc.SchemaVersion = CirrovaModuleGraph::SchemaVersion;
 			Doc.AssemblyId = 433;
 			FCirrovaGraphSource& Source = Doc.Sources.AddDefaulted_GetRef();
 			Source.StableId = 4001;
@@ -362,7 +361,6 @@ namespace
 			FCirrovaGraphModule& Module = Doc.Modules.AddDefaulted_GetRef();
 			Module.StableId = 4002;
 			Module.TypeId = TEXT("Balloon");
-			Module.TypeVersion = CirrovaModuleGraph::EffectorTypeVersion;
 			Module.Parameters.Add(TEXT("LiftN"), 6000.0f);
 			Module.Parameters.Add(TEXT("Bogus"), 1.0f);
 			FCirrovaGraphEdge& Edge = Doc.Edges.AddDefaulted_GetRef();
@@ -370,7 +368,7 @@ namespace
 			Edge.Source.NodeId = 4001;
 			Edge.Source.Port = CirrovaModuleGraph::SourcePort;
 			Edge.Target.NodeId = 4002;
-			Edge.Target.Port = CirrovaModuleGraph::SinkPort;
+			Edge.Target.Port = FName(TEXT("Trigger"));
 
 			FString DocError;
 			AddCheck(!Doc.Validate(DocError) && !DocError.IsEmpty(),

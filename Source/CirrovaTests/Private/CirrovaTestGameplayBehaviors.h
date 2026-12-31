@@ -44,11 +44,11 @@ public:
 	int32 RuntimeValue = 0;
 	float LastValue = 0.0f;
 
-	virtual FString GetConfigSignature() const override
+	virtual FString GetConfigSignature_Implementation() const override
 	{
 		return FString::Printf(
 			TEXT("%s|%s|%d|%d|%s"),
-			*Super::GetConfigSignature(),
+			*Super::GetConfigSignature_Implementation(),
 			*ConfigTag,
 			bScheduleDuringResolve ? 1 : 0,
 			bScheduleOnActivate ? 1 : 0,
@@ -56,7 +56,7 @@ public:
 		);
 	}
 
-	virtual void GetSubscriptions(TArray<FCirrovaGameplaySubscription>& OutSubscriptions) const override
+	virtual void GetSubscriptions_Implementation(TArray<FCirrovaGameplaySubscription>& OutSubscriptions) const override
 	{
 		if (!ObservationKey.IsNone())
 		{
@@ -67,7 +67,7 @@ public:
 		}
 	}
 
-	virtual void OnResolve(FCirrovaGameplayBehaviorContext& Context) override
+	virtual void OnResolve_Implementation(const FCirrovaGameplayBehaviorContext& Context) override
 	{
 		++ResolveCount;
 		if (bScheduleDuringResolve)
@@ -79,7 +79,7 @@ public:
 		}
 	}
 
-	virtual void OnActivate(FCirrovaGameplayBehaviorContext& Context) override
+	virtual void OnActivate_Implementation(const FCirrovaGameplayBehaviorContext& Context) override
 	{
 		++ActivateCount;
 		if (bScheduleOnActivate)
@@ -88,7 +88,7 @@ public:
 		}
 	}
 
-	virtual void OnEvaluate(FCirrovaGameplayBehaviorContext& Context) override
+	virtual void OnEvaluate_Implementation(const FCirrovaGameplayBehaviorContext& Context) override
 	{
 		++EvaluateCount;
 		FCirrovaObservationSample Sample;
@@ -99,28 +99,28 @@ public:
 		}
 	}
 
-	virtual void OnTimer(FCirrovaGameplayBehaviorContext& Context, FName TaskId) override
+	virtual void OnTimer_Implementation(const FCirrovaGameplayBehaviorContext& Context, FName TaskId) override
 	{
 		(void)Context;
 		(void)TaskId;
 		++TimerCount;
 	}
 
-	virtual void OnDeactivate(FCirrovaGameplayBehaviorContext& Context) override
+	virtual void OnDeactivate_Implementation(const FCirrovaGameplayBehaviorContext& Context) override
 	{
 		(void)Context;
 		++DeactivateCount;
 	}
 
-	virtual void OnRelease(FCirrovaGameplayBehaviorContext& Context) override
+	virtual void OnRelease_Implementation(const FCirrovaGameplayBehaviorContext& Context) override
 	{
 		(void)Context;
 		++ReleaseCount;
 	}
 
-	virtual void MigrateStateFrom(const UCirrovaGameplayBehavior& Previous) override
+	virtual void MigrateStateFrom_Implementation(UCirrovaGameplayBehavior* Previous) override
 	{
-		const UTestCounterBehavior* Prev = Cast<UTestCounterBehavior>(&Previous);
+		const UTestCounterBehavior* Prev = Cast<UTestCounterBehavior>(Previous);
 		if (!Prev) { return; }
 		Migrated = Prev->Migrated + 1;
 		RuntimeValue = Prev->RuntimeValue;
@@ -138,7 +138,7 @@ public:
 	int32 ReleaseCount = 0;
 	int32 Migrated = 0;
 
-	virtual void GetSubscriptions(TArray<FCirrovaGameplaySubscription>& OutSubscriptions) const override
+	virtual void GetSubscriptions_Implementation(TArray<FCirrovaGameplaySubscription>& OutSubscriptions) const override
 	{
 		FCirrovaGameplaySubscription Subscription;
 		Subscription.Kind = ECirrovaGameplaySubscriptionKind::Observation;
@@ -146,19 +146,19 @@ public:
 		OutSubscriptions.Add(Subscription);
 	}
 
-	virtual void OnActivate(FCirrovaGameplayBehaviorContext& Context) override
+	virtual void OnActivate_Implementation(const FCirrovaGameplayBehaviorContext& Context) override
 	{
 		(void)Context;
 		++ActivateCount;
 	}
 
-	virtual void OnRelease(FCirrovaGameplayBehaviorContext& Context) override
+	virtual void OnRelease_Implementation(const FCirrovaGameplayBehaviorContext& Context) override
 	{
 		(void)Context;
 		++ReleaseCount;
 	}
 
-	virtual void MigrateStateFrom(const UCirrovaGameplayBehavior& Previous) override
+	virtual void MigrateStateFrom_Implementation(UCirrovaGameplayBehavior* Previous) override
 	{
 		(void)Previous;
 		++Migrated;
@@ -189,7 +189,7 @@ public:
 	bool bImpulseFirst = false;
 	bool bImpulseDuplicate = false;
 
-	virtual void GetSubscriptions(TArray<FCirrovaGameplaySubscription>& OutSubscriptions) const override
+	virtual void GetSubscriptions_Implementation(TArray<FCirrovaGameplaySubscription>& OutSubscriptions) const override
 	{
 		FCirrovaGameplaySubscription Subscription;
 		Subscription.Kind = ECirrovaGameplaySubscriptionKind::Observation;
@@ -197,7 +197,7 @@ public:
 		OutSubscriptions.Add(Subscription);
 	}
 
-	virtual void OnActivate(FCirrovaGameplayBehaviorContext& Context) override
+	virtual void OnActivate_Implementation(const FCirrovaGameplayBehaviorContext& Context) override
 	{
 		if (bRequestControl)
 		{
@@ -206,7 +206,7 @@ public:
 		}
 	}
 
-	virtual void OnEvaluate(FCirrovaGameplayBehaviorContext& Context) override
+	virtual void OnEvaluate_Implementation(const FCirrovaGameplayBehaviorContext& Context) override
 	{
 		++EvaluateCount;
 		FCirrovaObservationSample Sample;
@@ -240,7 +240,7 @@ public:
 	int32 Attempts = 0;
 	int32 SuccessCount = 0;
 
-	virtual void GetSubscriptions(TArray<FCirrovaGameplaySubscription>& OutSubscriptions) const override
+	virtual void GetSubscriptions_Implementation(TArray<FCirrovaGameplaySubscription>& OutSubscriptions) const override
 	{
 		FCirrovaGameplaySubscription Subscription;
 		Subscription.Kind = ECirrovaGameplaySubscriptionKind::Observation;
@@ -248,7 +248,7 @@ public:
 		OutSubscriptions.Add(Subscription);
 	}
 
-	virtual void OnEvaluate(FCirrovaGameplayBehaviorContext& Context) override
+	virtual void OnEvaluate_Implementation(const FCirrovaGameplayBehaviorContext& Context) override
 	{
 		++EvaluateCount;
 		++Attempts;
@@ -276,7 +276,7 @@ public:
 
 	void SetProtectionEnabled(const bool bEnabled) { bProtectionEnabled = bEnabled; }
 
-	virtual void GetSubscriptions(TArray<FCirrovaGameplaySubscription>& OutSubscriptions) const override
+	virtual void GetSubscriptions_Implementation(TArray<FCirrovaGameplaySubscription>& OutSubscriptions) const override
 	{
 		FCirrovaGameplaySubscription Subscription;
 		Subscription.Kind = ECirrovaGameplaySubscriptionKind::Observation;
@@ -284,7 +284,7 @@ public:
 		OutSubscriptions.Add(Subscription);
 	}
 
-	virtual void OnEvaluate(FCirrovaGameplayBehaviorContext& Context) override
+	virtual void OnEvaluate_Implementation(const FCirrovaGameplayBehaviorContext& Context) override
 	{
 		++EvaluateCount;
 		FCirrovaObservationSample Sample;
@@ -307,7 +307,7 @@ public:
 		bWasHot = bHot;
 	}
 
-	virtual void OnDeactivate(FCirrovaGameplayBehaviorContext& Context) override
+	virtual void OnDeactivate_Implementation(const FCirrovaGameplayBehaviorContext& Context) override
 	{
 		Context.SetGameplayFlag(FName(TEXT("Engine.Protected")), false);
 		bWasHot = false;
@@ -335,7 +335,7 @@ public:
 
 	static constexpr int64 ExplosionRequestId = 1331;
 
-	virtual void GetSubscriptions(TArray<FCirrovaGameplaySubscription>& OutSubscriptions) const override
+	virtual void GetSubscriptions_Implementation(TArray<FCirrovaGameplaySubscription>& OutSubscriptions) const override
 	{
 		FCirrovaGameplaySubscription Subscription;
 		Subscription.Kind = ECirrovaGameplaySubscriptionKind::Observation;
@@ -343,7 +343,7 @@ public:
 		OutSubscriptions.Add(Subscription);
 	}
 
-	virtual void OnEvaluate(FCirrovaGameplayBehaviorContext& Context) override
+	virtual void OnEvaluate_Implementation(const FCirrovaGameplayBehaviorContext& Context) override
 	{
 		++EvaluateCount;
 		FCirrovaObservationSample Sample;
@@ -367,7 +367,7 @@ public:
 		}
 	}
 
-	virtual void OnTimer(FCirrovaGameplayBehaviorContext& Context, FName TaskId) override
+	virtual void OnTimer_Implementation(const FCirrovaGameplayBehaviorContext& Context, FName TaskId) override
 	{
 		if (TaskId != FName(TEXT("Fuse"))) { return; }
 		bFuseScheduled = false;
@@ -388,7 +388,7 @@ public:
 		}
 	}
 
-	virtual void OnDeactivate(FCirrovaGameplayBehaviorContext& Context) override
+	virtual void OnDeactivate_Implementation(const FCirrovaGameplayBehaviorContext& Context) override
 	{
 		(void)Context;
 		bFuseScheduled = false;
@@ -409,7 +409,7 @@ public:
 	int64 LastRequestId = 0;
 	FName LastSourceBehaviorId;
 
-	virtual void GetSubscriptions(TArray<FCirrovaGameplaySubscription>& OutSubscriptions) const override
+	virtual void GetSubscriptions_Implementation(TArray<FCirrovaGameplaySubscription>& OutSubscriptions) const override
 	{
 		FCirrovaGameplaySubscription Subscription;
 		Subscription.Kind = ECirrovaGameplaySubscriptionKind::Event;
@@ -417,7 +417,7 @@ public:
 		OutSubscriptions.Add(Subscription);
 	}
 
-	virtual void OnEvaluate(FCirrovaGameplayBehaviorContext& Context) override
+	virtual void OnEvaluate_Implementation(const FCirrovaGameplayBehaviorContext& Context) override
 	{
 		++EvaluateCount;
 		FCirrovaGameplayEvent Event;
@@ -450,12 +450,12 @@ public:
 	bool bInEvaluate = false;
 	bool bReentered = false;
 
-	virtual FString GetConfigSignature() const override
+	virtual FString GetConfigSignature_Implementation() const override
 	{
-		return FString::Printf(TEXT("%s|%d|%s|%s"), *Super::GetConfigSignature(), Mode, *ConfigTag, *ObservationKey.ToString());
+		return FString::Printf(TEXT("%s|%d|%s|%s"), *Super::GetConfigSignature_Implementation(), Mode, *ConfigTag, *ObservationKey.ToString());
 	}
 
-	virtual void GetSubscriptions(TArray<FCirrovaGameplaySubscription>& OutSubscriptions) const override
+	virtual void GetSubscriptions_Implementation(TArray<FCirrovaGameplaySubscription>& OutSubscriptions) const override
 	{
 		if (!ObservationKey.IsNone())
 		{
@@ -466,7 +466,7 @@ public:
 		}
 	}
 
-	virtual void OnEvaluate(FCirrovaGameplayBehaviorContext& Context) override
+	virtual void OnEvaluate_Implementation(const FCirrovaGameplayBehaviorContext& Context) override
 	{
 		if (bInEvaluate)
 		{
@@ -482,12 +482,10 @@ public:
 			if (Mode == 0)
 			{
 				FCirrovaModuleGraphDocument Doc;
-				Doc.SchemaVersion = CirrovaModuleGraph::SchemaVersion;
 				Doc.AssemblyId = 13420;
 				FCirrovaGraphModule Module;
 				Module.StableId = GraphModuleStableId;
 				Module.TypeId = FName(TEXT("Propeller"));
-				Module.TypeVersion = CirrovaModuleGraph::EffectorTypeVersion;
 				Module.LocalTransform = FTransform::Identity;
 				Doc.Modules.Add(Module);
 				bRequestResult = Context.RequestModuleGraphChange(Doc);
@@ -500,7 +498,7 @@ public:
 		bInEvaluate = false;
 	}
 
-	virtual void OnRelease(FCirrovaGameplayBehaviorContext& Context) override
+	virtual void OnRelease_Implementation(const FCirrovaGameplayBehaviorContext& Context) override
 	{
 		(void)Context;
 		++ReleaseCount;
@@ -538,11 +536,11 @@ public:
 	bool bImpulseFirst = false;
 	bool bImpulseDuplicate = false;
 
-	virtual FString GetConfigSignature() const override
+	virtual FString GetConfigSignature_Implementation() const override
 	{
 		return FString::Printf(
 			TEXT("%s|%lld|%s|%d|%d|%s|%d"),
-			*Super::GetConfigSignature(),
+			*Super::GetConfigSignature_Implementation(),
 			ModuleStableId,
 			*OutputKey.ToString(),
 			bSubscribeTwice ? 1 : 0,
@@ -552,7 +550,7 @@ public:
 		);
 	}
 
-	virtual void GetSubscriptions(TArray<FCirrovaGameplaySubscription>& OutSubscriptions) const override
+	virtual void GetSubscriptions_Implementation(TArray<FCirrovaGameplaySubscription>& OutSubscriptions) const override
 	{
 		if (OutputKey.IsNone()) { return; }
 		FCirrovaGameplaySubscription Subscription;
@@ -563,19 +561,19 @@ public:
 		if (bSubscribeTwice) { OutSubscriptions.Add(Subscription); }
 	}
 
-	virtual void OnResolve(FCirrovaGameplayBehaviorContext& Context) override
+	virtual void OnResolve_Implementation(const FCirrovaGameplayBehaviorContext& Context) override
 	{
 		(void)Context;
 		++ResolveCount;
 	}
 
-	virtual void OnActivate(FCirrovaGameplayBehaviorContext& Context) override
+	virtual void OnActivate_Implementation(const FCirrovaGameplayBehaviorContext& Context) override
 	{
 		(void)Context;
 		++ActivateCount;
 	}
 
-	virtual void OnEvaluate(FCirrovaGameplayBehaviorContext& Context) override
+	virtual void OnEvaluate_Implementation(const FCirrovaGameplayBehaviorContext& Context) override
 	{
 		++EvaluateCount;
 		FCirrovaModuleOutputValue Value;
@@ -588,7 +586,7 @@ public:
 		if (bEmitEventOnce && !bEventEmitted)
 		{
 			bEventEmitted = true;
-			if (Context.EmitEvent(EventKey)) { ++EventEmitCount; }
+			if (Context.EmitEvent(EventKey, 0, 0.0f)) { ++EventEmitCount; }
 		}
 		if (bRequestActionsOnce && !bActionsRequested)
 		{
@@ -602,5 +600,116 @@ public:
 			bImpulseFirst = Context.RequestRadialImpulse(FVector(10.0f, 20.0f, 30.0f), 600.0f, 100.0f, 1494);
 			bImpulseDuplicate = Context.RequestRadialImpulse(FVector(10.0f, 20.0f, 30.0f), 600.0f, 100.0f, 1494);
 		}
+	}
+};
+
+/** T164 UHT 入口派发验证行为：覆盖全部 BlueprintNativeEvent 实现入口与请求入队路径。 */
+UCLASS()
+class UTestBlueprintDispatchBehavior : public UCirrovaGameplayBehavior
+{
+	GENERATED_BODY()
+
+public:
+	UPROPERTY() FName ObservationKey = FName(TEXT("T164.Signal"));
+	UPROPERTY() FName TimerTaskId = FName(TEXT("T164.Timer"));
+	UPROPERTY() float TimerDelay = 0.06f;
+	UPROPERTY() FString ConfigTag = TEXT("v1");
+	UPROPERTY() bool bRequestActions = true;
+
+	int32 ResolveCount = 0;
+	int32 ActivateCount = 0;
+	int32 EvaluateCount = 0;
+	int32 TimerCount = 0;
+	int32 DeactivateCount = 0;
+	int32 ReleaseCount = 0;
+	int32 ValidReadCount = 0;
+	int32 Migrated = 0;
+	int32 RuntimeValue = 0;
+	float LastValue = 0.0f;
+	bool bActionsRequested = false;
+	bool bControlResult = false;
+	bool bEventResult = false;
+	bool bDiscreteFirst = false;
+	bool bDiscreteDuplicate = false;
+	bool bImpulseFirst = false;
+	bool bImpulseDuplicate = false;
+
+	virtual FString GetConfigSignature_Implementation() const override
+	{
+		return FString::Printf(
+			TEXT("%s|%s|%s|%d"),
+			*Super::GetConfigSignature_Implementation(),
+			*ConfigTag,
+			*TimerTaskId.ToString(),
+			bRequestActions ? 1 : 0
+		);
+	}
+
+	virtual void GetSubscriptions_Implementation(TArray<FCirrovaGameplaySubscription>& OutSubscriptions) const override
+	{
+		if (!ObservationKey.IsNone())
+		{
+			FCirrovaGameplaySubscription Subscription;
+			Subscription.Kind = ECirrovaGameplaySubscriptionKind::Observation;
+			Subscription.Key = ObservationKey;
+			OutSubscriptions.Add(Subscription);
+		}
+	}
+
+	virtual void OnResolve_Implementation(const FCirrovaGameplayBehaviorContext& Context) override
+	{
+		(void)Context;
+		++ResolveCount;
+	}
+
+	virtual void OnActivate_Implementation(const FCirrovaGameplayBehaviorContext& Context) override
+	{
+		++ActivateCount;
+		Context.ScheduleTimer(TimerTaskId, TimerDelay);
+	}
+
+	virtual void OnEvaluate_Implementation(const FCirrovaGameplayBehaviorContext& Context) override
+	{
+		++EvaluateCount;
+		FCirrovaObservationSample Sample;
+		if (Context.TryReadObservation(ObservationKey, Sample) && Sample.bValid)
+		{
+			LastValue = Sample.Value;
+			++ValidReadCount;
+		}
+		if (!bRequestActions || bActionsRequested) { return; }
+		bActionsRequested = true;
+		bControlResult = Context.RequestControl(FName(TEXT("T164.Throttle")), 0.35f);
+		bEventResult = Context.EmitEvent(FName(TEXT("T164.Event")), 1642, 1.0f);
+		bDiscreteFirst = Context.RequestDiscreteAction(FName(TEXT("T164.Click")), 1641, 1.5f);
+		bDiscreteDuplicate = Context.RequestDiscreteAction(FName(TEXT("T164.Click")), 1641, 1.5f);
+		bImpulseFirst = Context.RequestRadialImpulse(FVector(10.0f, 20.0f, 30.0f), 600.0f, 100.0f, 1643);
+		bImpulseDuplicate = Context.RequestRadialImpulse(FVector(10.0f, 20.0f, 30.0f), 600.0f, 100.0f, 1643);
+	}
+
+	virtual void OnTimer_Implementation(const FCirrovaGameplayBehaviorContext& Context, FName TaskId) override
+	{
+		(void)Context;
+		if (TaskId == TimerTaskId) { ++TimerCount; }
+	}
+
+	virtual void OnDeactivate_Implementation(const FCirrovaGameplayBehaviorContext& Context) override
+	{
+		(void)Context;
+		++DeactivateCount;
+	}
+
+	virtual void OnRelease_Implementation(const FCirrovaGameplayBehaviorContext& Context) override
+	{
+		(void)Context;
+		++ReleaseCount;
+	}
+
+	virtual void MigrateStateFrom_Implementation(UCirrovaGameplayBehavior* Previous) override
+	{
+		const UTestBlueprintDispatchBehavior* Prev = Cast<UTestBlueprintDispatchBehavior>(Previous);
+		if (!Prev) { return; }
+		Migrated = Prev->Migrated + 1;
+		RuntimeValue = Prev->RuntimeValue;
 	}
 };

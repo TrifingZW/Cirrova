@@ -470,10 +470,10 @@ namespace
 					Parts.Num(), TrackerPtr->GetAppliedPartCount()));
 			AddCheck(TrackerSnapshotsMatch(TrackerPtr->GetLastSnapshot(), Parts),
 				TEXT("T82 最近快照与构建快照不一致"));
-			AddCheck(VehicleComponent->WheelConfigs.Num() == Parts.Num(),
+			AddCheck(VehicleComponent->GetActiveWheelConfigs().Num() == Parts.Num(),
 				FString::Printf(TEXT("T82 载具 WheelConfigs 应为 %d，实际 %d"),
-					Parts.Num(), VehicleComponent->WheelConfigs.Num()));
-			AddMetric(TEXT("wheel_configs_after_initial_apply"), VehicleComponent->WheelConfigs.Num());
+					Parts.Num(), VehicleComponent->GetActiveWheelConfigs().Num()));
+			AddMetric(TEXT("wheel_configs_after_initial_apply"), VehicleComponent->GetActiveWheelConfigs().Num());
 		}
 
 		void RunPostApplyChecks(
@@ -555,8 +555,8 @@ namespace
 			AddCheck(!TrackerPtr->IsDirty(), TEXT("T82 添加后应用成功应清除脏标记"));
 			AddCheck(TrackerPtr->GetAppliedPartCount() == 4, TEXT("T82 添加后已应用部件数应为 4"));
 			AddCheck(TrackerSnapshotsMatch(TrackerPtr->GetLastSnapshot(), Parts), TEXT("T82 添加后最近快照不一致"));
-			AddCheck(VehicleComponent->WheelConfigs.Num() == 4,
-				FString::Printf(TEXT("T82 添加后载具 WheelConfigs 应为 4，实际 %d"), VehicleComponent->WheelConfigs.Num()));
+			AddCheck(VehicleComponent->GetActiveWheelConfigs().Num() == 4,
+				FString::Printf(TEXT("T82 添加后载具 WheelConfigs 应为 4，实际 %d"), VehicleComponent->GetActiveWheelConfigs().Num()));
 		}
 
 		void RunRemovedSnapshotChecks(
@@ -592,9 +592,9 @@ namespace
 			AddCheck(!TrackerPtr->IsDirty(), TEXT("T82 移除后应用成功应清除脏标记"));
 			AddCheck(TrackerPtr->GetAppliedPartCount() == ExpectedCount, TEXT("T82 移除后已应用部件数不符"));
 			AddCheck(TrackerSnapshotsMatch(TrackerPtr->GetLastSnapshot(), Parts), TEXT("T82 移除后最近快照不一致"));
-			AddCheck(VehicleComponent->WheelConfigs.Num() == ExpectedCount,
+			AddCheck(VehicleComponent->GetActiveWheelConfigs().Num() == ExpectedCount,
 				FString::Printf(TEXT("T82 移除后载具 WheelConfigs 应为 %d，实际 %d"),
-					ExpectedCount, VehicleComponent->WheelConfigs.Num()));
+					ExpectedCount, VehicleComponent->GetActiveWheelConfigs().Num()));
 		}
 
 		void RestoreClusterOverrideCvar()

@@ -1,5 +1,6 @@
 #include "CirrovaTestScenarios.h"
 
+#include "CirrovaModuleCatalog.h"
 #include "CirrovaModuleGraphDocument.h"
 #include "CirrovaObservation.h"
 #include "CirrovaTestDefinitionActors.h"
@@ -24,9 +25,9 @@ namespace
 	constexpr int32 T119OldStableIdBase = 17;
 	constexpr int32 T119WheelCount = 4;
 	constexpr int64 T119AssemblyId = 119;
-	constexpr int64 T119SourceStableId = 1;
-	constexpr int64 T119ModuleStableId = 10;
-	constexpr int64 T119EdgeStableId = 101;
+	constexpr int64 T119SourceStableId = 901;
+	constexpr int64 T119ModuleStableId = 910;
+	constexpr int64 T119EdgeStableId = 950;
 	constexpr float T119ThrustN = 100.0f;
 
 	const FName T119RoleFrontLeft(TEXT("FrontLeft"));
@@ -179,10 +180,8 @@ namespace
 			&& FMath::IsFinite(Sample.SampleTimeSeconds);
 	}
 
-	FCirrovaModuleGraphDocument MakeT119ModuleGraphDocument()
+	void AppendT119Thruster(FCirrovaModuleGraphDocument& Document)
 	{
-		FCirrovaModuleGraphDocument Document;
-		Document.SchemaVersion = CirrovaModuleGraph::SchemaVersion;
 		Document.AssemblyId = T119AssemblyId;
 
 		FCirrovaGraphSource& Source = Document.Sources.AddDefaulted_GetRef();
@@ -192,7 +191,6 @@ namespace
 		FCirrovaGraphModule& Module = Document.Modules.AddDefaulted_GetRef();
 		Module.StableId = T119ModuleStableId;
 		Module.TypeId = FName(TEXT("Thruster"));
-		Module.TypeVersion = CirrovaModuleGraph::EffectorTypeVersion;
 		Module.LocalTransform = FTransform::Identity;
 		Module.Parameters.Add(FName(TEXT("ThrustN")), T119ThrustN);
 
@@ -201,8 +199,7 @@ namespace
 		Edge.Source.NodeId = T119SourceStableId;
 		Edge.Source.Port = CirrovaModuleGraph::SourcePort;
 		Edge.Target.NodeId = T119ModuleStableId;
-		Edge.Target.Port = CirrovaModuleGraph::SinkPort;
-		return Document;
+		Edge.Target.Port = FName(TEXT("Trigger"));
 	}
 
 #pragma endregion
@@ -236,9 +233,42 @@ namespace
 				return;
 			}
 
-			GraphDocument = MakeT119ModuleGraphDocument();
+			GroundTransform = Harness.MakeFlatGround(Harness.GetTestOrigin(), 500.0f);
+			if (!Harness.SpawnGround(GroundTransform))
+			{
+				FailAndCleanup(TEXT("T119 地面创建失败"));
+				return;
+			}
+
+			UCirrovaVehicleDefinition* Asset = CirrovaTestDefinition::CreateDefaultDefinition(
+				GetTransientPackage(),
+				T119OldStableIdBase - 1
+			);
+			AddCheck(Asset != nullptr, TEXT("T119 定义资产创建失败"));
+			if (!Asset)
+			{
+				FailAndCleanup(TEXT(""));
+				return;
+			}
+			{
+				FCirrovaInputContractEntry Entry;
+				Entry.Name = T119BoostChannel;
+				Entry.Type = ECirrovaInputContractValueType::Float;
+				Entry.MinValue = 0.0f;
+				Entry.MaxValue = 1.0f;
+				Entry.DefaultScalar = 0.0f;
+				Entry.DefaultVector = FVector::ZeroVector;
+				Asset->InputContract.Add(MoveTemp(Entry));
+			}
+			AppendT119Thruster(Asset->ModuleGraph);
+			DefinitionAsset = TStrongObjectPtr<UCirrovaVehicleDefinition>(Asset);
+
+			GraphDocument = Asset->ModuleGraph;
 			FString GraphError;
-			const bool bGraphValid = GraphDocument.Validate(GraphError);
+			const CirrovaModuleGraph::FCirrovaModuleValidationResolver GraphResolver =
+				FCirrovaModuleCatalog::Get().MakeValidationResolver();
+			const bool bGraphValid = GraphDocument.ValidateWithDiagnostic(
+				GraphError, nullptr, nullptr, nullptr, nullptr, GraphResolver);
 			AddCheck(
 				bGraphValid && GraphError.IsEmpty(),
 				FString::Printf(TEXT("T119 最小模块图预检失败：%s"), *GraphError)
@@ -247,41 +277,16 @@ namespace
 			AddMetric(TEXT("t119_graph_sources"), GraphDocument.Sources.Num());
 			AddMetric(TEXT("t119_graph_modules"), GraphDocument.Modules.Num());
 			AddMetric(TEXT("t119_graph_edges"), GraphDocument.Edges.Num());
-			AddMetric(TEXT("t119_graph_anchors"), GraphDocument.Anchors.Num());
 			if (!bGraphValid)
 			{
 				FailAndCleanup(TEXT(""));
 				return;
 			}
 
-			GroundTransform = Harness.MakeFlatGround(Harness.GetTestOrigin(), 500.0f);
-			if (!Harness.SpawnGround(GroundTransform))
-			{
-				FailAndCleanup(TEXT("T119 地面创建失败"));
-				return;
-			}
-
 			FCirrovaTestDefinitionActorSetup Setup;
-			Setup.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
+			Setup.CustomizeComponent = [Asset](UCirrovaVehicleComponent& Vehicle)
 			{
-				for (int32 Index = 0; Index < Vehicle.WheelConfigs.Num() && Index < T119WheelCount; ++Index)
-				{
-					Vehicle.WheelConfigs[Index].StableId = T119OldStableIdBase + Index;
-				}
-
-				Vehicle.RoleDeclarations.Reset();
-				FCirrovaRoleDeclaration Declaration;
-				Declaration.RoleName = T119RoleFrontLeft;
-				Declaration.Type = ECirrovaRoleType::Wheel;
-				Vehicle.RoleDeclarations.Add(Declaration);
-
-				Vehicle.RoleProviderBindings.Reset();
-				FCirrovaRoleProviderBinding Binding;
-				Binding.RoleName = T119RoleFrontLeft;
-				Binding.ProviderKind = ECirrovaRoleProviderKind::Wheel;
-				Binding.StableId = T119OldStableIdBase;
-				Vehicle.RoleProviderBindings.Add(Binding);
-
+				Vehicle.VehicleDefinition = Asset;
 				CirrovaTestDefinition::SetDefaultMountBindings(Vehicle, true);
 			};
 
@@ -339,9 +344,14 @@ namespace
 					return;
 				}
 
-				AddCheck(Component->WheelConfigs.Num() == T119WheelCount, FString::Printf(
-					TEXT("T119 旧配置轮数量 %d != %d"),
-					Component->WheelConfigs.Num(),
+				AddCheck(
+					Component->HasActiveVehicleDefinition()
+						&& Component->GetActiveVehicleDefinition() == DefinitionAsset.Get(),
+					TEXT("T119 初始未处于定义资产模式")
+				);
+				AddCheck(Component->GetActiveWheelConfigs().Num() == T119WheelCount, FString::Printf(
+					TEXT("T119 定义轮数量 %d != %d"),
+					Component->GetActiveWheelConfigs().Num(),
 					T119WheelCount
 				));
 				for (int32 WheelIndex = 0; WheelIndex < T119WheelCount; ++WheelIndex)
@@ -349,16 +359,14 @@ namespace
 					AddCheck(
 						Component->GetWheelStableId(WheelIndex) == T119OldStableIdBase + WheelIndex,
 						FString::Printf(
-							TEXT("T119 旧配置槽位 %d 稳定标识 %d != %d"),
+							TEXT("T119 定义槽位 %d 稳定标识 %d != %d"),
 							WheelIndex,
 							Component->GetWheelStableId(WheelIndex),
 							T119OldStableIdBase + WheelIndex
 						)
 					);
 				}
-				AddCheck(!Component->HasActiveVehicleDefinition(), TEXT("T119 旧基线不应处于资产模式"));
-				AddCheck(Component->GetActiveVehicleDefinition() == nullptr, TEXT("T119 旧基线生效定义不为空"));
-				AddCheck(!Component->HasControlGraph(), TEXT("T119 旧基线不应存在控制图"));
+
 
 				FCirrovaRoleHandle Resolved;
 				const ECirrovaRoleQueryResult ResolveResult = Component->ResolveWheelRole(
@@ -368,12 +376,12 @@ namespace
 				AddCheck(
 					ResolveResult == ECirrovaRoleQueryResult::HandleResolved,
 					FString::Printf(
-						TEXT("T119 旧基线解析 FrontLeft 返回 %s，期望 HandleResolved"),
+						TEXT("T119 解析 FrontLeft 返回 %s，期望 HandleResolved"),
 						RoleQueryResultText(ResolveResult)
 					)
 				);
 				AddMetric(
-					TEXT("t119_old_role_resolve_result"),
+					TEXT("t119_applied_role_resolve_result"),
 					static_cast<double>(static_cast<int32>(ResolveResult))
 				);
 				if (ResolveResult != ECirrovaRoleQueryResult::HandleResolved)
@@ -384,36 +392,15 @@ namespace
 				AddCheck(
 					Resolved.ProviderStableId == T119OldStableIdBase,
 					FString::Printf(
-						TEXT("T119 旧基线 FrontLeft 稳定标识 %lld != %d"),
+						TEXT("T119 FrontLeft 稳定标识 %lld != %d"),
 						static_cast<long long>(Resolved.ProviderStableId),
 						T119OldStableIdBase
 					)
 				);
-				OldHandle = Resolved;
-				AddMetric(TEXT("t119_old_handle_generation"), OldHandle.VehicleGeneration);
-				AddMetric(TEXT("t119_old_handle_layout_id"), static_cast<double>(OldHandle.LayoutId));
-				AddMetric(TEXT("t119_old_handle_slot"), OldHandle.WheelSlot);
-
-				Phase = EPhase::WaitOldSample;
-				PhaseStartElapsed = Elapsed;
-				return;
-			}
-
-			case EPhase::WaitOldSample:
-			{
-				if (!WaitForRoleSamples(Component, OldHandle, TEXT("T119 旧基线")))
-				{
-					if (!IsFinished() && PhaseTime > T119SampleWaitTimeoutSeconds)
-					{
-						FailAndCleanup(TEXT("T119 旧基线等待有效样本超时"));
-					}
-					return;
-				}
-
-				CaptureOldBaseline(Component);
-				if (IsFinished()) { return; }
-				ApplyDefinitionAndCheckImmediate(Component);
-				if (IsFinished()) { return; }
+				AppliedHandle = Resolved;
+				AddMetric(TEXT("t119_applied_handle_generation"), AppliedHandle.VehicleGeneration);
+				AddMetric(TEXT("t119_applied_handle_layout_id"), static_cast<double>(AppliedHandle.LayoutId));
+				AddMetric(TEXT("t119_applied_handle_slot"), AppliedHandle.WheelSlot);
 
 				Phase = EPhase::WaitAppliedSample;
 				PhaseStartElapsed = Elapsed;
@@ -486,39 +473,26 @@ namespace
 				AddMetric(TEXT("t119_module_graph_has_assembly"), bHasAssemblyKey && bHasAssemblyNumber ? 1.0 : 0.0);
 				AddMetric(TEXT("t119_module_graph_save_error_len"), SaveError.Len());
 
-				const int64 RevisionBeforeReject = Component->GetAppliedModuleRevision();
-				FString RejectError;
-				const bool bSetGraphAccepted = Component->TrySetModuleGraph(GraphDocument, RejectError);
+				FString ResubmitError;
+				const bool bResubmitted = Component->TrySetModuleGraph(GraphDocument, ResubmitError);
 				AddCheck(
-					!bSetGraphAccepted && !RejectError.IsEmpty(),
-					TEXT("T119 资产模式 TrySetModuleGraph 未按预期拒绝")
+					bResubmitted && ResubmitError.IsEmpty(),
+					TEXT("T119 资产模式下重新提交同一模块图失败：") + ResubmitError
 				);
-				const int64 RevisionAfterReject = Component->GetAppliedModuleRevision();
+				FString AfterResubmitJson;
+				FString AfterResubmitError;
+				const bool bSavedAfterResubmit =
+					Component->TrySaveModuleGraphJson(AfterResubmitJson, AfterResubmitError);
 				AddCheck(
-					RevisionAfterReject == RevisionBeforeReject,
-					FString::Printf(
-						TEXT("T119 资产模式拒绝编辑改变了模块修订：%lld -> %lld"),
-						static_cast<long long>(RevisionBeforeReject),
-						static_cast<long long>(RevisionAfterReject)
-					)
+					bSavedAfterResubmit == bSaved
+						&& (!bSaved || AfterResubmitJson.Equals(AppliedModuleGraphJson, ESearchCase::CaseSensitive)),
+					TEXT("T119 重新提交模块图改变了已接受模块图或保存状态")
 				);
-
-				FString AfterRejectJson;
-				FString AfterRejectError;
-				const bool bSavedAfterReject =
-					Component->TrySaveModuleGraphJson(AfterRejectJson, AfterRejectError);
-				AddCheck(
-					bSavedAfterReject == bSaved
-						&& (!bSaved || AfterRejectJson.Equals(AppliedModuleGraphJson, ESearchCase::CaseSensitive)),
-					TEXT("T119 资产模式拒绝编辑改变了已接受模块图或保存状态")
-				);
-				AddMetric(TEXT("t119_rejected_set_module_graph"), bSetGraphAccepted ? 1.0 : 0.0);
-				AddMetric(TEXT("t119_reject_error_len"), RejectError.Len());
-				AddMetric(TEXT("t119_reject_revision_before"), static_cast<double>(RevisionBeforeReject));
-				AddMetric(TEXT("t119_reject_revision_after"), static_cast<double>(RevisionAfterReject));
+				AddMetric(TEXT("t119_resubmit_set_module_graph"), bResubmitted ? 1.0 : 0.0);
+				AddMetric(TEXT("t119_resubmit_error_len"), ResubmitError.Len());
 				AddMetric(
-					TEXT("t119_reject_json_unchanged"),
-					(bSavedAfterReject && AfterRejectJson.Equals(AppliedModuleGraphJson, ESearchCase::CaseSensitive))
+					TEXT("t119_resubmit_json_unchanged"),
+					(bSavedAfterResubmit && AfterResubmitJson.Equals(AppliedModuleGraphJson, ESearchCase::CaseSensitive))
 						? 1.0
 						: 0.0
 				);
@@ -549,25 +523,6 @@ namespace
 				}
 
 				EvaluateMotionAndClear(Component, Actor);
-				if (IsFinished()) { return; }
-
-				Phase = EPhase::WaitClearedSample;
-				PhaseStartElapsed = Elapsed;
-				return;
-			}
-
-			case EPhase::WaitClearedSample:
-			{
-				if (!WaitForRoleSamples(Component, ClearedHandle, TEXT("T119 清除定义后")))
-				{
-					if (!IsFinished() && PhaseTime > T119SampleWaitTimeoutSeconds)
-					{
-						FailAndCleanup(TEXT("T119 清除定义后等待有效样本超时"));
-					}
-					return;
-				}
-
-				EvaluateClearedPhase(Component);
 				return;
 			}
 
@@ -580,10 +535,8 @@ namespace
 		enum class EPhase : uint8
 		{
 			Initializing,
-			WaitOldSample,
 			WaitAppliedSample,
 			Motion,
-			WaitClearedSample,
 			Finished
 		};
 
@@ -700,11 +653,12 @@ namespace
 				SlotById
 			));
 
+			const TArray<FCirrovaWheelConfig>& ActiveConfigs = Component->GetActiveWheelConfigs();
 			const int32 ConfigIndex = FindWheelConfigIndexByStableId(
-				Component->WheelConfigs,
+				ActiveConfigs,
 				Handle.ProviderStableId
 			);
-			AddCheck(Component->WheelConfigs.IsValidIndex(ConfigIndex), FString::Printf(
+			AddCheck(ActiveConfigs.IsValidIndex(ConfigIndex), FString::Printf(
 				TEXT("%s %s：未找到稳定标识 %lld 的轮配置"),
 				*Context,
 				ViewText,
@@ -732,7 +686,7 @@ namespace
 						&& State.bInContact == Sample.bInContact,
 					FString::Printf(TEXT("%s 表现：样本与插值遥测不一致"), *Context)
 				);
-				if (Component->WheelConfigs.IsValidIndex(ConfigIndex))
+				if (ActiveConfigs.IsValidIndex(ConfigIndex))
 				{
 					const float ExpectedTravel = State.RestLength - State.SuspensionLength;
 					AddCheck(
@@ -767,10 +721,10 @@ namespace
 						&& State.bInContact == Sample.bInContact,
 					FString::Printf(TEXT("%s 原始：样本与轮态遥测不一致"), *Context)
 				);
-				if (Component->WheelConfigs.IsValidIndex(ConfigIndex))
+				if (ActiveConfigs.IsValidIndex(ConfigIndex))
 				{
 					const float ExpectedTravel =
-						Component->WheelConfigs[ConfigIndex].SuspensionRestLength
+						ActiveConfigs[ConfigIndex].SuspensionRestLength
 						- State.SuspensionLength;
 					AddCheck(
 						FMath::IsNearlyEqual(Sample.TravelM, ExpectedTravel, T119TravelTolerance),
@@ -778,161 +732,12 @@ namespace
 							TEXT("%s 原始：TravelM %.6f != 配置自由长度 %.6f - SuspensionLength %.6f"),
 							*Context,
 							Sample.TravelM,
-							Component->WheelConfigs[ConfigIndex].SuspensionRestLength,
+							ActiveConfigs[ConfigIndex].SuspensionRestLength,
 							State.SuspensionLength
 						)
 					);
 				}
 			}
-		}
-
-		void CaptureOldBaseline(UCirrovaVehicleComponent* Component)
-		{
-			OldWheelConfigs = Component->WheelConfigs;
-			OldRoleDeclarations = Component->RoleDeclarations;
-			OldRoleProviderBindings = Component->RoleProviderBindings;
-			OldSettingsHash = Component->GetResolvedSettingsHash();
-			OldAppliedModuleRevision = Component->GetAppliedModuleRevision();
-
-			AddCheck(!Component->HasActiveVehicleDefinition(), TEXT("T119 旧基线不应处于资产模式"));
-			AddCheck(Component->GetActiveVehicleDefinition() == nullptr, TEXT("T119 旧基线生效定义不为空"));
-			AddCheck(!Component->HasControlGraph(), TEXT("T119 旧基线不应存在控制图"));
-			AddMetric(TEXT("t119_old_settings_hash"), static_cast<double>(OldSettingsHash));
-			AddMetric(TEXT("t119_old_module_revision"), static_cast<double>(OldAppliedModuleRevision));
-			AddMetric(TEXT("t119_old_wheel_config_count"), OldWheelConfigs.Num());
-			AddMetric(TEXT("t119_old_role_declaration_count"), OldRoleDeclarations.Num());
-			AddMetric(TEXT("t119_old_provider_binding_count"), OldRoleProviderBindings.Num());
-
-			FString LegacyJson;
-			FString LegacyError;
-			const bool bLegacySaved = Component->TrySaveModuleGraphJson(LegacyJson, LegacyError);
-			AddMetric(TEXT("t119_old_save_module_graph_ok"), bLegacySaved ? 1.0 : 0.0);
-			AddMetric(TEXT("t119_old_save_module_graph_json_len"), LegacyJson.Len());
-			AddMetric(TEXT("t119_old_save_module_graph_error_len"), LegacyError.Len());
-
-			FCirrovaWheelRoleSample RawSample;
-			const ECirrovaRoleQueryResult RawResult =
-				Component->ReadWheelRoleRaw(OldHandle, RawSample);
-			AddCheck(RawResult == ECirrovaRoleQueryResult::SampleValid, FString::Printf(
-				TEXT("T119 旧基线原始样本状态 %s，期望 SampleValid"),
-				RoleQueryResultText(RawResult)
-			));
-			AddMetric(TEXT("t119_old_sample_steer_deg"), RawSample.SteerAngleDegrees);
-			AddMetric(TEXT("t119_old_sample_spin_rad"), RawSample.SpinAngleRad);
-			AddMetric(TEXT("t119_old_sample_travel_m"), RawSample.TravelM);
-		}
-
-		void ApplyDefinitionAndCheckImmediate(UCirrovaVehicleComponent* Component)
-		{
-			if (!IsValid(Component))
-			{
-				FailAndCleanup(TEXT("T119 应用定义前组件缺失"));
-				return;
-			}
-
-			UCirrovaVehicleDefinition* Asset = CirrovaTestDefinition::CreateDefaultDefinition(
-				GetTransientPackage(),
-				T119OldStableIdBase
-			);
-			AddCheck(Asset != nullptr, TEXT("T119 临时定义资产创建失败"));
-			if (!Asset)
-			{
-				FailAndCleanup(TEXT(""));
-				return;
-			}
-			DefinitionAsset = TStrongObjectPtr<UCirrovaVehicleDefinition>(Asset);
-
-			FString ValidateError;
-			AddCheck(
-				GraphDocument.Validate(ValidateError) && ValidateError.IsEmpty(),
-				FString::Printf(TEXT("T119 设置到资产前的模块图校验失败：%s"), *ValidateError)
-			);
-
-			Asset->bUseModuleGraph = true;
-			Asset->ModuleGraph = GraphDocument;
-
-			TArray<FCirrovaDefinitionDiagnostic> ApplyDiags;
-			const bool bApplied = Component->TryApplyVehicleDefinition(Asset, ApplyDiags);
-			AddCheck(bApplied, FString::Printf(
-				TEXT("T119 应用含模块图定义失败（%d 条诊断）"),
-				ApplyDiags.Num()
-			));
-			AddCheck(
-				CountDefinitionErrors(ApplyDiags) == 0,
-				FString::Printf(
-					TEXT("T119 含模块图定义应用产生 %d 条 Error 诊断"),
-					CountDefinitionErrors(ApplyDiags)
-				)
-			);
-			AddMetric(TEXT("t119_apply_ok"), bApplied ? 1.0 : 0.0);
-			AddMetric(TEXT("t119_apply_diag_count"), ApplyDiags.Num());
-			AddMetric(TEXT("t119_apply_error_diag_count"), CountDefinitionErrors(ApplyDiags));
-			if (!bApplied)
-			{
-				FailAndCleanup(TEXT(""));
-				return;
-			}
-
-			AddCheck(Component->HasActiveVehicleDefinition(), TEXT("T119 应用定义后未进入资产模式"));
-			AddCheck(
-				Component->GetActiveVehicleDefinition() == Asset,
-				TEXT("T119 应用定义后生效定义不是目标资产")
-			);
-			AddCheck(
-				Component->HasControlGraph() == Asset->bUseControlGraph,
-				FString::Printf(
-					TEXT("T119 应用定义后控制图状态 %d 与定义 %d 不一致"),
-					Component->HasControlGraph() ? 1 : 0,
-					Asset->bUseControlGraph ? 1 : 0
-				)
-			);
-
-			FCirrovaWheelRoleSample StaleSample;
-			AddCheck(
-				Component->ReadWheelRoleRaw(OldHandle, StaleSample)
-					== ECirrovaRoleQueryResult::StaleHandle,
-				TEXT("T119 应用定义后旧句柄原始读取未返回 StaleHandle")
-			);
-			AddCheck(
-				Component->ReadWheelRolePresentation(OldHandle, StaleSample)
-					== ECirrovaRoleQueryResult::StaleHandle,
-				TEXT("T119 应用定义后旧句柄表现读取未返回 StaleHandle")
-			);
-
-			FCirrovaRoleHandle Resolved;
-			const ECirrovaRoleQueryResult ResolveResult = Component->ResolveWheelRole(
-				T119RoleFrontLeft,
-				Resolved
-			);
-			AddCheck(
-				ResolveResult == ECirrovaRoleQueryResult::HandleResolved,
-				FString::Printf(
-					TEXT("T119 应用定义后解析 FrontLeft 返回 %s，期望 HandleResolved"),
-					RoleQueryResultText(ResolveResult)
-				)
-			);
-			AddMetric(
-				TEXT("t119_applied_role_resolve_result"),
-				static_cast<double>(static_cast<int32>(ResolveResult))
-			);
-			if (ResolveResult != ECirrovaRoleQueryResult::HandleResolved)
-			{
-				FailAndCleanup(TEXT(""));
-				return;
-			}
-			AddCheck(
-				Resolved.ProviderStableId == T119OldStableIdBase,
-				FString::Printf(
-					TEXT("T119 应用定义后 FrontLeft 稳定标识 %lld != %d"),
-					static_cast<long long>(Resolved.ProviderStableId),
-					T119OldStableIdBase
-				)
-			);
-			AppliedHandle = Resolved;
-			AddMetric(TEXT("t119_applied_handle_generation"), AppliedHandle.VehicleGeneration);
-			AddMetric(TEXT("t119_applied_handle_layout_id"), static_cast<double>(AppliedHandle.LayoutId));
-			AddMetric(TEXT("t119_applied_handle_slot"), AppliedHandle.WheelSlot);
-			AddMetric(TEXT("t119_apply_revision_before_wait"), static_cast<double>(Component->GetAppliedModuleRevision()));
 		}
 
 		void TrackMotionTick(ACirrovaTestDefinitionActorA* Actor)
@@ -1045,33 +850,21 @@ namespace
 			AddMetric(TEXT("t119_cleared_definition_diag_count"), Component->GetDefinitionDiagnostics().Num());
 
 			AddCheck(
-				WheelConfigsExactEqual(Component->WheelConfigs, OldWheelConfigs),
-				TEXT("T119 清除定义后轮配置与旧基线不一致")
+				Component->GetActiveWheelConfigs().IsEmpty()
+					&& Component->GetActiveAxles().IsEmpty()
+					&& Component->GetActiveDriveLayout() == ECirrovaDriveLayout::AWD,
+				TEXT("T119 清除定义后活动配置未清空")
 			);
-			const uint64 ClearedHash = Component->GetResolvedSettingsHash();
+
+			AddCheck(!Component->IsComponentTickEnabled(), TEXT("T119 清除定义后组件未停机"));
+			FCirrovaEffectiveRoleBinding EffectiveBinding;
+			FTransform ClearedMountPose;
 			AddCheck(
-				ClearedHash == OldSettingsHash,
-				FString::Printf(
-					TEXT("T119 清除定义后设置哈希变化：基线 %llu 当前 %llu"),
-					static_cast<unsigned long long>(OldSettingsHash),
-					static_cast<unsigned long long>(ClearedHash)
-				)
+				!Component->TryGetEffectiveRoleBinding(T119RoleFrontLeft, EffectiveBinding)
+					&& !Component->TryGetResolvedRoleMountPose(T119RoleFrontLeft, ClearedMountPose),
+				TEXT("T119 清除定义后有效角色或安装位姿未清空")
 			);
-			AddMetric(TEXT("t119_cleared_settings_hash"), static_cast<double>(ClearedHash));
-			AddMetric(TEXT("t119_cleared_wheel_config_count"), Component->WheelConfigs.Num());
-			AddCheck(!Component->HasControlGraph(), TEXT("T119 清除定义后控制图未恢复为空"));
-			AddCheck(
-				RoleDeclarationsEqual(Component->RoleDeclarations, OldRoleDeclarations),
-				TEXT("T119 清除定义后旧角色声明未恢复")
-			);
-			AddCheck(
-				RoleProviderBindingsEqual(Component->RoleProviderBindings, OldRoleProviderBindings),
-				TEXT("T119 清除定义后旧角色映射未恢复")
-			);
-			AddMetric(
-				TEXT("t119_cleared_role_declarations_equal"),
-				RoleDeclarationsEqual(Component->RoleDeclarations, OldRoleDeclarations) ? 1.0 : 0.0
-			);
+			AddMetric(TEXT("t119_cleared_wheel_config_count"), Component->GetActiveWheelConfigs().Num());
 
 			FString LegacyAfterJson;
 			FString LegacyAfterError;
@@ -1079,7 +872,7 @@ namespace
 				Component->TrySaveModuleGraphJson(LegacyAfterJson, LegacyAfterError);
 			AddCheck(
 				!bLegacySavedAgain,
-				TEXT("T119 清除定义后旧列表模式 TrySaveModuleGraphJson 仍返回成功")
+				TEXT("T119 清除定义后 TrySaveModuleGraphJson 仍返回成功")
 			);
 			AddMetric(TEXT("t119_cleared_save_module_graph_ok"), bLegacySavedAgain ? 1.0 : 0.0);
 			AddMetric(TEXT("t119_cleared_save_module_graph_json_len"), LegacyAfterJson.Len());
@@ -1090,7 +883,7 @@ namespace
 						== ECirrovaRoleQueryResult::StaleHandle
 					&& Component->ReadWheelRolePresentation(AppliedHandle, StaleSample)
 						== ECirrovaRoleQueryResult::StaleHandle,
-				TEXT("T119 清除定义重建后资产模式句柄未失效")
+				TEXT("T119 清除定义后资产模式句柄未失效")
 			);
 
 			FCirrovaRoleHandle Resolved;
@@ -1099,85 +892,19 @@ namespace
 				Resolved
 			);
 			AddCheck(
-				ResolveResult == ECirrovaRoleQueryResult::HandleResolved
-					&& Resolved.ProviderStableId == T119OldStableIdBase,
+				ResolveResult == ECirrovaRoleQueryResult::RoleNotDeclared,
 				FString::Printf(
-					TEXT("T119 清除定义后解析旧 FrontLeft 返回 %s 或稳定标识 %lld"),
-					RoleQueryResultText(ResolveResult),
-					static_cast<long long>(Resolved.ProviderStableId)
+					TEXT("T119 清除定义后解析 FrontLeft 返回 %s，期望 RoleNotDeclared"),
+					RoleQueryResultText(ResolveResult)
 				)
 			);
 			AddMetric(
 				TEXT("t119_cleared_role_resolve_result"),
 				static_cast<double>(static_cast<int32>(ResolveResult))
 			);
-			if (ResolveResult != ECirrovaRoleQueryResult::HandleResolved)
-			{
-				FailAndCleanup(TEXT(""));
-				return;
-			}
-			ClearedHandle = Resolved;
-			AddMetric(TEXT("t119_cleared_handle_generation"), ClearedHandle.VehicleGeneration);
-			AddMetric(TEXT("t119_cleared_handle_layout_id"), static_cast<double>(ClearedHandle.LayoutId));
-			AddMetric(TEXT("t119_cleared_handle_slot"), ClearedHandle.WheelSlot);
-		}
-
-		void EvaluateClearedPhase(UCirrovaVehicleComponent* Component)
-		{
-			if (!IsValid(Component))
-			{
-				FailAndCleanup(TEXT("T119 清除定义后评估组件缺失"));
-				return;
-			}
-
-			CheckRoleSampleMatchesTelemetry(
-				Component,
-				ClearedHandle,
-				false,
-				TEXT("T119 清除定义后")
-			);
-			CheckRoleSampleMatchesTelemetry(
-				Component,
-				ClearedHandle,
-				true,
-				TEXT("T119 清除定义后")
-			);
-
-			FCirrovaWheelRoleSample RawSample;
-			if (Component->ReadWheelRoleRaw(ClearedHandle, RawSample)
-				== ECirrovaRoleQueryResult::SampleValid)
-			{
-				AddMetric(TEXT("t119_cleared_sample_steer_deg"), RawSample.SteerAngleDegrees);
-				AddMetric(TEXT("t119_cleared_sample_spin_rad"), RawSample.SpinAngleRad);
-				AddMetric(TEXT("t119_cleared_sample_travel_m"), RawSample.TravelM);
-			}
-
-			AddCheck(
-				!Component->HasActiveVehicleDefinition()
-					&& Component->GetActiveVehicleDefinition() == nullptr,
-				TEXT("T119 清除定义样本有效后资产状态异常")
-			);
-			AddCheck(
-				Component->GetResolvedSettingsHash() == OldSettingsHash,
-				TEXT("T119 清除定义样本有效后设置哈希与旧基线不一致")
-			);
-			AddCheck(
-				WheelConfigsExactEqual(Component->WheelConfigs, OldWheelConfigs),
-				TEXT("T119 清除定义样本有效后轮配置与旧基线不一致")
-			);
-			AddCheck(
-				RoleDeclarationsEqual(Component->RoleDeclarations, OldRoleDeclarations),
-				TEXT("T119 清除定义样本有效后旧角色声明不一致")
-			);
-			AddCheck(
-				RoleProviderBindingsEqual(Component->RoleProviderBindings, OldRoleProviderBindings),
-				TEXT("T119 清除定义样本有效后旧角色映射不一致")
-			);
-
 			AddMetric(TEXT("t119_final_settings_hash"), static_cast<double>(Component->GetResolvedSettingsHash()));
 			AddMetric(TEXT("t119_final_definition_active"), Component->HasActiveVehicleDefinition() ? 1.0 : 0.0);
-
-			CompleteAndCleanup(TEXT("T119 定义内模块图正向应用、编辑拒绝与清除恢复验证通过"));
+			CompleteAndCleanup(TEXT("T119 定义内模块图正向应用、重提交与清除安全停机验证通过"));
 		}
 
 		EPhase Phase = EPhase::Initializing;

@@ -1110,12 +1110,10 @@ namespace
 		)
 		{
 			FCirrovaModuleGraphDocument Doc;
-			Doc.SchemaVersion = CirrovaModuleGraph::SchemaVersion;
 			Doc.AssemblyId = AssemblyId;
 			FCirrovaGraphModule Module;
 			Module.StableId = ModuleStableId;
 			Module.TypeId = TypeId;
-			Module.TypeVersion = CirrovaModuleGraph::EffectorTypeVersion;
 			Module.LocalTransform = FTransform::Identity;
 			Doc.Modules.Add(MoveTemp(Module));
 			return Doc;
@@ -1355,7 +1353,19 @@ namespace
 						FName(TEXT("Thruster")), 13401, FName(TEXT("ThrusterCounter"))));
 				if (!Instance || Instance == CounterInstance.Get() || Instance->ActivateCount < 1)
 				{
-					if (Now - PhaseStart > 4.0) { Fail(TEXT("T134 behavior not recreated after topology rebuild")); }
+					if (Now - PhaseStart > 4.0)
+					{
+						FCirrovaGtPlan Plan;
+						Component->GetAppliedGtPlan(Plan);
+						Fail(FString::Printf(
+							TEXT("T134 behavior not recreated after topology rebuild (instance=%d same=%d activate=%d templates=%d planBehaviors=%d instances=%d)"),
+							Instance ? 1 : 0,
+							Instance == CounterInstance.Get() ? 1 : 0,
+							Instance ? Instance->ActivateCount : -1,
+							Component->GetGameplayBehaviorTemplates().Num(),
+							Plan.Behaviors.Num(),
+							Component->GetGameplayBehaviorInstanceCount()));
+					}
 					return;
 				}
 				AddCheck(CounterInstance.IsValid() && CounterInstance->ReleaseCount >= 1,

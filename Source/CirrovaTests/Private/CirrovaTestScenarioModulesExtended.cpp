@@ -1,6 +1,5 @@
 #include "CirrovaTestScenarios.h"
 
-#include "CirrovaControlGraph.h"
 #include "CirrovaEngineAero.h"
 #include "CirrovaModule.h"
 #include "CirrovaModuleRegistry.h"
@@ -18,11 +17,15 @@ namespace
 	public:
 		virtual void PreSolve(const FCirrovaModuleContext& Context, FCirrovaCommandBuffer&) override
 		{
-			TriggerLevel = FMath::IsFinite(Context.TriggerLevel) ? Context.TriggerLevel : -1.0f;
+			const FCirrovaModulePortSample* TriggerSample = Context.FindSignalInput(FName(TEXT("Trigger")));
+			const float Level = TriggerSample && TriggerSample->bValid && FMath::IsFinite(TriggerSample->Value)
+				? FMath::Clamp(TriggerSample->Value, 0.0f, 1.0f)
+				: 0.0f;
+			TriggerLevel = Level;
 			Throttle = Context.Throttle;
 			Steering = Context.Steering;
 			VehicleSpeed = Context.VehicleSpeedMps;
-			bTriggered = Context.bTriggered;
+			bTriggered = Level > 0.5f;
 			bEngineEnabled = Context.bEngineEnabled;
 			Gear = Context.CurrentGear;
 			EngineRPM = Context.EngineRPM;
@@ -68,9 +71,9 @@ namespace
 		);
 	}
 
-	FCirrovaModuleConfig MakeWingConfig(const float AreaM2, const float CamberDeg)
+	FCirrovaTestModuleConfig MakeWingConfig(const float AreaM2, const float CamberDeg)
 	{
-		FCirrovaModuleConfig Config;
+		FCirrovaTestModuleConfig Config;
 		Config.TypeId = FName(TEXT("Aerofoil"));
 		Config.StableId = 1;
 		// 模块本地 +X 转为世界 +Z（升力向上）。
@@ -84,11 +87,12 @@ namespace
 		return Config;
 	}
 
-	FCirrovaModuleConfig MakeThrusterConfig(const float MaxThrustN, const float ThrustN, const bool bUseThrottle)
+	FCirrovaTestModuleConfig MakeThrusterConfig(const float MaxThrustN, const float ThrustN, const bool bUseThrottle)
 	{
-		FCirrovaModuleConfig Config;
+		FCirrovaTestModuleConfig Config;
 		Config.TypeId = FName(TEXT("Thruster"));
 		Config.StableId = 2;
+		Config.Channel = FName(TEXT("T59Thruster"));
 		Config.LocalTransform = FTransform(FQuat(FVector(0.0f, 1.0f, 0.0f), FMath::DegreesToRadians(-90.0f)));
 		Config.Parameters.Add(FName(TEXT("ThrustN")), ThrustN);
 		Config.Parameters.Add(FName(TEXT("MaxThrustN")), MaxThrustN);
@@ -99,12 +103,12 @@ namespace
 		return Config;
 	}
 
-	FCirrovaModuleConfig MakeProbeConfig(const FName TriggerChannel)
+	FCirrovaTestModuleConfig MakeProbeConfig(const FName InChannel)
 	{
-		FCirrovaModuleConfig Config;
+		FCirrovaTestModuleConfig Config;
 		Config.TypeId = FName(TEXT("ContextProbe"));
 		Config.StableId = 5;
-		Config.TriggerChannel = TriggerChannel;
+		Config.Channel = InChannel;
 		return Config;
 	}
 
@@ -287,7 +291,7 @@ namespace
 			ACirrovaTestVehicle* ThrusterActor = Harness.GetVehicle(0);
 			if (UCirrovaVehicleComponent* ThrusterVehicle = ThrusterActor ? ThrusterActor->GetVehicleComponent() : nullptr)
 			{
-				ThrusterVehicle->SetModuleTrigger(0, true);
+				ThrusterVehicle->SetInputAxis1D(FName(TEXT("T59Thruster")), 1.0f);
 				ThrusterVehicle->SetThrottle(1.0f);
 				ThrusterVehicle->SetSteering(0.5f);
 			}
@@ -337,33 +341,13 @@ namespace
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, -8.0f), Setup);
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, 8.0f), Setup);
 
-			// 控制图常量 0.8 / 0.2 写入模块触发通道。
-			const auto ApplyControlGraph = [&](const int32 VehicleIndex, const float Level)
+			// 输入通道电平 0.8 / 0.2 写入模块触发源（WingGate）。
+			const auto ApplyTriggerLevel = [&](const int32 VehicleIndex, const float Level)
 			{
-				FCirrovaControlGraphDocument Doc;
-				Doc.SchemaVersion = CirrovaControlGraph::SchemaVersion;
-				FCirrovaControlGraphNode& Constant = Doc.Nodes.AddDefaulted_GetRef();
-				Constant.StableId = 1;
-				Constant.Type = CirrovaControlGraph::TypeConstant;
-				Constant.Operation = FName(TEXT("Value"));
-				Constant.Parameters.Add(FName(TEXT("Value")), Level);
-				FCirrovaControlGraphNode& Output = Doc.Nodes.AddDefaulted_GetRef();
-				Output.StableId = 2;
-				Output.Type = CirrovaControlGraph::TypeOutput;
-				Output.Operation = FName(TEXT("Channel"));
-				Output.Channel = FName(TEXT("WingGate"));
-				FCirrovaControlGraphEdge& Edge = Doc.Edges.AddDefaulted_GetRef();
-				Edge.StableId = 1;
-				Edge.SourceNode = 1;
-				Edge.SourcePort = CirrovaControlGraph::PortOut;
-				Edge.TargetNode = 2;
-				Edge.TargetPort = CirrovaControlGraph::PortA;
-				FString Error;
 				ACirrovaTestVehicle* TestVehicle = Harness.GetVehicle(VehicleIndex);
 				if (UCirrovaVehicleComponent* Vehicle = TestVehicle ? TestVehicle->GetVehicleComponent() : nullptr)
 				{
-					const bool bOk = Vehicle->TrySetControlGraph(Doc, Error);
-					if (!bOk) { AddFailure(FString::Printf(TEXT("控制图设置失败：%s"), *Error)); }
+					Vehicle->SetInputAxis1D(FName(TEXT("WingGate")), Level);
 					Vehicle->SetThrottle(0.6f);
 					Vehicle->SetSteering(0.25f);
 				}
@@ -372,8 +356,8 @@ namespace
 					AddFailure(FString::Printf(TEXT("探针测试载具 %d 组件丢失"), VehicleIndex));
 				}
 			};
-			ApplyControlGraph(0, 0.8f);
-			ApplyControlGraph(1, 0.2f);
+			ApplyTriggerLevel(0, 0.8f);
+			ApplyTriggerLevel(1, 0.2f);
 		}
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override

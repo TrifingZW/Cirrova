@@ -69,8 +69,7 @@ namespace CirrovaTest
 	TUniquePtr<FCirrovaTestScenario> CreateDistributedScenario(const FString& Name);
 	TUniquePtr<FCirrovaTestScenario> CreateModuleSchemaScenario(const FString& Name);
 	TUniquePtr<FCirrovaTestScenario> CreatePropellerScenario(const FString& Name);
-	TUniquePtr<FCirrovaTestScenario> CreateControlGraphScenario(const FString& Name);
-	TUniquePtr<FCirrovaTestScenario> CreateControlGraph2Scenario(const FString& Name);
+
 	TUniquePtr<FCirrovaTestScenario> CreateExtendedScenario(const FString& Name);
 	TUniquePtr<FCirrovaTestScenario> CreateModulesExtendedScenario(const FString& Name);
 	TUniquePtr<FCirrovaTestScenario> CreateExtended2Scenario(const FString& Name);
@@ -82,7 +81,6 @@ namespace CirrovaTest
 	TUniquePtr<FCirrovaTestScenario> CreateJoltScenarioPart1(const FString& Name);
 	TUniquePtr<FCirrovaTestScenario> CreateJoltScenarioPart2(const FString& Name);
 	TUniquePtr<FCirrovaTestScenario> CreateCoreSelfTestScenario();
-	TUniquePtr<FCirrovaTestScenario> CreateLegacyBaselineScenario();
 	TUniquePtr<FCirrovaTestScenario> CreateDefinitionScenario(const FString& Name);
 	TUniquePtr<FCirrovaTestScenario> CreateDefinitionSharingScenario(const FString& Name);
 	TUniquePtr<FCirrovaTestScenario> CreateDefinitionGraphScenario(const FString& Name);
@@ -95,7 +93,12 @@ namespace CirrovaTest
 	TUniquePtr<FCirrovaTestScenario> CreatePerformanceScenario(const FString& Name);
 	TUniquePtr<FCirrovaTestScenario> CreateRuntimeStatsScenario(const FString& Name);
 	TUniquePtr<FCirrovaTestScenario> CreateTankStateScenario(const FString& Name);
-	TUniquePtr<FCirrovaTestScenario> CreateLegacyCoverageScenario(const FString& Name);
 	TUniquePtr<FCirrovaTestScenario> CreateRoleScenario(const FString& Name);
 	TUniquePtr<FCirrovaTestScenario> CreateTopologyScenario(const FString& Name);
+	TUniquePtr<FCirrovaTestScenario> CreateModuleDefinitionScenario(const FString& Name);
+	TUniquePtr<FCirrovaTestScenario> CreatePhase4Scenario(const FString& Name);
+	TUniquePtr<FCirrovaTestScenario> CreatePresentationHandlerScenario(const FString& Name);
+	TUniquePtr<FCirrovaTestScenario> CreateRuntimeModuleRefreshScenario(const FString& Name);
+	TUniquePtr<FCirrovaTestScenario> CreateBlueprintBehaviorScenario(const FString& Name);
+
 }

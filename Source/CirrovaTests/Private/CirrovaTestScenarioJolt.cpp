@@ -6,6 +6,7 @@
 #include "CirrovaTestSupport.h"
 #include "CirrovaTestVehicle.h"
 #include "CirrovaVehicleComponent.h"
+#include "CirrovaVehicleDefinition.h"
 #include "Components/BoxComponent.h"
 #include "Engine/World.h"
 
@@ -301,7 +302,7 @@ namespace
 				else
 				{
 					Setup.ProbeMode = ECirrovaWheelProbeMode::Cylinder;
-					Setup.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
+					Setup.CustomizeDefinition = [](FCirrovaTestPresetConfig& Vehicle)
 					{
 						for (FCirrovaWheelConfig& Config : Vehicle.WheelConfigs)
 						{
@@ -577,7 +578,7 @@ namespace
 
 			FCirrovaTestVehicleSetup FreqSetup;
 			FreqSetup.bEnableAerodynamics = false;
-			FreqSetup.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
+			FreqSetup.CustomizeDefinition = [](FCirrovaTestPresetConfig& Vehicle)
 			{
 				for (FCirrovaWheelConfig& Config : Vehicle.WheelConfigs)
 				{
@@ -591,7 +592,7 @@ namespace
 
 			FCirrovaTestVehicleSetup MassNormSetup;
 			MassNormSetup.bEnableAerodynamics = false;
-			MassNormSetup.CustomizeComponent = [StiffnessPerMass, DampingPerMass](UCirrovaVehicleComponent& Vehicle)
+			MassNormSetup.CustomizeDefinition = [StiffnessPerMass, DampingPerMass](FCirrovaTestPresetConfig& Vehicle)
 			{
 				for (FCirrovaWheelConfig& Config : Vehicle.WheelConfigs)
 				{
@@ -663,12 +664,12 @@ namespace
 						FString::Printf(TEXT("%s 弹簧阻尼无效 %.3f N·s/m"), *WheelLabel, Wheel.SpringDampingNsPerM));
 					MeanEffectiveMass[Index] += Wheel.EffectiveMassKg;
 
-					if (!Component->WheelConfigs.IsValidIndex(WheelIndex))
+					if (!Component->GetActiveWheelConfigs().IsValidIndex(WheelIndex))
 					{
-						AddFailure(FString::Printf(TEXT("%s 缺少车轮配置"), *WheelLabel));
+						AddFailure(FString::Printf(TEXT("%s 缺少轮配置。"), *WheelLabel));
 						continue;
 					}
-					const FCirrovaWheelConfig& Config = Component->WheelConfigs[WheelIndex];
+					const FCirrovaWheelConfig& Config = Component->GetActiveWheelConfigs()[WheelIndex];
 					float ExpectedStiffness = 0.0f;
 					float ExpectedDamping = 0.0f;
 					if (Index == 0)
@@ -791,7 +792,7 @@ namespace
 				Setup.bEnableAerodynamics = false;
 				if (Index == 1)
 				{
-					Setup.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
+					Setup.CustomizeDefinition = [](FCirrovaTestPresetConfig& Vehicle)
 					{
 						for (FCirrovaWheelConfig& Config : Vehicle.WheelConfigs)
 						{
@@ -824,7 +825,7 @@ namespace
 				TiltRestLengthM * TiltCos + RearRadiusCm * 0.01f - HalfWheelbaseM * TiltSin + 0.02f;
 
 			auto ApplyTiltedWheels = [TiltTrackHalfCm, TiltWheelBaseHalfCm, FrontRadiusCm, RearRadiusCm, TiltStiffness, TiltRestLengthM](
-				UCirrovaVehicleComponent& Vehicle)
+				FCirrovaTestPresetConfig& Vehicle)
 			{
 				for (int32 WheelIndex = 0; WheelIndex < Vehicle.WheelConfigs.Num(); ++WheelIndex)
 				{
@@ -862,8 +863,8 @@ namespace
 				FCirrovaTestVehicleSetup TiltSetup;
 				TiltSetup.bEnableAerodynamics = false;
 				TiltSetup.ChassisExtentCm = FVector(120.0f, 60.0f, 15.0f);
-				TiltSetup.CustomizeComponent = [ApplyTiltedWheels, bEnableGeometryCompensation](
-					UCirrovaVehicleComponent& Vehicle)
+				TiltSetup.CustomizeDefinition = [ApplyTiltedWheels, bEnableGeometryCompensation](
+					FCirrovaTestPresetConfig& Vehicle)
 				{
 					ApplyTiltedWheels(Vehicle);
 					if (!bEnableGeometryCompensation)
@@ -997,7 +998,7 @@ namespace
 
 			FCirrovaTestVehicleSetup FixedSetup;
 			FixedSetup.bEnableAerodynamics = false;
-			FixedSetup.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
+			FixedSetup.CustomizeDefinition = [](FCirrovaTestPresetConfig& Vehicle)
 			{
 				for (FCirrovaWheelConfig& Config : Vehicle.WheelConfigs)
 				{
@@ -1011,7 +1012,7 @@ namespace
 
 			FCirrovaTestVehicleSetup ContactSetup;
 			ContactSetup.bEnableAerodynamics = false;
-			ContactSetup.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
+			ContactSetup.CustomizeDefinition = [](FCirrovaTestPresetConfig& Vehicle)
 			{
 				for (FCirrovaWheelConfig& Config : Vehicle.WheelConfigs)
 				{
@@ -1024,7 +1025,7 @@ namespace
 			// 非法对照：FixedBodyPoint 但无有效固定点（零向量相对挂点超限），应被配置校验拒绝。
 			FCirrovaTestVehicleSetup MissingPointSetup;
 			MissingPointSetup.bEnableAerodynamics = false;
-			MissingPointSetup.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
+			MissingPointSetup.CustomizeDefinition = [](FCirrovaTestPresetConfig& Vehicle)
 			{
 				for (FCirrovaWheelConfig& Config : Vehicle.WheelConfigs)
 				{
@@ -1038,7 +1039,7 @@ namespace
 			const float QuietNaN = std::numeric_limits<float>::quiet_NaN();
 			FCirrovaTestVehicleSetup NanPointSetup;
 			NanPointSetup.bEnableAerodynamics = false;
-			NanPointSetup.CustomizeComponent = [QuietNaN](UCirrovaVehicleComponent& Vehicle)
+			NanPointSetup.CustomizeDefinition = [QuietNaN](FCirrovaTestPresetConfig& Vehicle)
 			{
 				for (FCirrovaWheelConfig& Config : Vehicle.WheelConfigs)
 				{
@@ -1116,10 +1117,10 @@ namespace
 						AddCheck(PointToCenterCm > 10.0f,
 							FString::Printf(TEXT("%s FixedBodyPoint 作用点与轮心几乎重合 %.2f cm"),
 								*WheelLabel, PointToCenterCm));
-						if (Component->WheelConfigs.IsValidIndex(WheelIndex))
+						if (Component->GetActiveWheelConfigs().IsValidIndex(WheelIndex))
 						{
 							const FVector ConfiguredLocal =
-								Component->WheelConfigs[WheelIndex].Slot.SuspensionForcePointLocalCm;
+								Component->GetActiveWheelConfigs()[WheelIndex].Slot.SuspensionForcePointLocalCm;
 							const FVector ActualLocal =
 								ChassisTransform.InverseTransformPosition(Wheel.SuspensionForcePointWorld);
 							const float LocalErrorCm = static_cast<float>(FVector::Dist(ActualLocal, ConfiguredLocal));
@@ -1180,7 +1181,19 @@ namespace
 					continue;
 				}
 				FString Error;
-				const bool bValid = Component->ValidateResolvedSettings(Error);
+				bool bValid = Component->ValidateResolvedSettings(Error);
+				if (!Component->HasActiveVehicleDefinition())
+				{
+					bValid = false;
+					Error.Reset();
+					for (const FCirrovaDefinitionDiagnostic& Diagnostic : Component->GetDefinitionDiagnostics())
+					{
+						if (!Diagnostic.IsError()) { continue; }
+						if (!Error.IsEmpty()) { Error += TEXT("；"); }
+						Error += FString::Printf(TEXT("%s: %s"),
+							*Diagnostic.FieldName.ToString(), *Diagnostic.Message);
+					}
+				}
 				AddCheck(bInvalidExpected[Index - 3] && !bValid && !Error.IsEmpty(),
 					FString::Printf(TEXT("%s 非法使用点未被拒绝（valid=%d error=%s）"),
 						*Label, bValid ? 1 : 0, *Error));
@@ -1289,7 +1302,7 @@ namespace
 
 			FCirrovaTestVehicleSetup CurveSetup;
 			CurveSetup.bEnableAerodynamics = false;
-			CurveSetup.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
+			CurveSetup.CustomizeDefinition = [](FCirrovaTestPresetConfig& Vehicle)
 			{
 				for (FCirrovaWheelConfig& Config : Vehicle.WheelConfigs)
 				{
@@ -1317,7 +1330,7 @@ namespace
 
 			FCirrovaTestVehicleSetup ZeroSetup;
 			ZeroSetup.bEnableAerodynamics = false;
-			ZeroSetup.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
+			ZeroSetup.CustomizeDefinition = [](FCirrovaTestPresetConfig& Vehicle)
 			{
 				for (FCirrovaWheelConfig& Config : Vehicle.WheelConfigs)
 				{
@@ -1811,7 +1824,7 @@ namespace
 			{
 				FCirrovaTestVehicleSetup Setup;
 				Setup.bEnableAerodynamics = false;
-				Setup.CustomizeComponent = [Index](UCirrovaVehicleComponent& Vehicle)
+				Setup.CustomizeDefinition = [Index](FCirrovaTestPresetConfig& Vehicle)
 				{
 					Vehicle.Axles.SetNum(2);
 					for (int32 AxleIndex = 0; AxleIndex < 2; ++AxleIndex)
@@ -1963,7 +1976,7 @@ namespace
 			FlatSetup.MaxSlopeAngleDeg = 45.0f;
 			FlatSetup.CylinderConvexRadiusFraction = 0.25f;
 			FlatSetup.CylinderConvexSides = 16;
-			FlatSetup.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
+			FlatSetup.CustomizeDefinition = [](FCirrovaTestPresetConfig& Vehicle)
 			{
 				for (int32 Index = 1; Index <= 2 && Index < Vehicle.WheelConfigs.Num(); ++Index)
 				{
@@ -2104,6 +2117,9 @@ namespace
 			{
 				Vehicle.WheelTraceChannel = ECC_Visibility;
 				if (Decoy) { Vehicle.AddActorToIgnore(Decoy); }
+			};
+			Setup.CustomizeDefinition = [](FCirrovaTestPresetConfig& Vehicle)
+			{
 				for (int32 Index = 0; Index < Vehicle.WheelConfigs.Num(); ++Index)
 				{
 					FCirrovaWheelSlotConfig& Slot = Vehicle.WheelConfigs[Index].Slot;
@@ -2167,7 +2183,7 @@ namespace
 
 			FCirrovaTestVehicleSetup BasisSetup;
 			BasisSetup.bEnableAerodynamics = false;
-			BasisSetup.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
+			BasisSetup.CustomizeDefinition = [](FCirrovaTestPresetConfig& Vehicle)
 			{
 				for (FCirrovaWheelConfig& Config : Vehicle.WheelConfigs)
 				{

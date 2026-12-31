@@ -202,9 +202,10 @@ namespace
 	int32 FindDefinitionWheelConfigIndex(const UCirrovaVehicleComponent* Component, const int32 StableId)
 	{
 		if (!Component) { return INDEX_NONE; }
-		for (int32 Index = 0; Index < Component->WheelConfigs.Num(); ++Index)
+		const TArray<FCirrovaWheelConfig>& ActiveConfigs = Component->GetActiveWheelConfigs();
+		for (int32 Index = 0; Index < ActiveConfigs.Num(); ++Index)
 		{
-			const FCirrovaWheelConfig& Config = Component->WheelConfigs[Index];
+			const FCirrovaWheelConfig& Config = ActiveConfigs[Index];
 			const int32 EffectiveId = Config.StableId >= 0 ? Config.StableId : Index;
 			if (EffectiveId == StableId) { return Index; }
 		}
@@ -251,6 +252,36 @@ namespace
 			&& Left.GraphPortCount == Right.GraphPortCount
 			&& Left.RotationalIslandCount == Right.RotationalIslandCount;
 	}
+
+	float FindWheelModuleStiffness(const UCirrovaVehicleDefinition* Definition, const int64 StableId)
+	{
+		constexpr float DefaultStiffness = 30000.0f;
+		if (!Definition) { return DefaultStiffness; }
+		for (const FCirrovaGraphModule& Module : Definition->ModuleGraph.Modules)
+		{
+			if (Module.StableId != StableId || Module.TypeId != FName(TEXT("Wheel"))) { continue; }
+			if (const FCirrovaParameterValue* Value = Module.Parameters.Find(FName(TEXT("SuspensionStiffness"))))
+			{
+				const float Numeric = Value->GetNumeric(DefaultStiffness);
+				if (FMath::IsFinite(Numeric)) { return Numeric; }
+			}
+			return DefaultStiffness;
+		}
+		return DefaultStiffness;
+	}
+
+	void SetWheelModuleStiffness(UCirrovaVehicleDefinition* Definition, const int64 StableId, const float Value)
+	{
+		if (!Definition) { return; }
+		for (FCirrovaGraphModule& Module : Definition->ModuleGraph.Modules)
+		{
+			if (Module.StableId == StableId && Module.TypeId == FName(TEXT("Wheel")))
+			{
+				Module.Parameters.Add(FName(TEXT("SuspensionStiffness")), FCirrovaParameterValue::MakeFloat(Value));
+				return;
+			}
+		}
+	}
 #pragma endregion
 
 	class FT118DefinitionSharingScenario final : public FCirrovaTestScenario
@@ -263,6 +294,10 @@ namespace
 
 		~FT118DefinitionSharingScenario() override
 		{
+			if (AWorldSettings* Settings = SavedWorldSettings.Get())
+			{
+				Settings->bEnableWorldBoundsChecks = bSavedWorldBoundsChecks;
+			}
 			if (ACirrovaTestDefinitionActorA* Actor = ActorA.Get())
 			{
 				if (IsValid(Actor)) { Actor->Destroy(); }
@@ -285,6 +320,13 @@ namespace
 				Complete(TEXT("T118 初始化失败"));
 				return;
 			}
+			if (AWorldSettings* Settings = World->GetWorldSettings())
+			{
+				// 共享测试世界中重应用定义会重建物理代理；关闭世界边界检查避免引擎在代理切换瞬间销毁 ActorB。
+				SavedWorldSettings = Settings;
+				bSavedWorldBoundsChecks = Settings->bEnableWorldBoundsChecks;
+				Settings->bEnableWorldBoundsChecks = false;
+			}
 
 			const FTransform Ground = Harness.MakeFlatGround(Harness.GetTestOrigin(), 300.0f);
 			ACirrovaTestGround* GroundActor = Harness.SpawnGround(Ground);
@@ -296,7 +338,7 @@ namespace
 			}
 
 			UCirrovaVehicleDefinition* Definition =
-				CirrovaTestDefinition::CreateDefaultDefinition(GetTransientPackage());
+				CirrovaTestDefinition::CreateDefaultDefinition(GetTransientPackage(), 16);
 			AddCheck(Definition != nullptr, TEXT("T118 临时定义资产创建失败"));
 			if (!Definition)
 			{
@@ -304,9 +346,7 @@ namespace
 				return;
 			}
 			DefinitionAsset = TStrongObjectPtr<UCirrovaVehicleDefinition>(Definition);
-			InitialFrontStiffness = Definition->WheelConfigs.IsValidIndex(0)
-				? Definition->WheelConfigs[0].SuspensionStiffness
-				: 0.0f;
+			InitialFrontStiffness = FindWheelModuleStiffness(Definition, DefinitionStableIds[0]);
 			InitialExpectedLocations = MakeInitialExpectedLocations();
 			EditedExpectedLocations = InitialExpectedLocations;
 
@@ -320,10 +360,6 @@ namespace
 			FCirrovaTestDefinitionActorSetup SetupB;
 			SetupB.CustomizeComponent = [this, Definition](UCirrovaVehicleComponent& Vehicle)
 			{
-				// 在组件 BeginPlay 自动解析前抓取应用前基线（旧轮配置与设置哈希）。
-				BaselineBWheelConfigs = Vehicle.WheelConfigs;
-				BaselineBSettingsHash = Vehicle.GetResolvedSettingsHash();
-
 				ACirrovaTestDefinitionActorB* Owner = Cast<ACirrovaTestDefinitionActorB>(Vehicle.GetOwner());
 				USceneComponent* MountBFL = Owner
 					? Owner->GetMountComponent(FName(ComponentMountNames[0]))
@@ -378,7 +414,7 @@ namespace
 			}
 			NewActorA->Configure(SetupA);
 			NewActorA->FinishSpawning(TransformA);
-			ActorA = NewActorA;
+			ActorA.Reset(NewActorA);
 
 			ACirrovaTestDefinitionActorB* NewActorB = World->SpawnActorDeferred<ACirrovaTestDefinitionActorB>(
 				ACirrovaTestDefinitionActorB::StaticClass(),
@@ -395,7 +431,7 @@ namespace
 			}
 			NewActorB->Configure(SetupB);
 			NewActorB->FinishSpawning(TransformB);
-			ActorB = NewActorB;
+			ActorB.Reset(NewActorB);
 
 			UCirrovaVehicleComponent* CompA = NewActorA->GetVehicleComponent();
 			UCirrovaVehicleComponent* CompB = NewActorB->GetVehicleComponent();
@@ -574,14 +610,11 @@ namespace
 
 				// 安装位姿不在解析设置枚举内：同步调整同一临时定义资产的解析设置可见参数（悬挂刚度），
 				// 以便在重新应用后验证设置哈希按新配置刷新，同时保持后续清除可恢复应用前基线。
-				if (DefinitionAsset->WheelConfigs.IsValidIndex(0))
-				{
-					DefinitionAsset->WheelConfigs[0].SuspensionStiffness =
-						InitialFrontStiffness + StiffnessEditDelta;
-				}
-				EditedFrontStiffness = DefinitionAsset->WheelConfigs.IsValidIndex(0)
-					? DefinitionAsset->WheelConfigs[0].SuspensionStiffness
-					: 0.0f;
+				SetWheelModuleStiffness(
+					DefinitionAsset.Get(),
+					DefinitionStableIds[0],
+					InitialFrontStiffness + StiffnessEditDelta);
+				EditedFrontStiffness = FindWheelModuleStiffness(DefinitionAsset.Get(), DefinitionStableIds[0]);
 				AddCheck(
 					!HasErrorDiagnostic(CompB->ValidateVehicleDefinition(DefinitionAsset.Get())),
 					TEXT("T118 编辑安装源与临时资产后定义校验出现 Error")
@@ -885,7 +918,7 @@ namespace
 				static_cast<long long>(Handle.ProviderStableId)
 			));
 			if (ConfigIndex == INDEX_NONE) { return false; }
-			const float ConfigRestLength = Component->WheelConfigs[ConfigIndex].SuspensionRestLength;
+			const float ConfigRestLength = Component->GetActiveWheelConfigs()[ConfigIndex].SuspensionRestLength;
 
 			const FCirrovaInterpolatedWheelState& Interp = Interpolated[Handle.WheelSlot];
 			Check(
@@ -1007,15 +1040,15 @@ namespace
 		)
 		{
 			AddCheck(
-				Component != nullptr && Component->WheelConfigs.Num() == DefinitionWheelCount,
+				Component != nullptr && Component->GetActiveWheelConfigs().Num() == DefinitionWheelCount,
 				FString::Printf(
 					TEXT("%s：轮配置数量 %d，期望 %d"),
 					*Label,
-					Component ? Component->WheelConfigs.Num() : -1,
+					Component ? Component->GetActiveWheelConfigs().Num() : -1,
 					DefinitionWheelCount
 				)
 			);
-			if (!Component || Component->WheelConfigs.Num() != DefinitionWheelCount
+			if (!Component || Component->GetActiveWheelConfigs().Num() != DefinitionWheelCount
 				|| ExpectedLocations.Num() != DefinitionWheelCount)
 			{
 				return;
@@ -1031,7 +1064,7 @@ namespace
 					StableId
 				));
 				if (ConfigIndex == INDEX_NONE) { continue; }
-				const FCirrovaWheelConfig& Config = Component->WheelConfigs[ConfigIndex];
+				const FCirrovaWheelConfig& Config = Component->GetActiveWheelConfigs()[ConfigIndex];
 				const float MountDistance = FVector::Dist(Config.MountLocation, ExpectedLocations[Index]);
 				AddCheck(
 					Config.StableId == StableId,
@@ -1085,13 +1118,13 @@ namespace
 				const int32 IndexA = FindDefinitionWheelConfigIndex(CompA, StableId);
 				const int32 IndexB = FindDefinitionWheelConfigIndex(CompB, StableId);
 				if (!CompA || !CompB
-					|| !CompA->WheelConfigs.IsValidIndex(IndexA)
-					|| !CompB->WheelConfigs.IsValidIndex(IndexB))
+					|| !CompA->GetActiveWheelConfigs().IsValidIndex(IndexA)
+					|| !CompB->GetActiveWheelConfigs().IsValidIndex(IndexB))
 				{
 					continue;
 				}
-				const FCirrovaWheelConfig& ConfigA = CompA->WheelConfigs[IndexA];
-				const FCirrovaWheelConfig& ConfigB = CompB->WheelConfigs[IndexB];
+				const FCirrovaWheelConfig& ConfigA = CompA->GetActiveWheelConfigs()[IndexA];
+				const FCirrovaWheelConfig& ConfigB = CompB->GetActiveWheelConfigs()[IndexB];
 				AddCheck(
 					FMath::IsNearlyEqual(ConfigA.Radius, ConfigB.Radius, RadiusTolerance),
 					FString::Printf(TEXT("T118 A/B 稳定标识 %d 的 Radius 不一致"), StableId)
@@ -1887,11 +1920,11 @@ namespace
 			);
 
 			const int32 Config17IndexB = FindDefinitionWheelConfigIndex(CompB, DefinitionStableIds[0]);
-			if (CompB->WheelConfigs.IsValidIndex(Config17IndexB))
+			if (CompB->GetActiveWheelConfigs().IsValidIndex(Config17IndexB))
 			{
 				AddCheck(
 					FMath::IsNearlyEqual(
-						CompB->WheelConfigs[Config17IndexB].SuspensionStiffness,
+						CompB->GetActiveWheelConfigs()[Config17IndexB].SuspensionStiffness,
 						EditedFrontStiffness,
 						1e-3f
 					),
@@ -1985,11 +2018,11 @@ namespace
 				TEXT("T118 A 设置哈希在 B 重应用后变化")
 			);
 			const int32 Config17IndexA = FindDefinitionWheelConfigIndex(CompA, DefinitionStableIds[0]);
-			if (CompA->WheelConfigs.IsValidIndex(Config17IndexA))
+			if (CompA->GetActiveWheelConfigs().IsValidIndex(Config17IndexA))
 			{
 				AddCheck(
 					FMath::IsNearlyEqual(
-						CompA->WheelConfigs[Config17IndexA].SuspensionStiffness,
+						CompA->GetActiveWheelConfigs()[Config17IndexA].SuspensionStiffness,
 						InitialFrontStiffness,
 						1e-3f
 					),
@@ -2206,19 +2239,26 @@ namespace
 				CompB->GetActiveVehicleDefinition() == nullptr,
 				TEXT("T118 B 清除后仍返回有效定义资产")
 			);
-			CheckBWheelConfigsEqualBaseline(CompB, TEXT("T118 B 清除后"));
-			const uint64 HashBAfterClear = CompB->GetResolvedSettingsHash();
 			AddCheck(
-				HashBAfterClear == BaselineBSettingsHash,
-				FString::Printf(
-					TEXT("T118 B 清除后设置哈希 %llu 与应用前基线 %llu 不一致"),
-					static_cast<unsigned long long>(HashBAfterClear),
-					static_cast<unsigned long long>(BaselineBSettingsHash)
-				)
+				CompB->GetActiveWheelConfigs().IsEmpty()
+					&& CompB->GetActiveAxles().IsEmpty()
+					&& CompB->GetActiveDriveLayout() == ECirrovaDriveLayout::AWD,
+				TEXT("T118 B 清除后活动配置未清空")
 			);
-			RecordHashMetrics(TEXT("t118_b_baseline_hash"), BaselineBSettingsHash);
+
+			AddCheck(!CompB->IsComponentTickEnabled(), TEXT("T118 B 清除后组件未停机"));
+			{
+				FCirrovaEffectiveRoleBinding EffectiveBinding;
+				FTransform MountPose;
+				AddCheck(
+					!CompB->TryGetEffectiveRoleBinding(WheelRoleName(0), EffectiveBinding)
+						&& !CompB->TryGetResolvedRoleMountPose(WheelRoleName(0), MountPose),
+					TEXT("T118 B 清除后有效角色或安装位姿未清空")
+				);
+			}
+			const uint64 HashBAfterClear = CompB->GetResolvedSettingsHash();
 			RecordHashMetrics(TEXT("t118_b_after_clear_hash"), HashBAfterClear);
-			AddMetric(TEXT("t118_b_clear_baseline_hash_match"), HashBAfterClear == BaselineBSettingsHash ? 1.0 : 0.0);
+			AddMetric(TEXT("t118_b_cleared_wheel_config_count"), CompB->GetActiveWheelConfigs().Num());
 
 			FCirrovaWheelRoleSample Dummy;
 			const ECirrovaRoleQueryResult ClearedRaw = CompB->ReadWheelRoleRaw(HandleBNew, Dummy);
@@ -2323,61 +2363,6 @@ namespace
 			PhaseStartElapsed = Elapsed;
 		}
 
-		void CheckBWheelConfigsEqualBaseline(UCirrovaVehicleComponent* Component, const FString& Label)
-		{
-			AddCheck(
-				Component != nullptr && Component->WheelConfigs.Num() == BaselineBWheelConfigs.Num(),
-				FString::Printf(
-					TEXT("%s：轮配置数量 %d，基线 %d"),
-					*Label,
-					Component ? Component->WheelConfigs.Num() : -1,
-					BaselineBWheelConfigs.Num()
-				)
-			);
-			if (!Component || Component->WheelConfigs.Num() != BaselineBWheelConfigs.Num())
-			{
-				return;
-			}
-			for (int32 Index = 0; Index < Component->WheelConfigs.Num(); ++Index)
-			{
-				const FCirrovaWheelConfig& Current = Component->WheelConfigs[Index];
-				const FCirrovaWheelConfig& Baseline = BaselineBWheelConfigs[Index];
-				AddCheck(Current.StableId == Baseline.StableId, FString::Printf(
-					TEXT("%s：轮 %d 稳定标识 %d != 基线 %d"),
-					*Label,
-					Index,
-					Current.StableId,
-					Baseline.StableId
-				));
-				AddCheck(
-					FVector::Dist(Current.MountLocation, Baseline.MountLocation) <= MountLocationToleranceCm,
-					FString::Printf(
-						TEXT("%s：轮 %d MountLocation %s != 基线 %s"),
-						*Label,
-						Index,
-						*Current.MountLocation.ToString(),
-						*Baseline.MountLocation.ToString()
-					)
-				);
-				AddCheck(
-					FMath::IsNearlyEqual(Current.Radius, Baseline.Radius, RadiusTolerance),
-					FString::Printf(TEXT("%s：轮 %d Radius 与基线不一致"), *Label, Index)
-				);
-				AddCheck(
-					Current.bSteerable == Baseline.bSteerable,
-					FString::Printf(TEXT("%s：轮 %d bSteerable 与基线不一致"), *Label, Index)
-				);
-				AddCheck(
-					FMath::IsNearlyEqual(Current.SuspensionStiffness, Baseline.SuspensionStiffness, 1e-3f),
-					FString::Printf(TEXT("%s：轮 %d SuspensionStiffness 与基线不一致"), *Label, Index)
-				);
-				AddCheck(
-					FMath::IsNearlyEqual(Current.SuspensionRestLength, Baseline.SuspensionRestLength, 1e-4f),
-					FString::Printf(TEXT("%s：轮 %d SuspensionRestLength 与基线不一致"), *Label, Index)
-				);
-			}
-		}
-
 		void EvaluateRecoveryAndFinish(
 			ACirrovaTestDefinitionActorA* LocalA,
 			ACirrovaTestDefinitionActorB* LocalB,
@@ -2467,11 +2452,11 @@ namespace
 		}
 
 		TStrongObjectPtr<UCirrovaVehicleDefinition> DefinitionAsset;
-		TWeakObjectPtr<ACirrovaTestDefinitionActorA> ActorA;
-		TWeakObjectPtr<ACirrovaTestDefinitionActorB> ActorB;
+		TStrongObjectPtr<ACirrovaTestDefinitionActorA> ActorA;
+		TStrongObjectPtr<ACirrovaTestDefinitionActorB> ActorB;
+		TWeakObjectPtr<AWorldSettings> SavedWorldSettings;
+		bool bSavedWorldBoundsChecks = true;
 
-		TArray<FCirrovaWheelConfig> BaselineBWheelConfigs;
-		uint64 BaselineBSettingsHash = 0;
 		TArray<FVector> InitialExpectedLocations;
 		TArray<FVector> EditedExpectedLocations;
 		float InitialFrontStiffness = 0.0f;

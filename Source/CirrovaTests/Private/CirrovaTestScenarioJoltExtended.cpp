@@ -4,6 +4,7 @@
 #include "CirrovaTestSupport.h"
 #include "CirrovaTestVehicle.h"
 #include "CirrovaVehicleComponent.h"
+#include "CirrovaVehicleDefinition.h"
 #include "CirrovaVehicleStepHook.h"
 #include "HAL/PlatformMemory.h"
 #include "Misc/CommandLine.h"
@@ -1462,17 +1463,31 @@ namespace
 			AddCheck(JsonDefault.Contains(TEXT("\"useShiftGates\":true")),
 				TEXT("默认自动升挡门控应为开启"));
 
-			if (!Component->WheelConfigs.IsValidIndex(0))
+			const TArray<FCirrovaWheelConfig> OriginalWheels = Component->GetActiveWheelConfigs();
+			const TArray<FCirrovaAxleConfig> OriginalAxles = Component->GetActiveAxles();
+			const ECirrovaDriveLayout OriginalLayout = Component->GetActiveDriveLayout();
+			if (!OriginalWheels.IsValidIndex(0))
 			{
 				AddFailure(TEXT("缺少车轮配置"));
 				Complete(TEXT(""));
 				return;
 			}
 			Component->bUseTwoBodyTireConstraint = false;
-			Component->WheelConfigs[0].SpringMode = ECirrovaSuspensionSpringMode::FrequencyAndDamping;
-			Component->WheelConfigs[0].SuspensionFrequencyHz = 2.0f;
-			Component->WheelConfigs[0].SuspensionDampingRatio = 0.7f;
-			Component->WheelConfigs[0].bUseGeometryCompensation = false;
+			FCirrovaTestPresetConfig ChangedConfig;
+			ChangedConfig.WheelConfigs = OriginalWheels;
+			ChangedConfig.Axles = OriginalAxles;
+			ChangedConfig.DriveLayout = OriginalLayout;
+			FillDefaultTestPresetRoles(ChangedConfig);
+			ChangedConfig.WheelConfigs[0].SpringMode = ECirrovaSuspensionSpringMode::FrequencyAndDamping;
+			ChangedConfig.WheelConfigs[0].SuspensionFrequencyHz = 2.0f;
+			ChangedConfig.WheelConfigs[0].SuspensionDampingRatio = 0.7f;
+			ChangedConfig.WheelConfigs[0].bUseGeometryCompensation = false;
+			Component->SetTestPresetConfiguration(
+				ChangedConfig.WheelConfigs,
+				ChangedConfig.Axles,
+				ChangedConfig.DriveLayout,
+				ChangedConfig.RoleDeclarations,
+				ChangedConfig.RoleProviderBindings);
 			TArray<uint8> BinaryChanged;
 			FString JsonChanged;
 			uint64 HashChanged = 0;
@@ -1496,17 +1511,25 @@ namespace
 				TEXT("关闭两体轮胎约束未写入记录"));
 			AddCheck(JsonChanged.Contains(TEXT("\"springMode\":1")), TEXT("频率模式字段未写入记录"));
 
-			Component->WheelConfigs[0].SuspensionFrequencyHz = 0.0f;
-			FString InvalidError;
-			AddCheck(!Component->ValidateResolvedSettings(InvalidError) && !InvalidError.IsEmpty(),
-				TEXT("非法频率参数未被拒绝"));
-			TArray<uint8> BadBinary;
-			FString BadJson;
-			uint64 BadHash = 0;
-			FString BadError;
-			AddCheck(!Component->ExportSettingsRecord(BadBinary, BadJson, BadHash, BadError)
-				&& !BadError.IsEmpty(), TEXT("非法配置导出未被拒绝"));
-			Component->WheelConfigs[0].SuspensionFrequencyHz = 2.0f;
+			FCirrovaTestPresetConfig InvalidConfig = ChangedConfig;
+			InvalidConfig.WheelConfigs[0].SuspensionFrequencyHz = 0.0f;
+			Component->SetTestPresetConfiguration(
+				InvalidConfig.WheelConfigs,
+				InvalidConfig.Axles,
+				InvalidConfig.DriveLayout,
+				InvalidConfig.RoleDeclarations,
+				InvalidConfig.RoleProviderBindings);
+			{
+				FString RejectError;
+				AddCheck(!Component->ValidateResolvedSettings(RejectError) && !RejectError.IsEmpty(),
+					TEXT("非法频率参数未被拒绝"));
+			}
+			Component->SetTestPresetConfiguration(
+				ChangedConfig.WheelConfigs,
+				ChangedConfig.Axles,
+				ChangedConfig.DriveLayout,
+				ChangedConfig.RoleDeclarations,
+				ChangedConfig.RoleProviderBindings);
 
 			TArray<uint8> Corrupt = BinaryChanged;
 			if (Corrupt.Num() > 0) { Corrupt[0] ^= 0xFF; }
@@ -2160,7 +2183,10 @@ namespace
 					Vehicle.TireRollingResistance = 0.0f;
 					Vehicle.WheelFrictionTorque = 0.0f;
 					Vehicle.EngineAngularDamping = Index == 0 ? 8.0f : 0.0f;
-					for (FCirrovaWheelConfig& Config : Vehicle.WheelConfigs)
+				};
+				Setup.CustomizeDefinition = [Index](FCirrovaTestPresetConfig& Definition)
+				{
+					for (FCirrovaWheelConfig& Config : Definition.WheelConfigs)
 					{
 						Config.WheelAngularDamping = Index == 0 ? 15.0f : 0.0f;
 					}
@@ -2210,9 +2236,9 @@ namespace
 				FString Error;
 				AddCheck(Component->ValidateResolvedSettings(Error), TEXT("角阻尼配置校验失败"));
 				AddCheck(Component->EngineAngularDamping == 8.0f, TEXT("发动机角阻尼配置未保留"));
-				if (Component->WheelConfigs.IsValidIndex(0))
+				if (Component->GetActiveWheelConfigs().IsValidIndex(0))
 				{
-					AddCheck(Component->WheelConfigs[0].WheelAngularDamping == 15.0f, TEXT("车轮角阻尼配置未保留"));
+					AddCheck(Component->GetActiveWheelConfigs()[0].WheelAngularDamping == 15.0f, TEXT("车轮角阻尼配置未保留"));
 				}
 				else
 				{

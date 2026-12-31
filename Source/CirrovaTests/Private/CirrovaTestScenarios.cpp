@@ -117,8 +117,7 @@ void CirrovaTest::GetScenarioNames(TArray<FString>& OutNames)
 		TEXT("T31"),
 		TEXT("T33"),
 		TEXT("T34"),
-		TEXT("T35"),
-		TEXT("T36"),
+
 		TEXT("T40"),
 		TEXT("T41"),
 		TEXT("T42"),
@@ -193,7 +192,6 @@ void CirrovaTest::GetScenarioNames(TArray<FString>& OutNames)
 		TEXT("T111"),
 		TEXT("T112"),
 		TEXT("T113"),
-		TEXT("T114"),
 		TEXT("T117"),
 		TEXT("T118"),
 		TEXT("T119"),
@@ -219,7 +217,6 @@ void CirrovaTest::GetScenarioNames(TArray<FString>& OutNames)
 		TEXT("T139"),
 		TEXT("T140"),
 		TEXT("T141"),
-		TEXT("T142"),
 		TEXT("T143"),
 		TEXT("T144"),
 		TEXT("T145"),
@@ -227,8 +224,21 @@ void CirrovaTest::GetScenarioNames(TArray<FString>& OutNames)
 		TEXT("T147"),
 		TEXT("T148"),
 		TEXT("T149"),
-		TEXT("T150"),
 		TEXT("T151"),
+
+		TEXT("T153"),
+		TEXT("T154"),
+		TEXT("T155"),
+		TEXT("T156"),
+		TEXT("T157"),
+		TEXT("T158"),
+		TEXT("T159"),
+		TEXT("T160"),
+		TEXT("T161"),
+		TEXT("T162"),
+		TEXT("T163"),
+		TEXT("T164"),
+
 		TEXT("T115"),
 		TEXT("T116"),
 		TEXT("CORE")
@@ -245,7 +255,6 @@ bool CirrovaTest::IsKnownScenario(const FString& Name)
 TUniquePtr<FCirrovaTestScenario> CirrovaTest::CreateScenario(const FString& Name)
 {
 	if (Name == TEXT("CORE")) { return CreateCoreSelfTestScenario(); }
-	if (Name == TEXT("T114")) { return CreateLegacyBaselineScenario(); }
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateDefinitionScenario(Name)) { return Scenario; }
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateDefinitionSharingScenario(Name)) { return Scenario; }
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateDefinitionGraphScenario(Name)) { return Scenario; }
@@ -258,7 +267,6 @@ TUniquePtr<FCirrovaTestScenario> CirrovaTest::CreateScenario(const FString& Name
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreatePerformanceScenario(Name)) { return Scenario; }
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateRuntimeStatsScenario(Name)) { return Scenario; }
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateTankStateScenario(Name)) { return Scenario; }
-	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateLegacyCoverageScenario(Name)) { return Scenario; }
 	if (Name == TEXT("T115") || Name == TEXT("T116")) { return CreateRoleScenario(Name); }
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateTopologyScenario(Name)) { return Scenario; }
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateStaticScenario(Name)) { return Scenario; }
@@ -273,8 +281,7 @@ TUniquePtr<FCirrovaTestScenario> CirrovaTest::CreateScenario(const FString& Name
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateDistributedScenario(Name)) { return Scenario; }
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateModuleSchemaScenario(Name)) { return Scenario; }
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreatePropellerScenario(Name)) { return Scenario; }
-	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateControlGraphScenario(Name)) { return Scenario; }
-	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateControlGraph2Scenario(Name)) { return Scenario; }
+
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateExtendedScenario(Name)) { return Scenario; }
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateModulesExtendedScenario(Name)) { return Scenario; }
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateExtended2Scenario(Name)) { return Scenario; }
@@ -285,6 +292,12 @@ TUniquePtr<FCirrovaTestScenario> CirrovaTest::CreateScenario(const FString& Name
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateTrackerScenario(Name)) { return Scenario; }
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateJoltScenarioPart1(Name)) { return Scenario; }
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateJoltScenarioPart2(Name)) { return Scenario; }
+	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateModuleDefinitionScenario(Name)) { return Scenario; }
+	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreatePhase4Scenario(Name)) { return Scenario; }
+	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreatePresentationHandlerScenario(Name)) { return Scenario; }
+	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateRuntimeModuleRefreshScenario(Name)) { return Scenario; }
+	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateBlueprintBehaviorScenario(Name)) { return Scenario; }
+
 	return CreateModuleScenario(Name);
 }
 

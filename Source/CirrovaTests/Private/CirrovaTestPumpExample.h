@@ -265,17 +265,17 @@ public:
 	static FName GetTankLevelKey() { return FName(TEXT("Tank.Level")); }
 	static FName GetTankFlowKey() { return FName(TEXT("Tank.FlowLps")); }
 
-	virtual FString GetConfigSignature() const override;
-	virtual void MigrateStateFrom(const UCirrovaGameplayBehavior& Previous) override;
-	virtual void GetSubscriptions(TArray<FCirrovaGameplaySubscription>& OutSubscriptions) const override;
-	virtual void OnActivate(FCirrovaGameplayBehaviorContext& Context) override;
-	virtual void OnEvaluate(FCirrovaGameplayBehaviorContext& Context) override;
-	virtual void OnDeactivate(FCirrovaGameplayBehaviorContext& Context) override;
+	virtual FString GetConfigSignature_Implementation() const override;
+	virtual void MigrateStateFrom_Implementation(UCirrovaGameplayBehavior* Previous) override;
+	virtual void GetSubscriptions_Implementation(TArray<FCirrovaGameplaySubscription>& OutSubscriptions) const override;
+	virtual void OnActivate_Implementation(const FCirrovaGameplayBehaviorContext& Context) override;
+	virtual void OnEvaluate_Implementation(const FCirrovaGameplayBehaviorContext& Context) override;
+	virtual void OnDeactivate_Implementation(const FCirrovaGameplayBehaviorContext& Context) override;
 
 private:
-	void ReserveNextWindow(FCirrovaGameplayBehaviorContext& Context);
-	void ApplyEnableChannels(FCirrovaGameplayBehaviorContext& Context, const TArray<CirrovaTestPump::FQuotaGrant>& Grants);
-	void PublishPresentationValues(FCirrovaGameplayBehaviorContext& Context, float TotalVolumeM3);
+	void ReserveNextWindow(const FCirrovaGameplayBehaviorContext& Context);
+	void ApplyEnableChannels(const FCirrovaGameplayBehaviorContext& Context, const TArray<CirrovaTestPump::FQuotaGrant>& Grants);
+	void PublishPresentationValues(const FCirrovaGameplayBehaviorContext& Context, float TotalVolumeM3);
 
 	uint64 ActiveWindowId = 0;
 	TArray<float> LastCumulativeM3;

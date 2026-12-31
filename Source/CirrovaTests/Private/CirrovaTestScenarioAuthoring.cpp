@@ -2,11 +2,14 @@
 
 #include "CirrovaAuthoring.h"
 #include "CirrovaAuthoringSessionBlueprint.h"
-#include "CirrovaControlGraph.h"
+#include "CirrovaModuleCatalog.h"
 #include "CirrovaModuleGraphDocument.h"
+#include "CirrovaModuleParameterValue.h"
 #include "CirrovaRoleContract.h"
+#include "CirrovaTestDefinitionActors.h"
 #include "CirrovaVehicleComponent.h"
 #include "CirrovaVehicleDefinition.h"
+#include "CirrovaVehicleInput.h"
 #include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Guid.h"
@@ -37,26 +40,21 @@ namespace
 		return nullptr;
 	}
 
-	bool HasItem(const CirrovaAuthoring::FCirrovaLegacyImportPreview& Preview, const TCHAR* Category, const TCHAR* Status = nullptr)
+	FCirrovaInputContractEntry MakeInputEntry(
+		const TCHAR* Name,
+		const ECirrovaInputContractValueType Type,
+		const float MinValue,
+		const float MaxValue,
+		const float DefaultValue)
 	{
-		for (const CirrovaAuthoring::FCirrovaLegacyImportItem& Item : Preview.Items)
-		{
-			if (Item.Category != Category) { continue; }
-			if (Status && Item.Status != Status) { continue; }
-			return true;
-		}
-		return false;
-	}
-
-	bool HasDiffEntry(const CirrovaAuthoring::FCirrovaLegacyImportPreview& Preview, const TCHAR* Path, const TCHAR* Change = nullptr)
-	{
-		for (const CirrovaAuthoring::FCirrovaDefinitionDiffEntry& Entry : Preview.Diff)
-		{
-			if (Entry.Path != Path) { continue; }
-			if (Change && Entry.Change != Change) { continue; }
-			return true;
-		}
-		return false;
+		FCirrovaInputContractEntry Entry;
+		Entry.Name = FName(Name);
+		Entry.Type = Type;
+		Entry.MinValue = MinValue;
+		Entry.MaxValue = MaxValue;
+		Entry.DefaultScalar = DefaultValue;
+		Entry.DefaultVector = FVector::ZeroVector;
+		return Entry;
 	}
 
 	FCirrovaModuleGraphDocument MakeThrusterDocument(
@@ -67,7 +65,6 @@ namespace
 	)
 	{
 		FCirrovaModuleGraphDocument Doc;
-		Doc.SchemaVersion = CirrovaModuleGraph::SchemaVersion;
 		Doc.AssemblyId = AssemblyId;
 		FCirrovaGraphSource& Source = Doc.Sources.AddDefaulted_GetRef();
 		Source.StableId = 1;
@@ -75,8 +72,7 @@ namespace
 		FCirrovaGraphModule& Module = Doc.Modules.AddDefaulted_GetRef();
 		Module.StableId = ModuleId;
 		Module.TypeId = FName(TEXT("Thruster"));
-		Module.TypeVersion = CirrovaModuleGraph::EffectorTypeVersion;
-		Module.Parameters.Add(FName(TEXT("ThrustN")), ThrustN);
+		Module.Parameters.Add(FName(TEXT("ThrustN")), FCirrovaParameterValue::MakeFloat(ThrustN));
 		FCirrovaGraphEdge& Edge = Doc.Edges.AddDefaulted_GetRef();
 		Edge.StableId = 1;
 		Edge.Source.NodeId = 1;
@@ -86,159 +82,57 @@ namespace
 		return Doc;
 	}
 
-	FCirrovaControlGraphDocument MakeSimpleControlDocument(const TCHAR* ChannelA, const TCHAR* ChannelB = nullptr)
+	CirrovaAuthoring::FCirrovaAuthoringSnapshot MakeDefaultSnapshot()
 	{
-		FCirrovaControlGraphDocument Doc;
-		Doc.SchemaVersion = CirrovaControlGraph::SchemaVersion;
-		FCirrovaControlGraphNode& Constant = Doc.Nodes.AddDefaulted_GetRef();
-		Constant.StableId = 1;
-		Constant.Type = CirrovaControlGraph::TypeConstant;
-		Constant.Operation = FName(TEXT("Value"));
-		Constant.Parameters.Add(FName(TEXT("Value")), 1.0f);
-		FCirrovaControlGraphNode& OutputA = Doc.Nodes.AddDefaulted_GetRef();
-		OutputA.StableId = 2;
-		OutputA.Type = CirrovaControlGraph::TypeOutput;
-		OutputA.Operation = FName(TEXT("Channel"));
-		OutputA.Channel = FName(ChannelA);
-		FCirrovaControlGraphEdge& EdgeA = Doc.Edges.AddDefaulted_GetRef();
-		EdgeA.StableId = 1;
-		EdgeA.SourceNode = 1;
-		EdgeA.SourcePort = CirrovaControlGraph::PortOut;
-		EdgeA.TargetNode = 2;
-		EdgeA.TargetPort = CirrovaControlGraph::PortA;
-		if (ChannelB)
-		{
-			FCirrovaControlGraphNode& OutputB = Doc.Nodes.AddDefaulted_GetRef();
-			OutputB.StableId = 3;
-			OutputB.Type = CirrovaControlGraph::TypeOutput;
-			OutputB.Operation = FName(TEXT("Channel"));
-			OutputB.Channel = FName(ChannelB);
-			FCirrovaControlGraphEdge& EdgeB = Doc.Edges.AddDefaulted_GetRef();
-			EdgeB.StableId = 2;
-			EdgeB.SourceNode = 1;
-			EdgeB.SourcePort = CirrovaControlGraph::PortOut;
-			EdgeB.TargetNode = 3;
-			EdgeB.TargetPort = CirrovaControlGraph::PortA;
-		}
-		return Doc;
+		UCirrovaVehicleDefinition* Definition =
+			CirrovaTestDefinition::CreateDefaultDefinition(GetTransientPackage());
+		return CirrovaAuthoring::CaptureDefinitionSnapshot(Definition);
 	}
 
-	void FillValidDefinitionBase(CirrovaAuthoring::FCirrovaAuthoringSnapshot& Snapshot)
+	int64 FindModuleIdByType(
+		const CirrovaAuthoring::FCirrovaAuthoringSnapshot& Snapshot,
+		const FName TypeId,
+		const int32 Occurrence = 0)
 	{
-		Snapshot.SchemaVersion = 1;
-		Snapshot.ContractFamily = FName(TEXT("Cirrova.Default"));
-		Snapshot.ContractVersion = 1;
-		Snapshot.Preset = ECirrovaVehiclePreset::Wheeled;
-		Snapshot.DriveLayout = ECirrovaDriveLayout::AWD;
-		Snapshot.RoleDeclarations.Reset();
-		FCirrovaRoleDeclaration& LeftRole = Snapshot.RoleDeclarations.AddDefaulted_GetRef();
-		LeftRole.RoleName = FName(TEXT("FrontLeft"));
-		LeftRole.Type = ECirrovaRoleType::Wheel;
-		FCirrovaRoleDeclaration& RightRole = Snapshot.RoleDeclarations.AddDefaulted_GetRef();
-		RightRole.RoleName = FName(TEXT("FrontRight"));
-		RightRole.Type = ECirrovaRoleType::Wheel;
-		Snapshot.RoleProviderBindings.Reset();
-		FCirrovaRoleProviderBinding& LeftBinding = Snapshot.RoleProviderBindings.AddDefaulted_GetRef();
-		LeftBinding.RoleName = FName(TEXT("FrontLeft"));
-		LeftBinding.ProviderKind = ECirrovaRoleProviderKind::Wheel;
-		LeftBinding.StableId = 10;
-		FCirrovaRoleProviderBinding& RightBinding = Snapshot.RoleProviderBindings.AddDefaulted_GetRef();
-		RightBinding.RoleName = FName(TEXT("FrontRight"));
-		RightBinding.ProviderKind = ECirrovaRoleProviderKind::Wheel;
-		RightBinding.StableId = 11;
-		Snapshot.WheelConfigs.Reset();
-		FCirrovaWheelConfig& WheelA = Snapshot.WheelConfigs.AddDefaulted_GetRef();
-		WheelA.StableId = 10;
-		WheelA.MountLocation = FVector(150.0f, -80.0f, 0.0f);
-		WheelA.Radius = 35.0f;
-		WheelA.bSteerable = true;
-		FCirrovaWheelConfig& WheelB = Snapshot.WheelConfigs.AddDefaulted_GetRef();
-		WheelB.StableId = 11;
-		WheelB.MountLocation = FVector(150.0f, 80.0f, 0.0f);
-		WheelB.Radius = 35.0f;
-		WheelB.bSteerable = true;
-		Snapshot.Axles.Reset();
+		int32 Found = 0;
+		for (const FCirrovaGraphModule& Module : Snapshot.ModuleGraph.Modules)
+		{
+			if (Module.TypeId != TypeId) { continue; }
+			if (Found == Occurrence) { return Module.StableId; }
+			++Found;
+		}
+		return 0;
 	}
 
-	void BuildValidLegacyComponent(
-		UCirrovaVehicleComponent* Legacy,
-		const bool bIncludeInvalidModuleParameter,
-		const bool bIncludeControlGraph
-	)
+	int64 FindFirstWheelId(const CirrovaAuthoring::FCirrovaAuthoringSnapshot& Snapshot)
 	{
-		Legacy->WheelConfigs.Reset();
-		FCirrovaWheelConfig& WheelA = Legacy->WheelConfigs.AddDefaulted_GetRef();
-		WheelA.StableId = 10;
-		WheelA.MountLocation = FVector(150.0f, -80.0f, 0.0f);
-		WheelA.Radius = 35.0f;
-		WheelA.bSteerable = true;
-		FCirrovaWheelConfig& WheelB = Legacy->WheelConfigs.AddDefaulted_GetRef();
-		WheelB.StableId = 11;
-		WheelB.MountLocation = FVector(150.0f, 80.0f, 0.0f);
-		WheelB.Radius = 35.0f;
-		WheelB.bSteerable = true;
-		Legacy->Axles.Reset();
-		Legacy->DriveLayout = ECirrovaDriveLayout::AWD;
-		Legacy->RoleDeclarations.Reset();
-		FCirrovaRoleDeclaration& LeftRole = Legacy->RoleDeclarations.AddDefaulted_GetRef();
-		LeftRole.RoleName = FName(TEXT("FrontLeft"));
-		LeftRole.Type = ECirrovaRoleType::Wheel;
-		FCirrovaRoleDeclaration& RightRole = Legacy->RoleDeclarations.AddDefaulted_GetRef();
-		RightRole.RoleName = FName(TEXT("FrontRight"));
-		RightRole.Type = ECirrovaRoleType::Wheel;
-		Legacy->RoleProviderBindings.Reset();
-		FCirrovaRoleProviderBinding& LeftBinding = Legacy->RoleProviderBindings.AddDefaulted_GetRef();
-		LeftBinding.RoleName = FName(TEXT("FrontLeft"));
-		LeftBinding.ProviderKind = ECirrovaRoleProviderKind::Wheel;
-		LeftBinding.StableId = 10;
-		FCirrovaRoleProviderBinding& RightBinding = Legacy->RoleProviderBindings.AddDefaulted_GetRef();
-		RightBinding.RoleName = FName(TEXT("FrontRight"));
-		RightBinding.ProviderKind = ECirrovaRoleProviderKind::Wheel;
-		RightBinding.StableId = 11;
+		return FindModuleIdByType(Snapshot, FName(TEXT("Wheel")), 0);
+	}
 
-		Legacy->Modules.Reset();
-		FCirrovaModuleConfig& ModuleA = Legacy->Modules.AddDefaulted_GetRef();
-		ModuleA.TypeId = FName(TEXT("Thruster"));
-		ModuleA.StableId = 20;
-		ModuleA.TriggerChannel = FName(TEXT("ThrustChannel"));
-		ModuleA.Parameters.Add(FName(TEXT("ThrustN")), bIncludeInvalidModuleParameter ? -10.0f : 250.0f);
-		if (!bIncludeInvalidModuleParameter)
-		{
-			FCirrovaModuleConfig& ModuleB = Legacy->Modules.AddDefaulted_GetRef();
-			ModuleB.TypeId = FName(TEXT("Thruster"));
-			ModuleB.StableId = 23;
-			ModuleB.TriggerChannel = FName(TEXT("ThrustChannel"));
-			ModuleB.Parameters.Add(FName(TEXT("ThrustN")), 50.0f);
-		}
-		FCirrovaModuleConfig& MissingModule = Legacy->Modules.AddDefaulted_GetRef();
-		MissingModule.TypeId = FName(TEXT("MissingModule"));
-		MissingModule.StableId = 21;
-		MissingModule.TriggerChannel = FName(TEXT("GhostChannel"));
-
-		Legacy->VisualBindings.Reset();
-		FCirrovaVisualBinding& VisualA = Legacy->VisualBindings.AddDefaulted_GetRef();
-		VisualA.TargetKey = FName(TEXT("Wheel.10"));
-		VisualA.BoneName = FName(TEXT("WheelFL_Bone"));
-		VisualA.CollisionMode = ECirrovaBindingCollisionMode::Suppress;
-		VisualA.SuppressedCollisionMode = ECollisionEnabled::QueryOnly;
-		FCirrovaVisualBinding& VisualB = Legacy->VisualBindings.AddDefaulted_GetRef();
-		VisualB.TargetKey = FName(TEXT("Module.20"));
-		VisualB.CollisionMode = ECirrovaBindingCollisionMode::Auto;
-		FCirrovaVisualBinding& VisualUnmatched = Legacy->VisualBindings.AddDefaulted_GetRef();
-		VisualUnmatched.TargetKey = FName(TEXT("Wheel.999"));
-		VisualUnmatched.BoneName = FName(TEXT("GhostBone"));
-		VisualUnmatched.CollisionMode = ECirrovaBindingCollisionMode::None;
-		FCirrovaVisualBinding& VisualBad = Legacy->VisualBindings.AddDefaulted_GetRef();
-		VisualBad.TargetKey = FName(TEXT("BadKey"));
-		VisualBad.bEnabled = false;
-		VisualBad.CollisionMode = ECirrovaBindingCollisionMode::None;
-
-		if (bIncludeControlGraph)
-		{
-			FString Error;
-			const FCirrovaControlGraphDocument ControlDoc = MakeSimpleControlDocument(TEXT("ThrustChannel"), TEXT("UnusedChannel"));
-			Legacy->TrySetControlGraph(ControlDoc, Error);
-		}
+	CirrovaAuthoring::FCirrovaAuthoringSnapshot MakeCookSnapshot(const int64 AssemblyId)
+	{
+		CirrovaAuthoring::FCirrovaAuthoringSnapshot Snapshot = MakeDefaultSnapshot();
+		Snapshot.ModuleGraph.AssemblyId = AssemblyId;
+		Snapshot.InputContract.Add(MakeInputEntry(
+			TEXT("CookThrust"),
+			ECirrovaInputContractValueType::Float,
+			0.0f,
+			1.0f,
+			0.0f));
+		FCirrovaGraphSource& Source = Snapshot.ModuleGraph.Sources.AddDefaulted_GetRef();
+		Source.StableId = 501;
+		Source.Channel = FName(TEXT("CookThrust"));
+		FCirrovaGraphModule& Module = Snapshot.ModuleGraph.Modules.AddDefaulted_GetRef();
+		Module.StableId = 10;
+		Module.TypeId = FName(TEXT("Thruster"));
+		Module.Parameters.Add(FName(TEXT("ThrustN")), FCirrovaParameterValue::MakeFloat(100.0f));
+		FCirrovaGraphEdge& Edge = Snapshot.ModuleGraph.Edges.AddDefaulted_GetRef();
+		Edge.StableId = 601;
+		Edge.Source.NodeId = 501;
+		Edge.Source.Port = CirrovaModuleGraph::SourcePort;
+		Edge.Target.NodeId = 10;
+		Edge.Target.Port = FName(TEXT("Trigger"));
+		return Snapshot;
 	}
 }
 
@@ -254,10 +148,6 @@ namespace
 	private:
 		void OnBegin(FCirrovaTestHarness&) override
 		{
-			const TArray<FName> HostAnchors = CirrovaAuthoring::GetStandardHostAnchors();
-			AddCheck(HostAnchors.Contains(FName(TEXT("Pto1"))) && HostAnchors.Contains(FName(TEXT("Pto3"))),
-				TEXT("T140 standard host anchors incomplete"));
-
 			const CirrovaAuthoring::FCirrovaTypeCatalog Catalog = CirrovaAuthoring::BuildTypeCatalog();
 			AddCheck(Catalog.Modules.Num() >= 2, TEXT("T140 module library empty"));
 			const CirrovaAuthoring::FCirrovaModuleTypeInfo* Thruster = nullptr;
@@ -296,6 +186,8 @@ namespace
 			AddCheck(Catalog.FindEntry(FName(TEXT("RoleField")), FName(TEXT("SteerAngle"))) != nullptr
 				&& Catalog.FindEntry(FName(TEXT("RoleField")), FName(TEXT("SteerAngle")))->Unit == TEXT("度"),
 				TEXT("T140 role field type info missing/unit mismatch"));
+			AddCheck(Catalog.FindEntry(FName(TEXT("RoleType")), FName(TEXT("Engine"))) != nullptr,
+				TEXT("T140 engine role type info missing"));
 			AddCheck(Catalog.FindEntry(FName(TEXT("ControlChannel")), CirrovaInput::Throttle()) != nullptr,
 				TEXT("T140 control channel type info missing"));
 			AddCheck(Catalog.FindEntry(FName(TEXT("Observation")), FName(TEXT("RotationalOmega"))) != nullptr
@@ -305,8 +197,6 @@ namespace
 				TEXT("T140 gameplay association type info missing"));
 			AddCheck(Catalog.FindEntry(FName(TEXT("GameplayLink")), FName(TEXT("Subscription.ModuleOutput"))) != nullptr,
 				TEXT("T140 gameplay link type info missing"));
-			AddCheck(Catalog.FindEntry(FName(TEXT("ControlGraphType")), CirrovaControlGraph::TypeOutput) != nullptr,
-				TEXT("T140 control graph type info missing"));
 			AddCheck(Catalog.Describe().Contains(TEXT("RoleField"))
 				&& Catalog.Describe().Contains(TEXT("ControlChannel"))
 				&& Catalog.Describe().Contains(TEXT("Observation")),
@@ -330,7 +220,7 @@ namespace
 			FString StructureError;
 			AddCheck(ValidDoc.Validate(StructureError), TEXT("T140 base document invalid: ") + StructureError);
 			const CirrovaAuthoring::FCirrovaModuleGraphValidationResult ValidResult =
-				CirrovaAuthoring::ValidateModuleGraphForHost(ValidDoc, HostAnchors);
+				CirrovaAuthoring::ValidateModuleGraphForHost(ValidDoc);
 			AddCheck(ValidResult.bValid && !ValidResult.HasErrors(),
 				TEXT("T140 valid document rejected by shared host validation: ") + ValidResult.Describe());
 			AddCheck(ValidResult.ResolvedModes.Num() == 1
@@ -347,7 +237,7 @@ namespace
 				FString UnknownStructureError;
 				AddCheck(!UnknownDoc.Validate(UnknownStructureError), TEXT("T140 unknown type should fail Validate"));
 				const CirrovaAuthoring::FCirrovaModuleGraphValidationResult ValidationResult =
-					CirrovaAuthoring::ValidateModuleGraphForHost(UnknownDoc, HostAnchors);
+					CirrovaAuthoring::ValidateModuleGraphForHost(UnknownDoc);
 				AddCheck(!ValidationResult.bValid && HasDiagnosticCode(ValidationResult.Diagnostics, FName(TEXT("Graph.ModuleInvalid"))),
 					TEXT("T140 unknown type diagnostic code missing"));
 				const CirrovaAuthoring::FCirrovaAuthoringDiagnostic* Diagnostic =
@@ -371,7 +261,7 @@ namespace
 				SecondEdge.Target.NodeId = 10;
 				SecondEdge.Target.Port = FName(TEXT("Trigger"));
 				const CirrovaAuthoring::FCirrovaModuleGraphValidationResult ValidationResult =
-					CirrovaAuthoring::ValidateModuleGraphForHost(ConflictDoc, HostAnchors);
+					CirrovaAuthoring::ValidateModuleGraphForHost(ConflictDoc);
 				AddCheck(!ValidationResult.bValid && HasDiagnosticCode(ValidationResult.Diagnostics, FName(TEXT("Graph.EdgeConflict"))),
 					TEXT("T140 occupied input conflict diagnostic missing"));
 				const CirrovaAuthoring::FCirrovaAuthoringDiagnostic* Diagnostic =
@@ -385,54 +275,46 @@ namespace
 			{
 				FCirrovaModuleGraphDocument ParamDoc = MakeThrusterDocument(14002, TEXT("T140Thrust"), 10, -1.0f);
 				const CirrovaAuthoring::FCirrovaModuleGraphValidationResult ValidationResult =
-					CirrovaAuthoring::ValidateModuleGraphForHost(ParamDoc, HostAnchors);
+					CirrovaAuthoring::ValidateModuleGraphForHost(ParamDoc);
 				AddCheck(!ValidationResult.bValid && HasDiagnosticCode(ValidationResult.Diagnostics, FName(TEXT("Graph.ParameterInvalid"))),
 					TEXT("T140 invalid parameter diagnostic missing"));
 			}
 
-			// 宿主缺失锚点 -> Host.AnchorMissing（编辑器与编译共用锚点/编译校验）。
+			// 标量源连接到旋转端口：端口域不兼容 -> Graph.EdgeInvalid。
 			{
-				FCirrovaModuleGraphDocument AnchorDoc;
-				AnchorDoc.SchemaVersion = CirrovaModuleGraph::SchemaVersion;
-				AnchorDoc.AssemblyId = 14003;
-				FCirrovaGraphAnchor& Anchor = AnchorDoc.Anchors.AddDefaulted_GetRef();
-				Anchor.StableId = 102;
-				Anchor.Anchor = FName(TEXT("Pto9"));
-				FCirrovaGraphModule& Module = AnchorDoc.Modules.AddDefaulted_GetRef();
+				FCirrovaModuleGraphDocument BadDomainDoc;
+				BadDomainDoc.AssemblyId = 14003;
+				FCirrovaGraphSource& Source = BadDomainDoc.Sources.AddDefaulted_GetRef();
+				Source.StableId = 1;
+				Source.Channel = FName(TEXT("T140BadDomain"));
+				FCirrovaGraphModule& Module = BadDomainDoc.Modules.AddDefaulted_GetRef();
 				Module.StableId = 20;
 				Module.TypeId = FName(TEXT("Propeller"));
-				Module.TypeVersion = CirrovaModuleGraph::EffectorTypeVersion;
-				FCirrovaGraphEdge& Edge = AnchorDoc.Edges.AddDefaulted_GetRef();
-				Edge.StableId = 1;
-				Edge.Source.NodeId = 102;
-				Edge.Source.Port = CirrovaModuleGraph::ShaftPort;
+				FCirrovaGraphEdge& Edge = BadDomainDoc.Edges.AddDefaulted_GetRef();
+				Edge.StableId = 2;
+				Edge.Source.NodeId = 1;
+				Edge.Source.Port = CirrovaModuleGraph::SourcePort;
 				Edge.Target.NodeId = 20;
 				Edge.Target.Port = FName(TEXT("Shaft"));
 				const CirrovaAuthoring::FCirrovaModuleGraphValidationResult ValidationResult =
-					CirrovaAuthoring::ValidateModuleGraphForHost(AnchorDoc, HostAnchors);
-				AddCheck(!ValidationResult.bValid && HasDiagnosticCode(ValidationResult.Diagnostics, FName(TEXT("Host.AnchorMissing"))),
-					TEXT("T140 missing host anchor diagnostic missing"));
-				const CirrovaAuthoring::FCirrovaAuthoringDiagnostic* Diagnostic =
-					FindDiagnostic(ValidationResult.Diagnostics, FName(TEXT("Host.AnchorMissing")));
-				AddCheck(Diagnostic && Diagnostic->NodeId == 102
-					&& Diagnostic->Message.Contains(TEXT("Pto9")), TEXT("T140 missing anchor diagnostic mismatch"));
+					CirrovaAuthoring::ValidateModuleGraphForHost(BadDomainDoc);
+				AddCheck(!ValidationResult.bValid && HasDiagnosticCode(ValidationResult.Diagnostics, FName(TEXT("Graph.EdgeInvalid"))),
+					TEXT("T140 incompatible port domain diagnostic missing"));
 			}
 
-			// 模式冲突：Propeller 同时连接 Trigger 与 Shaft 无合法模式 -> 编译预览失败并给文本原因。
+			// 模式冲突：Propeller 同时连接 Trigger 与 Shaft 无合法模式 -> 预览编译失败。
 			{
 				FCirrovaModuleGraphDocument ModeDoc;
-				ModeDoc.SchemaVersion = CirrovaModuleGraph::SchemaVersion;
 				ModeDoc.AssemblyId = 14004;
 				FCirrovaGraphSource& Source = ModeDoc.Sources.AddDefaulted_GetRef();
 				Source.StableId = 1;
 				Source.Channel = FName(TEXT("T140Mode"));
-				FCirrovaGraphAnchor& Anchor = ModeDoc.Anchors.AddDefaulted_GetRef();
-				Anchor.StableId = 2;
-				Anchor.Anchor = FName(TEXT("Pto1"));
-				FCirrovaGraphModule& Module = ModeDoc.Modules.AddDefaulted_GetRef();
-				Module.StableId = 30;
-				Module.TypeId = FName(TEXT("Propeller"));
-				Module.TypeVersion = CirrovaModuleGraph::EffectorTypeVersion;
+				FCirrovaGraphModule& Driver = ModeDoc.Modules.AddDefaulted_GetRef();
+				Driver.StableId = 20;
+				Driver.TypeId = FName(TEXT("Propeller"));
+				FCirrovaGraphModule& Driven = ModeDoc.Modules.AddDefaulted_GetRef();
+				Driven.StableId = 30;
+				Driven.TypeId = FName(TEXT("Propeller"));
 				FCirrovaGraphEdge& TriggerEdge = ModeDoc.Edges.AddDefaulted_GetRef();
 				TriggerEdge.StableId = 1;
 				TriggerEdge.Source.NodeId = 1;
@@ -441,63 +323,116 @@ namespace
 				TriggerEdge.Target.Port = FName(TEXT("Trigger"));
 				FCirrovaGraphEdge& ShaftEdge = ModeDoc.Edges.AddDefaulted_GetRef();
 				ShaftEdge.StableId = 2;
-				ShaftEdge.Source.NodeId = 2;
-				ShaftEdge.Source.Port = CirrovaModuleGraph::ShaftPort;
+				ShaftEdge.Source.NodeId = 20;
+				ShaftEdge.Source.Port = FName(TEXT("Shaft"));
 				ShaftEdge.Target.NodeId = 30;
 				ShaftEdge.Target.Port = FName(TEXT("Shaft"));
 				const CirrovaAuthoring::FCirrovaModuleGraphValidationResult ValidationResult =
-					CirrovaAuthoring::ValidateModuleGraphForHost(ModeDoc, HostAnchors);
+					CirrovaAuthoring::ValidateModuleGraphForHost(ModeDoc);
 				AddCheck(!ValidationResult.bValid && HasDiagnosticCode(ValidationResult.Diagnostics, FName(TEXT("Compile.Failed")))
 					&& !ValidationResult.RuntimeCompileError.IsEmpty(),
 					TEXT("T140 mode conflict compile diagnostic missing: ") + ValidationResult.Describe());
 			}
 
-			// 连接建议：可用目标给出有效建议；不兼容目标给出文本冲突（方向/类型域/必需/冲突原因）。
+			// 连接建议：源 -> 模块输入、模块输出 -> 模块输入与车体输出 -> 模块输入。
 			{
-				FCirrovaModuleGraphDocument SuggestDoc;
-				SuggestDoc.SchemaVersion = CirrovaModuleGraph::SchemaVersion;
-				SuggestDoc.AssemblyId = 14005;
-				FCirrovaGraphSource& Source = SuggestDoc.Sources.AddDefaulted_GetRef();
+				FCirrovaModuleGraphDocument SourceDoc;
+				SourceDoc.AssemblyId = 14005;
+				FCirrovaGraphSource& Source = SourceDoc.Sources.AddDefaulted_GetRef();
 				Source.StableId = 1;
 				Source.Channel = FName(TEXT("T140Suggest"));
-				FCirrovaGraphModule& Module = SuggestDoc.Modules.AddDefaulted_GetRef();
-				Module.StableId = 20;
-				Module.TypeId = FName(TEXT("Propeller"));
-				Module.TypeVersion = CirrovaModuleGraph::EffectorTypeVersion;
+				FCirrovaGraphModule& PropellerModule = SourceDoc.Modules.AddDefaulted_GetRef();
+				PropellerModule.StableId = 20;
+				PropellerModule.TypeId = FName(TEXT("Propeller"));
 				const TArray<CirrovaAuthoring::FCirrovaConnectionSuggestion> Suggestions =
-					CirrovaAuthoring::SuggestModuleConnections(SuggestDoc, 1, CirrovaModuleGraph::SourcePort, HostAnchors);
+					CirrovaAuthoring::SuggestModuleConnections(SourceDoc, 1, CirrovaModuleGraph::SourcePort);
 				const CirrovaAuthoring::FCirrovaConnectionSuggestion* TriggerSuggestion = nullptr;
-				const CirrovaAuthoring::FCirrovaConnectionSuggestion* ShaftSuggestion = nullptr;
+				bool bHasShaftSuggestion = false;
 				for (const CirrovaAuthoring::FCirrovaConnectionSuggestion& Suggestion : Suggestions)
 				{
-					if (Suggestion.TargetNodeId != 20) { continue; }
-					if (Suggestion.TargetPort == FName(TEXT("Trigger"))) { TriggerSuggestion = &Suggestion; }
-					if (Suggestion.TargetPort == FName(TEXT("Shaft"))) { ShaftSuggestion = &Suggestion; }
+					if (Suggestion.TargetNodeId == 20 && Suggestion.TargetPort == FName(TEXT("Trigger")))
+					{
+						TriggerSuggestion = &Suggestion;
+					}
+					if (Suggestion.TargetPort == FName(TEXT("Shaft")))
+					{
+						bHasShaftSuggestion = true;
+					}
 				}
 				AddCheck(TriggerSuggestion && TriggerSuggestion->bValid
 					&& TriggerSuggestion->SummaryText.Contains(TEXT("方向"))
 					&& TriggerSuggestion->SummaryText.Contains(TEXT("类型域"))
 					&& TriggerSuggestion->SummaryText.Contains(TEXT("单位"))
-					&& TriggerSuggestion->SummaryText.Contains(TEXT("必需")),
+					&& TriggerSuggestion->SummaryText.Contains(TEXT("必需"))
+					&& TriggerSuggestion->SummaryText.Contains(TEXT("可连接")),
 					TEXT("T140 valid connection suggestion missing/mislabeled"));
-				AddCheck(ShaftSuggestion && !ShaftSuggestion->bValid
-					&& ShaftSuggestion->SummaryText.Contains(TEXT("冲突"))
-					&& ShaftSuggestion->SummaryText.Contains(TEXT("Rotational1D"))
-					&& !ShaftSuggestion->Diagnostics.IsEmpty(),
-					TEXT("T140 incompatible connection suggestion lacks conflict text"));
-				if (TriggerSuggestion)
+				AddCheck(!bHasShaftSuggestion, TEXT("T140 scalar source suggested incompatible rotational port"));
+
+				// 占用输入的建议应为冲突。
+				FCirrovaGraphEdge& ExistingEdge = SourceDoc.Edges.AddDefaulted_GetRef();
+				ExistingEdge.StableId = 1;
+				ExistingEdge.Source.NodeId = 1;
+				ExistingEdge.Source.Port = CirrovaModuleGraph::SourcePort;
+				ExistingEdge.Target.NodeId = 20;
+				ExistingEdge.Target.Port = FName(TEXT("Trigger"));
+				const TArray<CirrovaAuthoring::FCirrovaConnectionSuggestion> OccupiedSuggestions =
+					CirrovaAuthoring::SuggestModuleConnections(SourceDoc, 1, CirrovaModuleGraph::SourcePort);
+				const CirrovaAuthoring::FCirrovaConnectionSuggestion* OccupiedSuggestion = nullptr;
+				for (const CirrovaAuthoring::FCirrovaConnectionSuggestion& Suggestion : OccupiedSuggestions)
 				{
-					FCirrovaModuleGraphDocument AcceptedDoc = SuggestDoc;
-					FCirrovaGraphEdge& Edge = AcceptedDoc.Edges.AddDefaulted_GetRef();
-					Edge.StableId = TriggerSuggestion->ProposedEdgeId;
-					Edge.Source.NodeId = 1;
-					Edge.Source.Port = CirrovaModuleGraph::SourcePort;
-					Edge.Target.NodeId = 20;
-					Edge.Target.Port = FName(TEXT("Trigger"));
-					const CirrovaAuthoring::FCirrovaModuleGraphValidationResult Validation =
-						CirrovaAuthoring::ValidateModuleGraphForHost(AcceptedDoc, HostAnchors);
-					AddCheck(Validation.bValid, TEXT("T140 accepted suggestion failed shared runtime validation"));
+					if (Suggestion.TargetNodeId == 20 && Suggestion.TargetPort == FName(TEXT("Trigger")))
+					{
+						OccupiedSuggestion = &Suggestion;
+					}
 				}
+				AddCheck(OccupiedSuggestion && !OccupiedSuggestion->bValid
+					&& OccupiedSuggestion->SummaryText.Contains(TEXT("冲突"))
+					&& !OccupiedSuggestion->Diagnostics.IsEmpty(),
+					TEXT("T140 occupied input suggestion lacks conflict text"));
+
+				// 模块输出 -> 模块输入建议（Propeller.Shaft -> Propeller.Shaft）。
+				FCirrovaModuleGraphDocument ShaftDoc;
+				ShaftDoc.AssemblyId = 14006;
+				for (const int64 Id : { 20, 30 })
+				{
+					FCirrovaGraphModule& Module = ShaftDoc.Modules.AddDefaulted_GetRef();
+					Module.StableId = Id;
+					Module.TypeId = FName(TEXT("Propeller"));
+				}
+				const TArray<CirrovaAuthoring::FCirrovaConnectionSuggestion> ShaftSuggestions =
+					CirrovaAuthoring::SuggestModuleConnections(ShaftDoc, 20, FName(TEXT("Shaft")));
+				const CirrovaAuthoring::FCirrovaConnectionSuggestion* ShaftSuggestion = nullptr;
+				for (const CirrovaAuthoring::FCirrovaConnectionSuggestion& Suggestion : ShaftSuggestions)
+				{
+					if (Suggestion.TargetNodeId == 30 && Suggestion.TargetPort == FName(TEXT("Shaft")))
+					{
+						ShaftSuggestion = &Suggestion;
+					}
+				}
+				AddCheck(ShaftSuggestion && ShaftSuggestion->bValid
+					&& ShaftSuggestion->SummaryText.Contains(TEXT("Rotational1D")),
+					TEXT("T140 module output connection suggestion invalid"));
+
+				// Chassis.Body -> Engine.Mount 建议。
+				FCirrovaModuleGraphDocument ChassisDoc = MakeThrusterDocument(14007, TEXT("T140Chassis"), 60, 10.0f);
+				FCirrovaGraphModule& Chassis = ChassisDoc.Modules.AddDefaulted_GetRef();
+				Chassis.StableId = 40;
+				Chassis.TypeId = FName(TEXT("Chassis"));
+				FCirrovaGraphModule& Engine = ChassisDoc.Modules.AddDefaulted_GetRef();
+				Engine.StableId = 50;
+				Engine.TypeId = FName(TEXT("Engine"));
+				const TArray<CirrovaAuthoring::FCirrovaConnectionSuggestion> ChassisSuggestions =
+					CirrovaAuthoring::SuggestModuleConnections(ChassisDoc, 40, FName(TEXT("Body")));
+				const CirrovaAuthoring::FCirrovaConnectionSuggestion* MountSuggestion = nullptr;
+				for (const CirrovaAuthoring::FCirrovaConnectionSuggestion& Suggestion : ChassisSuggestions)
+				{
+					if (Suggestion.TargetNodeId == 50 && Suggestion.TargetPort == FName(TEXT("Mount")))
+					{
+						MountSuggestion = &Suggestion;
+					}
+				}
+				AddCheck(MountSuggestion && MountSuggestion->bValid,
+					TEXT("T140 chassis output connection suggestion invalid"));
 			}
 
 			Complete(TEXT("T140 module library, port/type text catalog and shared connection validation verified"));
@@ -508,7 +443,7 @@ namespace
 
 #pragma endregion
 
-#pragma region T141 Graph Editing Session, Undo/Redo, Reconnect, Copy/Paste, Role Rename and Jump
+#pragma region T141 Graph Editing Session, Undo/Redo, Reconnect, Copy/Paste, Module Roles and Jump
 
 	class FT141GraphEditingScenario final : public FCirrovaTestScenario
 	{
@@ -519,24 +454,25 @@ namespace
 		static CirrovaAuthoring::FCirrovaAuthoringSession MakeSession()
 		{
 			CirrovaAuthoring::FCirrovaAuthoringSnapshot Snapshot;
-			FillValidDefinitionBase(Snapshot);
-			Snapshot.bUseModuleGraph = true;
-			Snapshot.ModuleGraph.SchemaVersion = CirrovaModuleGraph::SchemaVersion;
-			Snapshot.ModuleGraph.AssemblyId = 14101;
-			Snapshot.ModuleGraph = FCirrovaModuleGraphDocument();
-			Snapshot.ModuleGraph.SchemaVersion = CirrovaModuleGraph::SchemaVersion;
 			Snapshot.ModuleGraph.AssemblyId = 14101;
 			CirrovaAuthoring::FCirrovaAuthoringSession Session;
 			Session.InitializeFromSnapshot(Snapshot);
-			Session.SetHostAnchors(CirrovaAuthoring::GetStandardHostAnchors());
 			return Session;
 		}
 
 		void OnBegin(FCirrovaTestHarness&) override
 		{
-			// 1) 创建控制源/模块/边 + 共享校验 + 撤销重做 + 非破坏性失败。
+			// 1) 创建源/模块/边 + 共享校验 + 撤销重做 + 非破坏性失败。
 			{
 				CirrovaAuthoring::FCirrovaAuthoringSession Session = MakeSession();
+				AddCheck(Session.AddInputContractEntry(MakeInputEntry(
+					TEXT("T141Drive"),
+					ECirrovaInputContractValueType::Float,
+					0.0f,
+					1.0f,
+					0.0f)),
+					TEXT("T141 AddInputContractEntry failed"));
+				Session.ClearHistory();
 				AddCheck(Session.CreateSource(FName(TEXT("T141Drive"))), TEXT("T141 CreateSource failed"));
 				AddCheck(Session.CreateModule(FName(TEXT("Propeller"))), TEXT("T141 CreateModule failed"));
 				const CirrovaAuthoring::FCirrovaAuthoringSnapshot& First = Session.GetSnapshot();
@@ -550,11 +486,11 @@ namespace
 				const int64 EdgeId = Session.GetSnapshot().ModuleGraph.Edges[0].StableId;
 				AddCheck(Session.GetUndoCount() == 3, TEXT("T141 undo count after create mismatch"));
 
-				// 同时连接 Trigger 与 Shaft 对 Propeller 是模式冲突：由共享校验拒绝，不改变状态。
-				AddCheck(Session.CreateAnchor(FName(TEXT("Pto1"))), TEXT("T141 CreateAnchor failed"));
-				const int64 AnchorId = Session.GetSnapshot().ModuleGraph.Anchors[0].StableId;
+				// 第二 Propeller 连接其 Shaft：第一 Propeller 同时连 Trigger 与 Shaft 无合法模式，由共享校验拒绝。
+				AddCheck(Session.CreateModule(FName(TEXT("Propeller"))), TEXT("T141 create second propeller failed"));
+				const int64 SecondModuleId = Session.GetSnapshot().ModuleGraph.Modules.Last().StableId;
 				const bool bConflictRejected = Session.CreateEdge(
-					AnchorId, CirrovaModuleGraph::ShaftPort, ModuleId, FName(TEXT("Shaft")));
+					ModuleId, FName(TEXT("Shaft")), SecondModuleId, FName(TEXT("Shaft")));
 				AddCheck(!bConflictRejected, TEXT("T141 mode-conflicting edge was accepted"));
 				AddCheck(Session.GetSnapshot().ModuleGraph.Edges.Num() == EdgesAfterCreate,
 					TEXT("T141 rejected edge mutated graph"));
@@ -563,7 +499,7 @@ namespace
 				AddCheck(ConflictDiag && !ConflictDiag->Message.IsEmpty(),
 					TEXT("T141 rejected edge did not report shared compile diagnostic"));
 
-				// 诊断跳转：节点/边/角色/通道定位。
+				// 诊断跳转：节点/边/通道定位。
 				CirrovaAuthoring::FCirrovaAuthoringDiagnostic NodeDiag;
 				NodeDiag.NodeId = ModuleId;
 				NodeDiag.EdgeId = EdgeId;
@@ -583,46 +519,56 @@ namespace
 				AddCheck(ChannelTarget.bResolved && ChannelTarget.FocusKind == FName(TEXT("Channel")),
 					TEXT("T141 diagnostic jump to channel failed"));
 
-				// 端口重连：把控制源边改为锚点轴边（Propeller 切换为 ShaftDrive 模式）。
-				AddCheck(Session.ReconnectEdge(EdgeId, AnchorId, CirrovaModuleGraph::ShaftPort, ModuleId, FName(TEXT("Shaft"))),
-					TEXT("T141 ReconnectEdge to anchor shaft failed: ")
+				// 端口重连：源边改为第二 Propeller.Shaft -> 第一 Propeller.Shaft（二者均仅接 Shaft，模式合法）。
+				AddCheck(Session.ReconnectEdge(EdgeId, SecondModuleId, FName(TEXT("Shaft")), ModuleId, FName(TEXT("Shaft"))),
+					TEXT("T141 ReconnectEdge to shaft failed: ")
 						+ CirrovaAuthoring::Diagnostics::JoinText(Session.GetLastDiagnostics()));
 				const FCirrovaGraphEdge* Reconnected = Session.GetSnapshot().ModuleGraph.Edges.FindByPredicate(
 					[EdgeId](const FCirrovaGraphEdge& Edge) { return Edge.StableId == EdgeId; });
-				AddCheck(Reconnected && Reconnected->Source.NodeId == AnchorId
-					&& Reconnected->Source.Port == CirrovaModuleGraph::ShaftPort
-					&& Reconnected->Target.Port == FName(TEXT("Shaft"))
-					&& Session.ValidateGraph().bValid,
-					TEXT("T141 reconnect state/validation mismatch"));
+				AddCheck(Reconnected && Reconnected->Source.NodeId == SecondModuleId
+					&& Reconnected->Source.Port == FName(TEXT("Shaft"))
+					&& Reconnected->Target.NodeId == ModuleId
+					&& Reconnected->Target.Port == FName(TEXT("Shaft")),
+					TEXT("T141 reconnect state mismatch"));
 				const CirrovaAuthoring::FCirrovaModuleGraphValidationResult Validated = Session.ValidateGraph();
-				AddCheck(Validated.ResolvedModes.Num() == 1 && Validated.ResolvedModes[0].ModeId != 0,
+				AddCheck(Validated.bValid, TEXT("T141 reconnected graph invalid: ") + Validated.Describe());
+				AddCheck(Validated.ResolvedModes.ContainsByPredicate(
+						[](const CirrovaAuthoring::FCirrovaResolvedModuleMode& Mode)
+						{
+							return Mode.StableId == 3 && Mode.ModeId != 0;
+						}) || Validated.ResolvedModes.ContainsByPredicate(
+						[](const CirrovaAuthoring::FCirrovaResolvedModuleMode& Mode)
+						{
+							return Mode.StableId == 2 && Mode.ModeId != 0;
+						}),
 					TEXT("T141 reconnected graph mode not resolved"));
-				const FString Inspection = CirrovaAuthoring::BuildInspectionText(
-					Session.GetSnapshot(), Session.GetHostAnchors(), 7, { TEXT("VisualBinding[0]:Wheel.10") });
-				AddCheck(Inspection.Contains(TEXT("采用修订：7"))
-					&& Inspection.Contains(TEXT("执行模式"))
-					&& Inspection.Contains(TEXT("字段可用性"))
-					&& Inspection.Contains(TEXT("提供者 Wheel.10 -> 角色 FrontLeft"))
-					&& Inspection.Contains(TEXT("SteerAngle")),
-					TEXT("T141 inspection text missing adopted revision/mode/role/field availability: ") + Inspection);
-				AddCheck(Session.Undo(), TEXT("T141 Undo reconnect failed"));
-				const FCirrovaGraphEdge* Undone = Session.GetSnapshot().ModuleGraph.Edges.FindByPredicate(
-					[EdgeId](const FCirrovaGraphEdge& Edge) { return Edge.StableId == EdgeId; });
-				AddCheck(Undone && Undone->Source.NodeId == SourceId && Undone->Target.Port == FName(TEXT("Trigger")),
-					TEXT("T141 Undo reconnect did not restore edge"));
-				AddCheck(Session.Redo(), TEXT("T141 Redo reconnect failed"));
-				const FCirrovaGraphEdge* Redone = Session.GetSnapshot().ModuleGraph.Edges.FindByPredicate(
-					[EdgeId](const FCirrovaGraphEdge& Edge) { return Edge.StableId == EdgeId; });
-				AddCheck(Redone && Redone->Source.NodeId == AnchorId, TEXT("T141 Redo reconnect mismatch"));
+
+				// 检查文本与角色字段可用性。
+				{
+					const CirrovaAuthoring::FCirrovaAuthoringSnapshot DefaultSnapshot = MakeDefaultSnapshot();
+					const int64 WheelId = FindFirstWheelId(DefaultSnapshot);
+					const FString Inspection = CirrovaAuthoring::BuildInspectionText(
+						DefaultSnapshot, 7, { TEXT("VisualBinding[0]:Wheel.10") });
+					AddCheck(Inspection.Contains(TEXT("采用修订：7"))
+						&& Inspection.Contains(TEXT("执行模式"))
+						&& Inspection.Contains(TEXT("字段可用性"))
+						&& Inspection.Contains(TEXT("角色 FrontLeft"))
+						&& Inspection.Contains(FString::Printf(TEXT("提供者 Wheel.%lld"), WheelId)),
+						TEXT("T141 inspection text missing adopted revision/mode/role/field availability: ") + Inspection);
+				}
+
+				AddCheck(Session.Undo(), TEXT("T141 Undo failed"));
+				AddCheck(Session.Redo(), TEXT("T141 Redo failed"));
 
 				// 创建与删除节点/边、级联删除与撤销。
-				AddCheck(Session.CreateModule(FName(TEXT("Thruster"))), TEXT("T141 create second module failed"));
-				const int64 SecondModuleId = Session.GetSnapshot().ModuleGraph.Modules.Last().StableId;
-				AddCheck(Session.DeleteNode(SecondModuleId), TEXT("T141 DeleteNode failed"));
-				AddCheck(Session.GetSnapshot().ModuleGraph.Modules.Num() == 1, TEXT("T141 DeleteNode did not remove module"));
+				AddCheck(Session.CreateModule(FName(TEXT("Thruster"))), TEXT("T141 create thruster module failed"));
+				const int64 ThrusterId = Session.GetSnapshot().ModuleGraph.Modules.Last().StableId;
+				AddCheck(Session.DeleteNode(ThrusterId), TEXT("T141 DeleteNode failed"));
+				AddCheck(Session.GetSnapshot().ModuleGraph.Modules.Num() == 2, TEXT("T141 DeleteNode did not remove module"));
 				AddCheck(Session.Undo(), TEXT("T141 Undo delete failed"));
-				AddCheck(Session.GetSnapshot().ModuleGraph.Modules.Num() == 2, TEXT("T141 Undo delete did not restore module"));
-				AddCheck(Session.DeleteEdge(EdgeId), TEXT("T141 DeleteEdge failed"));
+				AddCheck(Session.GetSnapshot().ModuleGraph.Modules.Num() == 3, TEXT("T141 Undo delete did not restore module"));
+				const int64 ExistingEdgeId = Session.GetSnapshot().ModuleGraph.Edges[0].StableId;
+				AddCheck(Session.DeleteEdge(ExistingEdgeId), TEXT("T141 DeleteEdge failed"));
 				AddCheck(Session.GetSnapshot().ModuleGraph.Edges.IsEmpty(), TEXT("T141 DeleteEdge did not remove edge"));
 				AddCheck(Session.Undo() && Session.GetSnapshot().ModuleGraph.Edges.Num() == 1,
 					TEXT("T141 Undo delete edge failed"));
@@ -631,6 +577,14 @@ namespace
 			// 2) 复制粘贴（含内部边）与撤销重做。
 			{
 				CirrovaAuthoring::FCirrovaAuthoringSession Session = MakeSession();
+				AddCheck(Session.AddInputContractEntry(MakeInputEntry(
+					TEXT("T141Copy"),
+					ECirrovaInputContractValueType::Float,
+					0.0f,
+					1.0f,
+					0.0f)),
+					TEXT("T141 copy contract entry failed"));
+				Session.ClearHistory();
 				AddCheck(Session.CreateSource(FName(TEXT("T141Copy"))), TEXT("T141 copy source failed"));
 				AddCheck(Session.CreateModule(FName(TEXT("Propeller"))), TEXT("T141 copy module failed"));
 				const int64 SourceId = Session.GetSnapshot().ModuleGraph.Sources[0].StableId;
@@ -659,43 +613,89 @@ namespace
 					TEXT("T141 Redo paste failed"));
 			}
 
-			// 3) 角色重命名 + 提供者→角色→消费者/字段可用性 + 跳转。
+			// 3) 模块角色槽命名、重名诊断、撤销重做与跳转。
 			{
-				CirrovaAuthoring::FCirrovaAuthoringSession Session = MakeSession();
-				AddCheck(Session.RenameRole(FName(TEXT("FrontLeft")), FName(TEXT("FrontLeftRenamed"))),
-					TEXT("T141 RenameRole failed"));
-				const CirrovaAuthoring::FCirrovaAuthoringSnapshot Renamed = Session.GetSnapshot();
-				AddCheck(Renamed.RoleDeclarations[0].RoleName == FName(TEXT("FrontLeftRenamed"))
-					&& Renamed.RoleProviderBindings[0].RoleName == FName(TEXT("FrontLeftRenamed")),
-					TEXT("T141 RenameRole did not update declarations/bindings"));
-				AddCheck(!Session.RenameRole(FName(TEXT("FrontLeftRenamed")), FName(TEXT("FrontRight"))),
-					TEXT("T141 RenameRole duplicate should fail"));
-				AddCheck(Session.Undo() && Session.GetSnapshot().RoleDeclarations[0].RoleName == FName(TEXT("FrontLeft")),
-					TEXT("T141 RenameRole undo failed"));
-				AddCheck(Session.Redo() && Session.GetSnapshot().RoleDeclarations[0].RoleName == FName(TEXT("FrontLeftRenamed")),
-					TEXT("T141 RenameRole redo failed"));
+				CirrovaAuthoring::FCirrovaAuthoringSession Session;
+				Session.InitializeFromSnapshot(MakeDefaultSnapshot());
+				const int64 FirstWheelId = FindFirstWheelId(Session.GetSnapshot());
+				const int64 SecondWheelId = FindModuleIdByType(Session.GetSnapshot(), FName(TEXT("Wheel")), 1);
+				AddCheck(
+					Session.SetModuleRoleName(FirstWheelId, FName(TEXT("Wheel")), FName(TEXT("FrontLeftRenamed"))),
+					TEXT("T141 SetModuleRoleName failed: ")
+						+ CirrovaAuthoring::Diagnostics::JoinText(Session.GetLastDiagnostics()));
+				const FCirrovaGraphModule* FirstWheel =
+					Session.GetSnapshot().ModuleGraph.Modules.FindByPredicate(
+						[FirstWheelId](const FCirrovaGraphModule& Module) { return Module.StableId == FirstWheelId; });
+				const FCirrovaModuleRoleBinding* Binding = FirstWheel
+					? FirstWheel->RoleBindings.FindByPredicate(
+						[](const FCirrovaModuleRoleBinding& Candidate)
+						{
+							return Candidate.SlotName == FName(TEXT("Wheel"));
+						})
+					: nullptr;
+				AddCheck(Binding && Binding->RoleName == FName(TEXT("FrontLeftRenamed")),
+					TEXT("T141 SetModuleRoleName did not update role binding"));
+				AddCheck(!Session.SetModuleRoleName(FirstWheelId, FName(TEXT("NoSuchSlot")), FName(TEXT("X"))),
+					TEXT("T141 unknown role slot should fail"));
+				AddCheck(!Session.SetModuleRoleName(FirstWheelId, FName(TEXT("Wheel")), FName(TEXT("Bad Name"))),
+					TEXT("T141 invalid role name should fail"));
+				AddCheck(Session.Undo(), TEXT("T141 Undo role edit failed"));
+				AddCheck(Session.Redo(), TEXT("T141 Redo role edit failed"));
+				AddCheck(
+					Session.SetModuleRoleName(SecondWheelId, FName(TEXT("Wheel")), FName(TEXT("FrontLeftRenamed"))),
+					TEXT("T141 duplicate role binding set failed"));
+				const CirrovaAuthoring::FCirrovaDefinitionEditorValidation DuplicateValidation = Session.ValidateAll();
+				AddCheck(
+					DuplicateValidation.HasErrors()
+						&& HasDiagnosticCode(DuplicateValidation.Diagnostics, FName(TEXT("Role.Duplicate"))),
+					TEXT("T141 duplicate effective role name missing Role.Duplicate"));
+				AddCheck(Session.Undo() && Session.Undo(), TEXT("T141 Undo duplicate/rename failed"));
+				AddCheck(Session.Redo(), TEXT("T141 Redo rename failed"));
+
 				CirrovaAuthoring::FCirrovaAuthoringDiagnostic RoleDiag;
 				RoleDiag.RoleName = FName(TEXT("FrontLeftRenamed"));
 				const CirrovaAuthoring::FCirrovaDiagnosticJumpTarget RoleTarget = Session.ResolveJumpTarget(RoleDiag);
-				AddCheck(RoleTarget.bResolved && RoleTarget.FocusKind == FName(TEXT("Role")),
-					TEXT("T141 diagnostic jump to role failed"));
+				AddCheck(RoleTarget.bResolved && RoleTarget.FocusKind == FName(TEXT("Role"))
+					&& RoleTarget.GraphKind == FName(TEXT("ModuleGraph"))
+					&& RoleTarget.NodeId == FirstWheelId,
+					TEXT("T141 diagnostic jump to module role failed"));
+				CirrovaAuthoring::FCirrovaAuthoringDiagnostic UnknownRoleDiag;
+				UnknownRoleDiag.RoleName = FName(TEXT("NoSuchRoleName"));
+				const CirrovaAuthoring::FCirrovaDiagnosticJumpTarget UnknownRoleTarget =
+					Session.ResolveJumpTarget(UnknownRoleDiag);
+				AddCheck(UnknownRoleTarget.bResolved && UnknownRoleTarget.FocusKind == FName(TEXT("Role"))
+					&& UnknownRoleTarget.GraphKind == FName(TEXT("Role")),
+					TEXT("T141 diagnostic jump to unresolved role failed"));
 
+				// 提供者->角色->消费者与字段可用性。
+				TArray<FCirrovaRoleDeclaration> Declarations;
+				FCirrovaRoleDeclaration Declaration;
+				Declaration.RoleName = FName(TEXT("FrontLeftRenamed"));
+				Declaration.Type = ECirrovaRoleType::Wheel;
+				Declarations.Add(Declaration);
+				TArray<FCirrovaRoleProviderBinding> Bindings;
+				FCirrovaRoleProviderBinding ProviderBinding;
+				ProviderBinding.RoleName = FName(TEXT("FrontLeftRenamed"));
+				ProviderBinding.ProviderKind = ECirrovaRoleProviderKind::Wheel;
+				ProviderBinding.StableId = FirstWheelId;
+				Bindings.Add(ProviderBinding);
+				const FString WheelProviderKey = FString::Printf(TEXT("Wheel.%lld"), FirstWheelId);
 				const TArray<CirrovaAuthoring::FCirrovaRoleLinkInfo> Links = CirrovaAuthoring::BuildRoleLinks(
-					Renamed.RoleDeclarations,
-					Renamed.RoleProviderBindings,
-					{ TEXT("Wheel.10") },
+					Declarations,
+					Bindings,
+					{ WheelProviderKey },
 					{ TEXT("VisualBinding[0]:Wheel.10") },
 					1);
 				AddCheck(Links.Num() == 1 && Links[0].bProviderResolved && Links[0].bRoleDeclared
 					&& Links[0].RoleName == FName(TEXT("FrontLeftRenamed"))
 					&& Links[0].FieldAvailability.Contains(TEXT("字段可用"))
-					&& Links[0].Describe().Contains(TEXT("Wheel.10"))
+					&& Links[0].Describe().Contains(WheelProviderKey)
 					&& Links[0].Describe().Contains(TEXT("FrontLeftRenamed"))
 					&& Links[0].Describe().Contains(TEXT("VisualBinding[0]:Wheel.10")),
 					TEXT("T141 provider->role->consumer link missing field availability"));
 				const TArray<CirrovaAuthoring::FCirrovaRoleLinkInfo> UnboundLinks = CirrovaAuthoring::BuildRoleLinks(
-					Renamed.RoleDeclarations,
-					Renamed.RoleProviderBindings,
+					Declarations,
+					Bindings,
 					{ TEXT("Wheel.999") },
 					{ TEXT("VisualBinding[1]:Wheel.999") },
 					1);
@@ -704,7 +704,7 @@ namespace
 					TEXT("T141 unresolved provider should report unavailable fields"));
 			}
 
-			// 4) 蓝图可调用会话包装：全部编辑操作、检查文本、连接建议、诊断跳转与规范 JSON 往返。
+			// 4) 蓝图可调用会话包装：编辑操作、检查文本、连接建议、诊断跳转与规范 JSON 往返。
 			{
 				UCirrovaVehicleDefinition* Definition = NewObject<UCirrovaVehicleDefinition>(GetTransientPackage());
 				CirrovaAuthoring::ApplySnapshotToDefinition(MakeSession().GetSnapshot(), Definition);
@@ -712,6 +712,13 @@ namespace
 					NewObject<UCirrovaAuthoringSessionObject>(GetTransientPackage());
 				BlueprintSession->InitializeFromDefinition(Definition);
 				FString Diagnostics;
+				AddCheck(BlueprintSession->AddInputContractEntry(MakeInputEntry(
+					TEXT("BPChannel"),
+					ECirrovaInputContractValueType::Float,
+					0.0f,
+					1.0f,
+					0.0f), Diagnostics),
+					TEXT("T141 Blueprint session AddInputContractEntry failed: ") + Diagnostics);
 				AddCheck(BlueprintSession->CreateSource(FName(TEXT("BPChannel")), Diagnostics),
 					TEXT("T141 Blueprint session CreateSource failed: ") + Diagnostics);
 				AddCheck(BlueprintSession->CreateModule(FName(TEXT("Propeller")), Diagnostics),
@@ -724,8 +731,12 @@ namespace
 						1, CirrovaModuleGraph::SourcePort, 2, FName(TEXT("Trigger")), Diagnostics),
 						TEXT("T141 Blueprint session CreateEdge failed: ") + Diagnostics + TEXT(" snapshot=") + WrapperJson);
 				}
-				AddCheck(BlueprintSession->CreateAnchor(FName(TEXT("Pto1")), Diagnostics),
-					TEXT("T141 Blueprint session CreateAnchor failed: ") + Diagnostics);
+				AddCheck(BlueprintSession->CreateModule(FName(TEXT("Propeller")), Diagnostics),
+					TEXT("T141 Blueprint session second Propeller failed: ") + Diagnostics);
+				AddCheck(
+					BlueprintSession->SetModuleRoleName(
+						3, FName(TEXT("Module")), FName(TEXT("BPModuleRole")), Diagnostics),
+					TEXT("T141 Blueprint session SetModuleRoleName failed: ") + Diagnostics);
 				FString ValidationReport;
 				AddCheck(BlueprintSession->ValidateGraph(ValidationReport) && !ValidationReport.IsEmpty(),
 					TEXT("T141 Blueprint session ValidateGraph failed: ") + ValidationReport);
@@ -745,13 +756,17 @@ namespace
 					TEXT("T141 Blueprint session PasteClipboard failed: ") + Diagnostics);
 				AddCheck(BlueprintSession->Undo(), TEXT("T141 Blueprint session Undo failed"));
 				AddCheck(BlueprintSession->Redo(), TEXT("T141 Blueprint session Redo failed"));
-				AddCheck(BlueprintSession->RenameRole(FName(TEXT("FrontLeft")), FName(TEXT("BPFrontLeft")), Diagnostics),
-					TEXT("T141 Blueprint session RenameRole failed: ") + Diagnostics);
-				AddCheck(BlueprintSession->ReconnectEdge(1, 3, CirrovaModuleGraph::ShaftPort, 2, FName(TEXT("Shaft")), Diagnostics),
+				AddCheck(BlueprintSession->Undo(), TEXT("T141 Blueprint session second Undo failed"));
+				AddCheck(BlueprintSession->SetModuleRoleName(
+						3, FName(TEXT("Module")), FName(TEXT("BPRenamed")), Diagnostics),
+					TEXT("T141 Blueprint session SetModuleRoleName rename failed: ") + Diagnostics);
+				AddCheck(BlueprintSession->ReconnectEdge(
+						1, 2, FName(TEXT("Shaft")), 3, FName(TEXT("Shaft")), Diagnostics),
 					TEXT("T141 Blueprint session ReconnectEdge failed: ") + Diagnostics);
 				AddCheck(BlueprintSession->Undo(), TEXT("T141 Blueprint session Undo reconnect failed"));
-				AddCheck(BlueprintSession->CreateEdge(1, CirrovaModuleGraph::SourcePort, 2, FName(TEXT("Trigger")), Diagnostics) == false
-					&& Diagnostics.Contains(TEXT("EdgeConflict")),
+				AddCheck(BlueprintSession->CreateEdge(
+						1, CirrovaModuleGraph::SourcePort, 2, FName(TEXT("Trigger")), Diagnostics) == false
+						&& Diagnostics.Contains(TEXT("EdgeConflict")),
 					TEXT("T141 Blueprint session occupied-input rejection/diagnostic mismatch: ") + Diagnostics);
 				AddCheck(BlueprintSession->GetDiagnosticCount() > 0,
 					TEXT("T141 Blueprint session diagnostics empty"));
@@ -763,7 +778,7 @@ namespace
 				FName JumpChannel;
 				FString JumpLabel;
 				AddCheck(BlueprintSession->JumpToDiagnosticIndex(
-					0, FocusKind, JumpNodeId, JumpEdgeId, JumpPort, JumpRole, JumpChannel, JumpLabel)
+						0, FocusKind, JumpNodeId, JumpEdgeId, JumpPort, JumpRole, JumpChannel, JumpLabel)
 					&& !FocusKind.IsEmpty() && !JumpLabel.IsEmpty(),
 					TEXT("T141 Blueprint session diagnostic jump failed"));
 				FString SnapshotJson;
@@ -783,7 +798,7 @@ namespace
 				AddCheck(BlueprintSession->Undo(), TEXT("T141 Blueprint session Undo delete node failed"));
 			}
 
-			Complete(TEXT("T141 graph edit session operations, shared validation, undo/redo, clipboard, role rename, jump and Blueprint session wrapper verified"));
+			Complete(TEXT("T141 graph edit session operations, shared validation, undo/redo, clipboard, module roles, jump and Blueprint session wrapper verified"));
 		}
 
 		void OnTick(FCirrovaTestHarness&, float) override {}
@@ -791,186 +806,7 @@ namespace
 
 #pragma endregion
 
-#pragma region T142 Legacy Read-Only Import Preview, Diff Report and Explicit Save
-
-	class FT142LegacyImportScenario final : public FCirrovaTestScenario
-	{
-	public:
-		FT142LegacyImportScenario() : FCirrovaTestScenario(TEXT("T142"), 15.0f) {}
-
-	private:
-		void OnBegin(FCirrovaTestHarness&) override
-		{
-			TStrongObjectPtr<UCirrovaVehicleComponent> Legacy(NewObject<UCirrovaVehicleComponent>(GetTransientPackage()));
-			BuildValidLegacyComponent(Legacy.Get(), false, true);
-
-			// 记录导入前状态，验证预览只读。
-			const int32 BeforeWheels = Legacy->WheelConfigs.Num();
-			const int32 BeforeRoles = Legacy->RoleDeclarations.Num();
-			const int32 BeforeProviders = Legacy->RoleProviderBindings.Num();
-			const int32 BeforeModules = Legacy->Modules.Num();
-			const int32 BeforeVisuals = Legacy->VisualBindings.Num();
-			const FString BeforeWheel0Stable = FString::FromInt(Legacy->WheelConfigs[0].StableId);
-			const FString BeforeModule0Type = Legacy->Modules[0].TypeId.ToString();
-			const FString BeforeVisual0Key = Legacy->VisualBindings[0].TargetKey.ToString();
-			FString BeforeControlJson;
-			FString ControlJsonError;
-			AddCheck(Legacy->TrySaveControlGraphJson(BeforeControlJson, ControlJsonError),
-				TEXT("T142 fixture control graph not accepted: ") + ControlJsonError);
-
-			const FString OutputDir = FPaths::Combine(
-				FPaths::ProjectSavedDir(),
-				TEXT("CirrovaTests"),
-				FString::Printf(TEXT("ImportPreview_%s"), *FGuid::NewGuid().ToString(EGuidFormats::Short)));
-			const FString ExpectedCandidate = FPaths::Combine(OutputDir, TEXT("candidate.txt"));
-			const FString ExpectedReport = FPaths::Combine(OutputDir, TEXT("report.txt"));
-
-			const CirrovaAuthoring::FCirrovaLegacyImportPreview Preview =
-				CirrovaAuthoring::PreviewLegacyVehicleImport(Legacy.Get());
-			AddCheck(!IFileManager::Get().FileExists(*ExpectedCandidate)
-				&& !IFileManager::Get().FileExists(*ExpectedReport)
-				&& !IFileManager::Get().DirectoryExists(*OutputDir),
-				TEXT("T142 preview wrote files before explicit save"));
-
-			AddCheck(Legacy->WheelConfigs.Num() == BeforeWheels
-				&& Legacy->RoleDeclarations.Num() == BeforeRoles
-				&& Legacy->RoleProviderBindings.Num() == BeforeProviders
-				&& Legacy->Modules.Num() == BeforeModules
-				&& Legacy->VisualBindings.Num() == BeforeVisuals
-				&& Legacy->WheelConfigs[0].StableId == 10
-				&& Legacy->Modules[0].TypeId == FName(TEXT("Thruster"))
-				&& Legacy->VisualBindings[0].TargetKey == FName(TEXT("Wheel.10")),
-				TEXT("T142 preview mutated legacy component fields"));
-			FString AfterControlJson;
-			FString AfterControlError;
-			AddCheck(Legacy->TrySaveControlGraphJson(AfterControlJson, AfterControlError)
-				&& AfterControlJson == BeforeControlJson,
-				TEXT("T142 preview mutated legacy control graph"));
-
-			const CirrovaAuthoring::FCirrovaAuthoringSnapshot& Candidate = Preview.Candidate;
-			AddCheck(Candidate.SchemaVersion == 1 && Candidate.WheelConfigs.Num() == 2
-				&& Candidate.RoleDeclarations.Num() == 2 && Candidate.RoleProviderBindings.Num() == 2,
-				TEXT("T142 candidate copied definition base fields mismatch"));
-			AddCheck(Candidate.bUseModuleGraph && Candidate.ModuleGraph.Modules.Num() == 2
-				&& Candidate.ModuleGraph.Sources.Num() == 1
-				&& Candidate.ModuleGraph.Edges.Num() == 2,
-				TEXT("T142 candidate module graph conversion mismatch"));
-			AddCheck(Candidate.bUseControlGraph && Candidate.ControlGraph.Nodes.Num() == 3,
-				TEXT("T142 candidate accepted control graph not converted"));
-			AddCheck(Preview.bCandidateValid,
-				TEXT("T142 expected valid candidate, diagnostics: ")
-					+ CirrovaAuthoring::Diagnostics::JoinText(Preview.Diagnostics));
-
-			// 转换报告：模块参数、未匹配模块类型、控制通道匹配/未匹配、旧视觉键、骨骼、碰撞策略、未匹配项。
-			AddCheck(HasItem(Preview, TEXT("ModuleParameter"), TEXT("Valid")),
-				TEXT("T142 module parameter report item missing"));
-			AddCheck(HasItem(Preview, TEXT("Module"), TEXT("Unmatched"))
-				&& HasDiagnosticCode(Preview.Diagnostics, FName(TEXT("Import.UnmatchedModuleType"))),
-				TEXT("T142 unmatched module type not reported"));
-			AddCheck(HasItem(Preview, TEXT("ControlChannel"), TEXT("MatchedControlGraph"))
-				&& HasItem(Preview, TEXT("ControlChannel"), TEXT("UnmatchedControlGraph"))
-				&& HasDiagnosticCode(Preview.Diagnostics, FName(TEXT("Import.ControlChannelUnmatched"))),
-				TEXT("T142 control channel match/unmatched report missing"));
-			AddCheck(HasItem(Preview, TEXT("VisualKey"), TEXT("MatchedWheel"))
-				&& HasItem(Preview, TEXT("VisualKey"), TEXT("MatchedModule"))
-				&& HasItem(Preview, TEXT("VisualKey"), TEXT("Unmatched"))
-				&& HasDiagnosticCode(Preview.Diagnostics, FName(TEXT("Import.UnmatchedVisualKey"))),
-				TEXT("T142 visual key match/unmatched report missing"));
-			AddCheck(HasItem(Preview, TEXT("Bone"), TEXT("PreservedOnInstance"))
-				&& HasItem(Preview, TEXT("CollisionPolicy"), TEXT("PreservedOnInstance")),
-				TEXT("T142 bone/collision policy report items missing"));
-			AddCheck(Preview.UnmatchedKeys.Contains(FName(TEXT("Wheel.999")))
-				&& Preview.UnmatchedKeys.Contains(FName(TEXT("BadKey")))
-				&& Preview.UnmatchedKeys.Contains(FName(TEXT("UnusedChannel"))),
-				TEXT("T142 unmatched key list incomplete"));
-			AddCheck(HasDiffEntry(Preview, TEXT("Modules"), TEXT("Converted"))
-				&& HasDiffEntry(Preview, TEXT("ControlChannels"))
-				&& HasDiffEntry(Preview, TEXT("VisualBindings"), TEXT("NotPersistedInDefinition"))
-				&& HasDiffEntry(Preview, TEXT("BoneReferences"), TEXT("PreservedOnInstance"))
-				&& HasDiffEntry(Preview, TEXT("CollisionPolicies"), TEXT("PreservedOnInstance"))
-				&& HasDiffEntry(Preview, TEXT("Unmatched")),
-				TEXT("T142 diff report entries missing"));
-
-			const FString ReportText = Preview.BuildReportText();
-			AddCheck(ReportText.Contains(TEXT("WheelFL_Bone")) && ReportText.Contains(TEXT("GhostBone"))
-				&& ReportText.Contains(TEXT("Suppress")) && ReportText.Contains(TEXT("ThrustChannel"))
-				&& ReportText.Contains(TEXT("Wheel.10")) && ReportText.Contains(TEXT("FrontLeft"))
-				&& ReportText.Contains(TEXT("字段可用")) && ReportText.Contains(TEXT("SteerAngle"))
-				&& ReportText.Contains(TEXT("度"))
-				&& ReportText.Contains(TEXT("Unmatched")) && ReportText.Contains(TEXT("VisualBinding[0]")),
-				TEXT("T142 report text missing conversion details/role links"));
-			AddCheck(!Preview.RoleLinkLines.IsEmpty()
-				&& Preview.RoleLinkLines[0].Contains(TEXT("提供者"))
-				&& Preview.RoleLinkLines[0].Contains(TEXT("->"))
-				&& Preview.RoleLinkLines[0].Contains(TEXT("字段")),
-				TEXT("T142 role link lines missing provider->role->consumer/fields"));
-
-			// 显式另存：只有调用 SaveLegacyImportExplicit 才写盘，且原组件仍不变。
-			FString CandidatePath;
-			FString ReportPath;
-			FString SaveError;
-			AddCheck(CirrovaAuthoring::SaveLegacyImportExplicit(Preview, OutputDir, CandidatePath, ReportPath, SaveError),
-				TEXT("T142 explicit save failed: ") + SaveError);
-			AddCheck(CandidatePath == ExpectedCandidate && ReportPath == ExpectedReport
-				&& IFileManager::Get().FileExists(*CandidatePath)
-				&& IFileManager::Get().FileExists(*ReportPath),
-				TEXT("T142 explicit save did not create expected files"));
-			FString CandidateFileText;
-			FString ReportFileText;
-			AddCheck(FFileHelper::LoadFileToString(CandidateFileText, *CandidatePath)
-				&& FFileHelper::LoadFileToString(ReportFileText, *ReportPath),
-				TEXT("T142 saved files unreadable"));
-			AddCheck(CandidateFileText.Contains(TEXT("cirrova_snapshot_v1"))
-				&& CandidateFileText.Contains(TEXT("module_graph_begin"))
-				&& CandidateFileText.Contains(TEXT("Thruster"))
-				&& CandidateFileText.Contains(TEXT("control_graph_begin")),
-				TEXT("T142 candidate file content mismatch"));
-			AddCheck(ReportFileText.Contains(TEXT("WheelFL_Bone"))
-				&& ReportFileText.Contains(TEXT("Unmatched"))
-				&& ReportFileText.Contains(TEXT("差异报告")),
-				TEXT("T142 report file content mismatch"));
-			AddCheck(Legacy->WheelConfigs.Num() == BeforeWheels
-				&& Legacy->Modules.Num() == BeforeModules
-				&& Legacy->VisualBindings.Num() == BeforeVisuals
-				&& Legacy->WheelConfigs[0].StableId == 10
-				&& Legacy->Modules[0].TypeId == FName(TEXT("Thruster"))
-				&& Legacy->VisualBindings[0].TargetKey == FName(TEXT("Wheel.10")),
-				TEXT("T142 explicit save mutated legacy component"));
-
-			// 候选数据仅在显式应用时才写入目标定义对象。
-			TStrongObjectPtr<UCirrovaVehicleDefinition> Applied(NewObject<UCirrovaVehicleDefinition>(GetTransientPackage()));
-			AddCheck(Applied->WheelConfigs.IsEmpty() && Applied->RoleDeclarations.IsEmpty(),
-				TEXT("T142 preview implicitly applied candidate to definition asset"));
-			CirrovaAuthoring::ApplySnapshotToDefinition(Preview.Candidate, Applied.Get());
-			AddCheck(Applied->WheelConfigs.Num() == 2 && Applied->RoleDeclarations.Num() == 2
-				&& Applied->ModuleGraph.Modules.Num() == 2 && Applied->bUseModuleGraph
-				&& Applied->bUseControlGraph,
-				TEXT("T142 explicit candidate apply to definition failed"));
-
-			// 非法模块参数检查：报告 Item Invalid 与 Error 诊断，候选无效。
-			{
-				TStrongObjectPtr<UCirrovaVehicleComponent> BadLegacy(NewObject<UCirrovaVehicleComponent>(GetTransientPackage()));
-				BuildValidLegacyComponent(BadLegacy.Get(), true, false);
-				const CirrovaAuthoring::FCirrovaLegacyImportPreview BadPreview =
-					CirrovaAuthoring::PreviewLegacyVehicleImport(BadLegacy.Get());
-				AddCheck(HasItem(BadPreview, TEXT("ModuleParameter"), TEXT("Invalid"))
-					&& HasDiagnosticCode(BadPreview.Diagnostics, FName(TEXT("Import.ModuleParameterInvalid")))
-					&& !BadPreview.bCandidateValid,
-					TEXT("T142 invalid module parameter not reported as error"));
-			}
-
-			AddMetric(TEXT("t142_items"), Preview.Items.Num());
-			AddMetric(TEXT("t142_diag_count"), Preview.Diagnostics.Num());
-			AddMetric(TEXT("t142_unmatched_keys"), Preview.UnmatchedKeys.Num());
-			Complete(TEXT("T142 legacy read-only preview, conversion/diff report and explicit save verified"));
-		}
-
-		void OnTick(FCirrovaTestHarness&, float) override {}
-	};
-
-#pragma endregion
-
-#pragma region T143 Pre-Cook Validation, Migration, Soft/Class Loading and Serialization Guard
+#pragma region T143 Pre-Cook Validation, Soft/Class Loading and Serialization Guard
 
 	class FT143PreCookScenario final : public FCirrovaTestScenario
 	{
@@ -978,20 +814,9 @@ namespace
 		FT143PreCookScenario() : FCirrovaTestScenario(TEXT("T143"), 15.0f) {}
 
 	private:
-		static CirrovaAuthoring::FCirrovaAuthoringSnapshot MakeCookSnapshot()
-		{
-			CirrovaAuthoring::FCirrovaAuthoringSnapshot Snapshot;
-			FillValidDefinitionBase(Snapshot);
-			Snapshot.bUseModuleGraph = true;
-			Snapshot.ModuleGraph = MakeThrusterDocument(14301, TEXT("CookThrust"), 10, 100.0f);
-			Snapshot.bUseControlGraph = true;
-			Snapshot.ControlGraph = MakeSimpleControlDocument(TEXT("CookThrust"));
-			return Snapshot;
-		}
-
 		void OnBegin(FCirrovaTestHarness&) override
 		{
-			CirrovaAuthoring::FCirrovaAuthoringSnapshot Snapshot = MakeCookSnapshot();
+			const CirrovaAuthoring::FCirrovaAuthoringSnapshot Snapshot = MakeCookSnapshot(14301);
 			CirrovaAuthoring::FCirrovaPreCookInput GoodInput;
 			GoodInput.Snapshot = Snapshot;
 			GoodInput.AssetPath = TEXT("/Game/Test/EditorTestDefinition");
@@ -999,13 +824,12 @@ namespace
 			GoodInput.SoftReferences.Add(FSoftObjectPath(TEXT("/Script/Cirrova.CirrovaVehicleComponent")));
 
 			const CirrovaAuthoring::FCirrovaPreCookReport GoodReport = CirrovaAuthoring::ValidateSnapshotForCook(GoodInput);
-			AddCheck(GoodReport.bPassed && !GoodReport.bMigrationRequired,
+			AddCheck(GoodReport.bPassed,
 				TEXT("T143 valid snapshot failed pre-cook validation: ") + GoodReport.Describe());
 			AddCheck(GoodReport.CanonicalHash != 0, TEXT("T143 canonical hash missing"));
-			AddCheck(GoodReport.CheckedCategories.Contains(FName(TEXT("Version")))
-				&& GoodReport.CheckedCategories.Contains(FName(TEXT("ModuleTypes")))
+			AddCheck(GoodReport.CheckedCategories.Contains(FName(TEXT("ModuleTypes")))
 				&& GoodReport.CheckedCategories.Contains(FName(TEXT("ModuleGraph")))
-				&& GoodReport.CheckedCategories.Contains(FName(TEXT("ControlGraph")))
+				&& GoodReport.CheckedCategories.Contains(FName(TEXT("Snapshot")))
 				&& GoodReport.CheckedCategories.Contains(FName(TEXT("Definition")))
 				&& GoodReport.CheckedCategories.Contains(FName(TEXT("BehaviorClasses")))
 				&& GoodReport.CheckedCategories.Contains(FName(TEXT("SoftReferences")))
@@ -1022,15 +846,21 @@ namespace
 				AddCheck(CirrovaAuthoring::SerializeSnapshotCanonical(Copied, CanonicalText, CanonicalError),
 					TEXT("T143 canonical serialization failed: ") + CanonicalError);
 				AddCheck(CanonicalText.Contains(TEXT("module_graph_begin"))
-					&& CanonicalText.Contains(TEXT("control_graph_begin"))
-					&& CanonicalText.Contains(TEXT("Thruster")),
+					&& CanonicalText.Contains(TEXT("Thruster"))
+					&& CanonicalText.Contains(TEXT("snapshot_version=3")),
 					TEXT("T143 canonical serialization content mismatch"));
 				FCirrovaModuleGraphDocument RoundTripGraph;
 				FString RoundTripError;
 				FString ModuleJson;
-				AddCheck(Copied.ModuleGraph.ToJson(ModuleJson, RoundTripError)
-					&& FCirrovaModuleGraphDocument::FromJson(ModuleJson, RoundTripGraph, RoundTripError)
-					&& RoundTripGraph.Modules.Num() == 1 && RoundTripGraph.Modules[0].TypeId == FName(TEXT("Thruster")),
+				const CirrovaModuleGraph::FCirrovaModuleValidationResolver CookResolver =
+					FCirrovaModuleCatalog::Get().MakeValidationResolver();
+				AddCheck(Copied.ModuleGraph.ToJson(ModuleJson, RoundTripError, &CookResolver)
+					&& FCirrovaModuleGraphDocument::FromJson(ModuleJson, RoundTripGraph, RoundTripError, &CookResolver)
+					&& RoundTripGraph.Modules.ContainsByPredicate(
+						[](const FCirrovaGraphModule& Module)
+						{
+							return Module.StableId == 10 && Module.TypeId == FName(TEXT("Thruster"));
+						}),
 					TEXT("T143 module graph JSON round-trip failed: ") + RoundTripError);
 				CirrovaAuthoring::FCirrovaPreCookInput CopiedInput = GoodInput;
 				CopiedInput.Snapshot = Copied;
@@ -1043,7 +873,9 @@ namespace
 			// 缺失插件模块类型。
 			{
 				CirrovaAuthoring::FCirrovaAuthoringSnapshot Bad = Snapshot;
-				Bad.ModuleGraph.Modules[0].TypeId = FName(TEXT("MissingPluginModule"));
+				FCirrovaGraphModule* Thruster = Bad.ModuleGraph.Modules.FindByPredicate(
+					[](const FCirrovaGraphModule& Module) { return Module.StableId == 10; });
+				if (Thruster) { Thruster->TypeId = FName(TEXT("MissingPluginModule")); }
 				CirrovaAuthoring::FCirrovaPreCookInput Input = GoodInput;
 				Input.Snapshot = Bad;
 				const CirrovaAuthoring::FCirrovaPreCookReport Report = CirrovaAuthoring::ValidateSnapshotForCook(Input);
@@ -1071,73 +903,24 @@ namespace
 					TEXT("T143 invalid soft reference diagnostic missing"));
 			}
 
-			// 版本迁移：旧 schema 提示并可通过显式迁移；不隐式修改原输入；不支持版本报错。
+			// 模块参数越界导致 Cook 校验失败。
 			{
-				CirrovaAuthoring::FCirrovaAuthoringSnapshot Old = Snapshot;
-				Old.SchemaVersion = 0;
-				Old.ContractVersion = 0;
-				Old.ModuleGraph.Modules[0].TypeVersion = 0;
+				CirrovaAuthoring::FCirrovaAuthoringSnapshot Bad = Snapshot;
+				FCirrovaGraphModule* Thruster = Bad.ModuleGraph.Modules.FindByPredicate(
+					[](const FCirrovaGraphModule& Module) { return Module.StableId == 10; });
+				if (Thruster)
+				{
+					Thruster->Parameters.Add(
+						FName(TEXT("ThrustN")),
+						FCirrovaParameterValue::MakeFloat(-1.0f));
+				}
 				CirrovaAuthoring::FCirrovaPreCookInput Input = GoodInput;
-				Input.Snapshot = Old;
-				const CirrovaAuthoring::FCirrovaPreCookReport OldReport = CirrovaAuthoring::ValidateSnapshotForCook(Input);
-				AddCheck(OldReport.bPassed && OldReport.bMigrationRequired
-					&& HasDiagnosticCode(OldReport.Diagnostics, FName(TEXT("Cook.MigrationRequired"))),
-					TEXT("T143 old version migration warning missing"));
-				AddCheck(Old.SchemaVersion == 0 && Old.ContractVersion == 0
-					&& Old.ModuleGraph.Modules[0].TypeVersion == 0,
-					TEXT("T143 pre-cook validation implicitly mutated old input"));
-
-				CirrovaAuthoring::FCirrovaAuthoringSnapshot Migrated = Old;
-				TArray<CirrovaAuthoring::FCirrovaAuthoringDiagnostic> MigrationDiags;
-				AddCheck(CirrovaAuthoring::MigrateSnapshotToCurrent(Migrated, &MigrationDiags),
-					TEXT("T143 migration failed"));
-				AddCheck(Migrated.SchemaVersion == 1 && Migrated.ContractVersion == 1
-					&& Migrated.ModuleGraph.Modules[0].TypeVersion == CirrovaModuleGraph::EffectorTypeVersion,
-					TEXT("T143 migrated versions mismatch"));
-				CirrovaAuthoring::FCirrovaPreCookInput MigratedInput = GoodInput;
-				MigratedInput.Snapshot = Migrated;
-				const CirrovaAuthoring::FCirrovaPreCookReport MigratedReport =
-					CirrovaAuthoring::ValidateSnapshotForCook(MigratedInput);
-				AddCheck(MigratedReport.bPassed && !MigratedReport.bMigrationRequired,
-					TEXT("T143 migrated snapshot still requires migration"));
-
-				CirrovaAuthoring::FCirrovaAuthoringSnapshot Future = Snapshot;
-				Future.SchemaVersion = 9;
-				CirrovaAuthoring::FCirrovaPreCookInput FutureInput = GoodInput;
-				FutureInput.Snapshot = Future;
-				const CirrovaAuthoring::FCirrovaPreCookReport FutureReport =
-					CirrovaAuthoring::ValidateSnapshotForCook(FutureInput);
-				AddCheck(!FutureReport.bPassed
-					&& HasDiagnosticCode(FutureReport.Diagnostics, FName(TEXT("Cook.VersionUnsupported"))),
-					TEXT("T143 unsupported schema version not rejected"));
-				AddCheck(!CirrovaAuthoring::MigrateSnapshotToCurrent(Future),
-					TEXT("T143 migration should fail on future schema"));
-				CirrovaAuthoring::FCirrovaAuthoringSnapshot FutureModule = Snapshot;
-				FutureModule.ModuleGraph.Modules[0].TypeVersion = 99;
-				CirrovaAuthoring::FCirrovaPreCookInput FutureModuleInput = GoodInput;
-				FutureModuleInput.Snapshot = FutureModule;
-				const CirrovaAuthoring::FCirrovaPreCookReport FutureModuleReport =
-					CirrovaAuthoring::ValidateSnapshotForCook(FutureModuleInput);
-				AddCheck(!FutureModuleReport.bPassed
-					&& HasDiagnosticCode(FutureModuleReport.Diagnostics, FName(TEXT("Cook.ModuleVersionUnsupported"))),
-					TEXT("T143 unsupported module version not rejected"));
-			}
-
-			// 控制图非法与反馈环无延迟。
-			{
-				CirrovaAuthoring::FCirrovaAuthoringSnapshot BadGraph = Snapshot;
-				FCirrovaControlGraphNode& BadNode = BadGraph.ControlGraph.Nodes.AddDefaulted_GetRef();
-				BadNode.StableId = 99;
-				BadNode.Type = CirrovaControlGraph::TypeOutput;
-				BadNode.Operation = FName(TEXT("Channel"));
-				BadNode.Channel = NAME_None;
-				CirrovaAuthoring::FCirrovaPreCookInput Input = GoodInput;
-				Input.Snapshot = BadGraph;
+				Input.Snapshot = Bad;
 				const CirrovaAuthoring::FCirrovaPreCookReport Report = CirrovaAuthoring::ValidateSnapshotForCook(Input);
 				AddCheck(!Report.bPassed
-					&& (HasDiagnosticCode(Report.Diagnostics, FName(TEXT("Cook.ControlGraphInvalid")))
-						|| HasDiagnosticCode(Report.Diagnostics, FName(TEXT("Cook.ControlGraphCompileFailed")))),
-					TEXT("T143 invalid control graph not rejected"));
+					&& (HasDiagnosticCode(Report.Diagnostics, FName(TEXT("Cook.ModuleParameterInvalid")))
+						|| HasDiagnosticCode(Report.Diagnostics, FName(TEXT("Graph.ParameterInvalid")))),
+					TEXT("T143 invalid module parameter not rejected"));
 			}
 
 			// 禁止序列化 PT 指针/编辑器图节点。
@@ -1153,7 +936,7 @@ namespace
 					TEXT("T143 forbidden editor graph token not detected"));
 				ScanDiags.Reset();
 				AddCheck(CirrovaAuthoring::ScanForbiddenRuntimeReferences(
-					TEXT("{\"modules\":[],\"schema_version\":0}"), ScanDiags) && ScanDiags.IsEmpty(),
+					TEXT("{\"modules\":[]}"), ScanDiags) && ScanDiags.IsEmpty(),
 					TEXT("T143 clean canonical JSON falsely flagged"));
 
 				CirrovaAuthoring::FCirrovaPreCookInput BadInput = GoodInput;
@@ -1193,7 +976,7 @@ namespace
 					TEXT("T143 definition pre-cook missing behavior class not reported"));
 			}
 
-			Complete(TEXT("T143 pre-cook module/class/soft-ref/version/migration/serialization validation verified"));
+			Complete(TEXT("T143 pre-cook module/class/soft-ref/serialization validation verified"));
 		}
 
 		void OnTick(FCirrovaTestHarness&, float) override {}
@@ -1211,21 +994,14 @@ namespace
 	private:
 		void OnBegin(FCirrovaTestHarness&) override
 		{
-			CirrovaAuthoring::FCirrovaAuthoringSnapshot Snapshot;
-			FillValidDefinitionBase(Snapshot);
-			Snapshot.bUseModuleGraph = true;
-			Snapshot.ModuleGraph = MakeThrusterDocument(14401, TEXT("CookThrust"), 10, 100.0f);
-			Snapshot.bUseControlGraph = true;
-			Snapshot.ControlGraph = MakeSimpleControlDocument(TEXT("CookThrust"));
+			const CirrovaAuthoring::FCirrovaAuthoringSnapshot Snapshot = MakeCookSnapshot(14401);
 			const uint64 OriginalHash = CirrovaAuthoring::ComputeSnapshotHash(Snapshot);
 			FString OriginalGraphJson;
 			FString OriginalGraphError;
-			FString OriginalControlJson;
-			FString OriginalControlError;
-			AddCheck(Snapshot.ModuleGraph.ToJson(OriginalGraphJson, OriginalGraphError),
+			const CirrovaModuleGraph::FCirrovaModuleValidationResolver PersistenceResolver =
+				FCirrovaModuleCatalog::Get().MakeValidationResolver();
+			AddCheck(Snapshot.ModuleGraph.ToJson(OriginalGraphJson, OriginalGraphError, &PersistenceResolver),
 				TEXT("T144 source module graph JSON failed: ") + OriginalGraphError);
-			AddCheck(Snapshot.ControlGraph.ToJson(OriginalControlJson, OriginalControlError),
-				TEXT("T144 source control graph JSON failed: ") + OriginalControlError);
 
 			FString Json;
 			FString Error;
@@ -1272,43 +1048,23 @@ namespace
 				}
 			}
 
-			AddCheck(Reloaded.RoleDeclarations.Num() == Snapshot.RoleDeclarations.Num()
-				&& Reloaded.RoleProviderBindings.Num() == Snapshot.RoleProviderBindings.Num(),
-				TEXT("T144 role/provider counts drifted after reload"));
-			bool bRolesEqual = Reloaded.RoleDeclarations.Num() == Snapshot.RoleDeclarations.Num();
-			for (int32 Index = 0; Index < Snapshot.RoleDeclarations.Num() && bRolesEqual; ++Index)
-			{
-				bRolesEqual = Reloaded.RoleDeclarations[Index].RoleName == Snapshot.RoleDeclarations[Index].RoleName
-					&& Reloaded.RoleDeclarations[Index].Type == Snapshot.RoleDeclarations[Index].Type;
-			}
-			AddCheck(bRolesEqual, TEXT("T144 roles drifted after reload"));
-			bool bBindingsEqual = Reloaded.RoleProviderBindings.Num() == Snapshot.RoleProviderBindings.Num();
-			for (int32 Index = 0; Index < Snapshot.RoleProviderBindings.Num() && bBindingsEqual; ++Index)
-			{
-				bBindingsEqual = Reloaded.RoleProviderBindings[Index].RoleName == Snapshot.RoleProviderBindings[Index].RoleName
-					&& Reloaded.RoleProviderBindings[Index].ProviderKind == Snapshot.RoleProviderBindings[Index].ProviderKind
-					&& Reloaded.RoleProviderBindings[Index].StableId == Snapshot.RoleProviderBindings[Index].StableId;
-			}
-			AddCheck(bBindingsEqual, TEXT("T144 provider bindings drifted after reload"));
-			AddCheck(Reloaded.WheelConfigs.Num() == Snapshot.WheelConfigs.Num()
-				&& Reloaded.Axles.Num() == Snapshot.Axles.Num()
-				&& Reloaded.WheelConfigs[0].StableId == Snapshot.WheelConfigs[0].StableId
-				&& Reloaded.WheelConfigs[0].MountLocation.Equals(Snapshot.WheelConfigs[0].MountLocation, 1.0e-3),
-				TEXT("T144 wheel/axle data drifted after reload"));
+			AddCheck(
+				Reloaded.InputContract.Num() == Snapshot.InputContract.Num()
+					&& Reloaded.InputContract.ContainsByPredicate(
+						[](const FCirrovaInputContractEntry& Entry)
+						{
+							return Entry.Name == FName(TEXT("CookThrust"));
+						}),
+				TEXT("T144 input contract drifted after reload"));
+			AddCheck(
+				Reloaded.ModuleNodeOverrides.Num() == Snapshot.ModuleNodeOverrides.Num(),
+				TEXT("T144 module node overrides drifted after reload"));
 
 			FString ReloadedGraphJson;
-			FString ReloadedControlJson;
 			FString ReloadedError;
-			AddCheck(Reloaded.ModuleGraph.ToJson(ReloadedGraphJson, ReloadedError)
+			AddCheck(Reloaded.ModuleGraph.ToJson(ReloadedGraphJson, ReloadedError, &PersistenceResolver)
 				&& ReloadedGraphJson == OriginalGraphJson,
 				TEXT("T144 module graph drifted after reload"));
-			AddCheck(Reloaded.ControlGraph.ToJson(ReloadedControlJson, ReloadedError)
-				&& ReloadedControlJson == OriginalControlJson,
-				TEXT("T144 control graph drifted after reload"));
-			AddCheck(Reloaded.bUseModuleGraph && Reloaded.bUseControlGraph
-				&& Reloaded.SchemaVersion == Snapshot.SchemaVersion
-				&& Reloaded.ContractVersion == Snapshot.ContractVersion,
-				TEXT("T144 definition flags/versions drifted after reload"));
 
 			UCirrovaVehicleDefinition* Applied = NewObject<UCirrovaVehicleDefinition>(GetTransientPackage());
 			CirrovaAuthoring::ApplySnapshotToDefinition(Reloaded, Applied);
@@ -1325,7 +1081,319 @@ namespace
 			AddMetric(TEXT("t144_original_hash"), static_cast<double>(OriginalHash));
 			AddMetric(TEXT("t144_reloaded_hash"), static_cast<double>(ReloadedHash));
 			AddMetric(TEXT("t144_snapshot_bytes"), Json.Len());
-			Complete(TEXT("T144 canonical snapshot save/reload round-trip preserved roles, providers, graphs and hash"));
+			Complete(TEXT("T144 canonical snapshot save/reload round-trip preserved graphs, overrides, contract and hash"));
+		}
+
+		void OnTick(FCirrovaTestHarness&, float) override {}
+	};
+
+#pragma endregion
+
+#pragma region T153 Asset Editing, Contract/Module Roles and Diagnostic Jump
+
+	class FT153AssetEditingScenario final : public FCirrovaTestScenario
+	{
+	public:
+		FT153AssetEditingScenario() : FCirrovaTestScenario(TEXT("T153"), 15.0f) {}
+
+	private:
+		void OnBegin(FCirrovaTestHarness&) override
+		{
+			// 通道重命名同步源与输入契约。
+			{
+				CirrovaAuthoring::FCirrovaAuthoringSession Session;
+				Session.InitializeFromSnapshot(MakeDefaultSnapshot());
+				AddCheck(Session.RenameChannel(FName(TEXT("Steering")), FName(TEXT("RenamedChannel"))),
+					TEXT("T153 通道重命名失败"));
+				const CirrovaAuthoring::FCirrovaAuthoringSnapshot Renamed = Session.GetSnapshot();
+				const FCirrovaGraphSource* Source = Renamed.ModuleGraph.Sources.FindByPredicate(
+					[](const FCirrovaGraphSource& Entry)
+					{
+						return Entry.Channel == FName(TEXT("RenamedChannel"));
+					});
+				const bool bContractRenamed = Renamed.InputContract.ContainsByPredicate(
+					[](const FCirrovaInputContractEntry& Entry)
+					{
+						return Entry.Name == FName(TEXT("RenamedChannel"));
+					});
+				const bool bOldContractGone = !Renamed.InputContract.ContainsByPredicate(
+					[](const FCirrovaInputContractEntry& Entry)
+					{
+						return Entry.Name == FName(TEXT("Steering"));
+					});
+				AddCheck(Source && bContractRenamed && bOldContractGone,
+					TEXT("T153 通道重命名未同步模块图源与输入契约"));
+				AddCheck(!Session.RenameChannel(FName(TEXT("RenamedChannel")), FName(TEXT("Throttle"))),
+					TEXT("T153 重命名为已有通道未被拒绝"));
+				AddCheck(!Session.RenameChannel(FName(TEXT("NoSuchChannel")), FName(TEXT("FreshChannel"))),
+					TEXT("T153 不存在的通道重命名应失败"));
+				{
+					const TArray<CirrovaAuthoring::FCirrovaAuthoringDiagnostic> Diags = Session.GetLastDiagnostics();
+					AddCheck(HasDiagnosticCode(Diags, FName(TEXT("Channel.NotFound")))
+						|| HasDiagnosticCode(Diags, FName(TEXT("Channel.Invalid"))),
+						TEXT("T153 通道错误诊断缺失"));
+				}
+				const CirrovaAuthoring::FCirrovaAuthoringSnapshot AfterFailed = Session.GetSnapshot();
+				const FCirrovaGraphSource* SourceAfter = AfterFailed.ModuleGraph.Sources.FindByPredicate(
+					[](const FCirrovaGraphSource& Entry)
+					{
+						return Entry.StableId == 103;
+					});
+				AddCheck(
+					SourceAfter && SourceAfter->Channel == FName(TEXT("RenamedChannel"))
+						&& AfterFailed.InputContract.ContainsByPredicate(
+							[](const FCirrovaInputContractEntry& Entry)
+							{
+								return Entry.Name == FName(TEXT("RenamedChannel"));
+							}),
+					TEXT("T153 通道重命名冲突后状态被修改"));
+			}
+
+			// 输入契约条目编辑与源同步。
+			{
+				CirrovaAuthoring::FCirrovaAuthoringSession Session;
+				Session.InitializeFromSnapshot(MakeDefaultSnapshot());
+				const int32 ContractCountBefore = Session.GetSnapshot().InputContract.Num();
+				AddCheck(
+					Session.AddInputContractEntry(MakeInputEntry(
+						TEXT("T153Custom"),
+						ECirrovaInputContractValueType::Float,
+						0.0f,
+						1.0f,
+						0.0f)),
+					TEXT("T153 AddInputContractEntry 失败"));
+				AddCheck(!Session.AddInputContractEntry(MakeInputEntry(
+						TEXT("T153Custom"),
+						ECirrovaInputContractValueType::Float,
+						0.0f,
+						1.0f,
+						0.0f)),
+					TEXT("T153 重复输入契约条目应被拒绝"));
+				int64 SourceId = 0;
+				AddCheck(Session.CreateSource(FName(TEXT("T153Custom")), 1531, &SourceId) && SourceId == 1531,
+					TEXT("T153 创建 T153Custom 源失败"));
+				AddCheck(Session.RemoveInputContractEntry(FName(TEXT("T153Custom"))),
+					TEXT("T153 RemoveInputContractEntry 失败"));
+				AddCheck(Session.GetSnapshot().InputContract.Num() == ContractCountBefore,
+					TEXT("T153 移除契约条目后数量不符"));
+				const CirrovaAuthoring::FCirrovaDefinitionEditorValidation UnboundValidation = Session.ValidateAll();
+				AddCheck(
+					HasDiagnosticCode(UnboundValidation.Diagnostics, FName(TEXT("InputContract.SourceUnbound"))),
+					TEXT("T153 移除契约条目后缺少 InputContract.SourceUnbound"));
+				AddCheck(
+					Session.AddInputContractEntry(MakeInputEntry(
+						TEXT("T153Renamed"),
+						ECirrovaInputContractValueType::Float,
+						0.0f,
+						1.0f,
+						0.0f)),
+					TEXT("T153 重新添加契约条目失败"));
+				AddCheck(Session.SetSourceChannel(SourceId, FName(TEXT("T153Renamed"))),
+					TEXT("T153 SetSourceChannel 失败"));
+				AddCheck(!Session.SetSourceChannel(SourceId, FName(TEXT("Throttle"))),
+					TEXT("T153 源通道设为已有通道应失败"));
+			}
+
+			// 模块角色槽绑定编辑与重名诊断。
+			{
+				CirrovaAuthoring::FCirrovaAuthoringSession Session;
+				Session.InitializeFromSnapshot(MakeDefaultSnapshot());
+				const int64 FirstWheelId = FindFirstWheelId(Session.GetSnapshot());
+				const int64 SecondWheelId = FindModuleIdByType(Session.GetSnapshot(), FName(TEXT("Wheel")), 1);
+				AddCheck(
+					Session.SetModuleRoleName(FirstWheelId, FName(TEXT("Wheel")), FName(TEXT("FrontLeftEdited"))),
+					TEXT("T153 SetModuleRoleName 合法编辑失败"));
+				AddCheck(
+					!Session.SetModuleRoleName(FirstWheelId, FName(TEXT("NoSuchSlot")), FName(TEXT("BadRole")))
+						&& !Session.GetLastDiagnostics().IsEmpty(),
+					TEXT("T153 未知角色槽未被拒绝"));
+				AddCheck(
+					!Session.SetModuleRoleName(FirstWheelId, FName(TEXT("Wheel")), FName(TEXT("Bad Role")))
+						&& !Session.GetLastDiagnostics().IsEmpty(),
+					TEXT("T153 非法角色名未被拒绝"));
+				AddCheck(
+					Session.SetModuleRoleName(SecondWheelId, FName(TEXT("Wheel")), FName(TEXT("FrontLeftEdited"))),
+					TEXT("T153 重名角色绑定设置失败"));
+				const CirrovaAuthoring::FCirrovaDefinitionEditorValidation DuplicateValidation = Session.ValidateAll();
+				AddCheck(
+					HasDiagnosticCode(DuplicateValidation.Diagnostics, FName(TEXT("Role.Duplicate"))),
+					TEXT("T153 模块角色重名缺少 Role.Duplicate"));
+				AddCheck(Session.Undo() && Session.Undo(), TEXT("T153 撤销角色绑定失败"));
+				AddCheck(Session.Redo(), TEXT("T153 重做角色绑定失败"));
+			}
+
+			// 模块图节点编辑：参数、变换、启用与定义引用。
+			{
+				CirrovaAuthoring::FCirrovaAuthoringSession Session;
+				Session.InitializeFromSnapshot(MakeDefaultSnapshot());
+				const int64 FirstWheelId = FindFirstWheelId(Session.GetSnapshot());
+				int64 EngineId = FindModuleIdByType(Session.GetSnapshot(), FName(TEXT("Engine")), 0);
+				AddCheck(
+					Session.SetModuleTypedParameter(FirstWheelId, FName(TEXT("RadiusM")), FCirrovaParameterValue::MakeFloat(0.4f)),
+					TEXT("T153 SetModuleTypedParameter 合法值失败"));
+				const FCirrovaGraphModule* Wheel = Session.GetSnapshot().ModuleGraph.Modules.FindByPredicate(
+					[FirstWheelId](const FCirrovaGraphModule& Module) { return Module.StableId == FirstWheelId; });
+				const FCirrovaParameterValue* Radius = Wheel ? Wheel->Parameters.Find(FName(TEXT("RadiusM"))) : nullptr;
+				AddCheck(Radius && Radius->Equals(FCirrovaParameterValue::MakeFloat(0.4f)),
+					TEXT("T153 参数覆盖未写入快照"));
+				AddCheck(
+					!Session.SetModuleTypedParameter(FirstWheelId, FName(TEXT("RadiusM")), FCirrovaParameterValue::MakeFloat(-1.0f))
+						&& !Session.GetLastDiagnostics().IsEmpty(),
+					TEXT("T153 越界参数未被拒绝"));
+				AddCheck(
+					!Session.SetModuleTypedParameter(FirstWheelId, FName(TEXT("UnknownParam")), FCirrovaParameterValue::MakeFloat(1.0f)),
+					TEXT("T153 未知参数未被拒绝"));
+				AddCheck(Session.ResetModuleParameter(FirstWheelId, FName(TEXT("RadiusM"))),
+					TEXT("T153 ResetModuleParameter 失败"));
+				const FCirrovaGraphModule* WheelAfterReset = Session.GetSnapshot().ModuleGraph.Modules.FindByPredicate(
+					[FirstWheelId](const FCirrovaGraphModule& Module) { return Module.StableId == FirstWheelId; });
+				AddCheck(WheelAfterReset && !WheelAfterReset->Parameters.Contains(FName(TEXT("RadiusM"))),
+					TEXT("T153 ResetModuleParameter 未移除覆盖"));
+
+				const float NaNValue = FMath::Sqrt(-1.0f);
+				AddCheck(
+					!Session.SetModuleTransform(
+						FirstWheelId,
+						FTransform(FRotator::ZeroRotator, FVector(NaNValue, 0.0f, 0.0f)))
+						&& !Session.GetLastDiagnostics().IsEmpty(),
+					TEXT("T153 非有限模块变换未被拒绝"));
+				AddCheck(Session.SetModuleTransform(
+						FirstWheelId,
+						FTransform(FRotator::ZeroRotator, FVector(160.0f, -85.0f, 0.0f))),
+					TEXT("T153 SetModuleTransform 失败"));
+				AddCheck(Session.SetModuleEnabled(EngineId, false), TEXT("T153 SetModuleEnabled(false) 失败"));
+				{
+					const FCirrovaGraphModule* Engine = Session.GetSnapshot().ModuleGraph.Modules.FindByPredicate(
+						[EngineId](const FCirrovaGraphModule& Module) { return Module.StableId == EngineId; });
+					AddCheck(Engine && !Engine->bEnabled, TEXT("T153 模块禁用状态未写入快照"));
+				}
+				AddCheck(Session.SetModuleEnabled(EngineId, true), TEXT("T153 SetModuleEnabled(true) 失败"));
+
+				AddCheck(Session.SetModuleNodeDefinition(FirstWheelId, FCirrovaModuleDefinitionRef()),
+					TEXT("T153 SetModuleNodeDefinition 空引用失败"));
+				{
+					FCirrovaModuleDefinitionRef MissingRef;
+					MissingRef.AssetPath = FSoftObjectPath(TEXT("/Game/T153/NoSuchDefinition.NoSuchDefinition"));
+					AddCheck(
+						!Session.SetModuleNodeDefinition(FirstWheelId, MissingRef)
+							&& !Session.GetLastDiagnostics().IsEmpty(),
+						TEXT("T153 不存在的定义引用未被拒绝"));
+				}
+			}
+
+			// 编辑器聚合校验、模块角色与诊断跳转目标。
+			{
+				const CirrovaAuthoring::FCirrovaAuthoringSnapshot Fixture = MakeDefaultSnapshot();
+				const CirrovaAuthoring::FCirrovaDefinitionEditorValidation Validation =
+					CirrovaAuthoring::ValidateDefinitionForEditor(Fixture);
+				AddCheck(
+					Validation.ModuleGraph.bValid && !Validation.HasErrors(),
+					TEXT("T153 合法定义编辑器校验失败"));
+				AddCheck(Validation.ResolvedModes.Num() >= 1,
+					TEXT("T153 编辑器校验未解析模块执行模式"));
+				CirrovaAuthoring::FCirrovaAuthoringSession Session;
+				Session.InitializeFromSnapshot(Fixture);
+				const CirrovaAuthoring::FCirrovaDefinitionEditorValidation SessionValidation = Session.ValidateAll();
+				AddCheck(
+					!SessionValidation.HasErrors()
+						&& SessionValidation.ResolvedModes.Num() == Validation.ResolvedModes.Num(),
+					TEXT("T153 会话 ValidateAll 与直接聚合结果不一致"));
+
+				const int64 FirstWheelId = FindFirstWheelId(Fixture);
+				const int64 SecondWheelId = FindModuleIdByType(Fixture, FName(TEXT("Wheel")), 1);
+				const int64 EngineId = FindModuleIdByType(Fixture, FName(TEXT("Engine")), 0);
+				CirrovaAuthoring::FCirrovaAuthoringSnapshot Bad = Fixture;
+				{
+					FCirrovaGraphModule* Engine = Bad.ModuleGraph.Modules.FindByPredicate(
+						[EngineId](const FCirrovaGraphModule& Module) { return Module.StableId == EngineId; });
+					if (Engine) { Engine->TypeId = FName(TEXT("NoSuchModule")); }
+					FCirrovaGraphModule* Second = Bad.ModuleGraph.Modules.FindByPredicate(
+						[SecondWheelId](const FCirrovaGraphModule& Module) { return Module.StableId == SecondWheelId; });
+					if (Second)
+					{
+						for (FCirrovaModuleRoleBinding& Binding : Second->RoleBindings)
+						{
+							if (Binding.SlotName == FName(TEXT("Wheel")))
+							{
+								Binding.RoleName = FName(TEXT("FrontLeft"));
+							}
+						}
+					}
+					Bad.InputContract.Add(MakeInputEntry(
+						TEXT("Dup"),
+						ECirrovaInputContractValueType::Float,
+						0.0f,
+						1.0f,
+						0.0f));
+					Bad.InputContract.Add(MakeInputEntry(
+						TEXT("Dup"),
+						ECirrovaInputContractValueType::Float,
+						0.0f,
+						1.0f,
+						0.0f));
+				}
+				const CirrovaAuthoring::FCirrovaDefinitionEditorValidation BadValidation =
+					CirrovaAuthoring::ValidateDefinitionForEditor(Bad);
+				AddCheck(BadValidation.HasErrors() && BadValidation.ModuleGraph.HasErrors(),
+					TEXT("T153 非法定义聚合校验未报错"));
+				AddCheck(
+					HasDiagnosticCode(BadValidation.Diagnostics, FName(TEXT("Graph.ModuleInvalid")))
+						&& HasDiagnosticCode(BadValidation.Diagnostics, FName(TEXT("Role.Duplicate")))
+						&& HasDiagnosticCode(BadValidation.Diagnostics, FName(TEXT("InputContract.DuplicateName"))),
+					TEXT("T153 编辑器校验未合并模块图/角色/输入契约诊断"));
+
+				CirrovaAuthoring::FCirrovaAuthoringDiagnostic ModuleDiag;
+				ModuleDiag.NodeId = FirstWheelId;
+				const CirrovaAuthoring::FCirrovaDiagnosticJumpTarget ModuleTarget = Session.ResolveJumpTarget(ModuleDiag);
+				AddCheck(ModuleTarget.bResolved && ModuleTarget.FocusKind == FName(TEXT("ModuleNode"))
+					&& ModuleTarget.GraphKind == FName(TEXT("ModuleGraph")) && ModuleTarget.NodeId == FirstWheelId,
+					TEXT("T153 模块图节点跳转目标错误"));
+
+				CirrovaAuthoring::FCirrovaAuthoringDiagnostic SourceNodeDiag;
+				SourceNodeDiag.NodeId = 101;
+				const CirrovaAuthoring::FCirrovaDiagnosticJumpTarget SourceNodeTarget =
+					Session.ResolveJumpTarget(SourceNodeDiag);
+				AddCheck(SourceNodeTarget.bResolved && SourceNodeTarget.FocusKind == FName(TEXT("SourceNode"))
+					&& SourceNodeTarget.GraphKind == FName(TEXT("ModuleGraph")) && SourceNodeTarget.NodeId == 101,
+					TEXT("T153 模块图源节点跳转目标错误"));
+
+				CirrovaAuthoring::FCirrovaAuthoringDiagnostic EdgeDiag;
+				EdgeDiag.EdgeId = 201;
+				const CirrovaAuthoring::FCirrovaDiagnosticJumpTarget EdgeTarget = Session.ResolveJumpTarget(EdgeDiag);
+				AddCheck(EdgeTarget.bResolved && EdgeTarget.FocusKind == FName(TEXT("Edge"))
+					&& EdgeTarget.GraphKind == FName(TEXT("ModuleGraph")) && EdgeTarget.EdgeId == 201,
+					TEXT("T153 模块图边跳转目标错误"));
+
+				CirrovaAuthoring::FCirrovaAuthoringDiagnostic RoleDiag;
+				RoleDiag.RoleName = FName(TEXT("FrontLeft"));
+				const CirrovaAuthoring::FCirrovaDiagnosticJumpTarget RoleTarget = Session.ResolveJumpTarget(RoleDiag);
+				AddCheck(RoleTarget.bResolved && RoleTarget.FocusKind == FName(TEXT("Role"))
+					&& RoleTarget.GraphKind == FName(TEXT("ModuleGraph"))
+					&& RoleTarget.NodeId == FirstWheelId,
+					TEXT("T153 模块角色跳转目标错误"));
+
+				CirrovaAuthoring::FCirrovaAuthoringDiagnostic SourceChannelDiag;
+				SourceChannelDiag.ChannelName = FName(TEXT("Steering"));
+				const CirrovaAuthoring::FCirrovaDiagnosticJumpTarget SourceChannelTarget =
+					Session.ResolveJumpTarget(SourceChannelDiag);
+				AddCheck(SourceChannelTarget.bResolved
+					&& SourceChannelTarget.FocusKind == FName(TEXT("Channel"))
+					&& SourceChannelTarget.GraphKind == FName(TEXT("ModuleGraph"))
+					&& SourceChannelTarget.ChannelName == FName(TEXT("Steering")),
+					TEXT("T153 模块图源通道跳转目标错误"));
+
+				CirrovaAuthoring::FCirrovaAuthoringDiagnostic ContractChannelDiag;
+				ContractChannelDiag.ChannelName = FName(TEXT("Handbrake"));
+				const CirrovaAuthoring::FCirrovaDiagnosticJumpTarget ContractChannelTarget =
+					Session.ResolveJumpTarget(ContractChannelDiag);
+				AddCheck(ContractChannelTarget.bResolved
+					&& ContractChannelTarget.FocusKind == FName(TEXT("Channel"))
+					&& ContractChannelTarget.GraphKind == FName(TEXT("InputContract"))
+					&& ContractChannelTarget.ChannelName == FName(TEXT("Handbrake")),
+					TEXT("T153 输入契约通道跳转目标错误"));
+			}
+
+			Complete(TEXT("T153 资产编辑、模块角色与输入契约编辑以及跳转目标通过"));
 		}
 
 		void OnTick(FCirrovaTestHarness&, float) override {}
@@ -1338,8 +1406,8 @@ TUniquePtr<FCirrovaTestScenario> CirrovaTest::CreateAuthoringScenario(const FStr
 {
 	if (Name == TEXT("T140")) { return MakeUnique<FT140AuthoringTypesScenario>(); }
 	if (Name == TEXT("T141")) { return MakeUnique<FT141GraphEditingScenario>(); }
-	if (Name == TEXT("T142")) { return MakeUnique<FT142LegacyImportScenario>(); }
 	if (Name == TEXT("T143")) { return MakeUnique<FT143PreCookScenario>(); }
 	if (Name == TEXT("T144")) { return MakeUnique<FT144PersistenceScenario>(); }
+	if (Name == TEXT("T153")) { return MakeUnique<FT153AssetEditingScenario>(); }
 	return nullptr;
 }

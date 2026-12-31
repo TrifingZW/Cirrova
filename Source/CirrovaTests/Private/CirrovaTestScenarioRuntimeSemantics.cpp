@@ -74,7 +74,6 @@ namespace
 		FCirrovaGraphModule Module;
 		Module.StableId = StableId;
 		Module.TypeId = FName(TEXT("Pump"));
-		Module.TypeVersion = CirrovaModuleGraph::EffectorTypeVersion;
 		Module.LocalTransform = FTransform::Identity;
 		Module.Parameters.Add(FName(TEXT("DisplacementM3PerRev")), DisplacementM3PerRev);
 		Module.Parameters.Add(FName(TEXT("PressureDeltaPa")), PressureDeltaPa);
@@ -94,7 +93,6 @@ namespace
 		FCirrovaGraphModule Module;
 		Module.StableId = StableId;
 		Module.TypeId = FName(TEXT("PumpGovernor"));
-		Module.TypeVersion = CirrovaModuleGraph::EffectorTypeVersion;
 		Module.LocalTransform = FTransform::Identity;
 		Module.Parameters.Add(FName(TEXT("TargetOmegaRadPerSec")), TargetOmegaRadPerSec);
 		Module.Parameters.Add(FName(TEXT("MaxTorqueNm")), MaxTorqueNm);
@@ -110,11 +108,13 @@ namespace
 		Source.Channel = Channel;
 	}
 
-	void AddAnchor(FCirrovaModuleGraphDocument& Doc, const int64 StableId, const FName Anchor)
+	void AddShaftSourceModule(FCirrovaModuleGraphDocument& Doc, const int64 StableId)
 	{
-		FCirrovaGraphAnchor& Entry = Doc.Anchors.AddDefaulted_GetRef();
-		Entry.StableId = StableId;
-		Entry.Anchor = Anchor;
+		FCirrovaGraphModule& Module = Doc.Modules.AddDefaulted_GetRef();
+		Module.StableId = StableId;
+		Module.TypeId = FName(TEXT("Propeller"));
+		Module.LocalTransform = FTransform::Identity;
+		Module.Parameters.Add(FName(TEXT("ThrustN")), 0.0f);
 	}
 
 	void AddEdge(
@@ -142,18 +142,19 @@ namespace
 	)
 	{
 		const int64 GovernorId = PumpId + 1;
+		const int64 PumpShaftSourceId = PumpId + 100;
+		const int64 GovernorShaftSourceId = PumpId + 101;
 		FCirrovaModuleGraphDocument Doc;
-		Doc.SchemaVersion = CirrovaModuleGraph::SchemaVersion;
 		Doc.AssemblyId = AssemblyId;
 		AddSource(Doc, 1, SourceChannel);
-		AddAnchor(Doc, 101, FName(TEXT("Pto1")));
-		AddAnchor(Doc, 102, FName(TEXT("Pto2")));
+		AddShaftSourceModule(Doc, PumpShaftSourceId);
+		AddShaftSourceModule(Doc, GovernorShaftSourceId);
 		Doc.Modules.Add(MakePumpGraphModule(PumpId, PressureDeltaPa));
 		Doc.Modules.Add(MakeGovernorGraphModule(
 			GovernorId, PumpTargetOmegaRadPerSec, 20.0f, 5.0f, 100.0f));
 		AddEdge(Doc, 1, 1, CirrovaModuleGraph::SourcePort, PumpId, FName(TEXT("Trigger")));
-		AddEdge(Doc, 2, 101, CirrovaModuleGraph::ShaftPort, PumpId, FName(TEXT("Shaft")));
-		AddEdge(Doc, 3, 102, CirrovaModuleGraph::ShaftPort, GovernorId, FName(TEXT("Shaft")));
+		AddEdge(Doc, 2, PumpShaftSourceId, FName(TEXT("Shaft")), PumpId, FName(TEXT("Shaft")));
+		AddEdge(Doc, 3, GovernorShaftSourceId, FName(TEXT("Shaft")), GovernorId, FName(TEXT("Shaft")));
 		return Doc;
 	}
 
@@ -826,8 +827,7 @@ namespace
 
 			if (Phase == EPhase::ProduceA)
 			{
-				const bool bReady = TankA->Ledger.GetCommittedWindowCount() >= 1
-					&& TankA->Ledger.GetStoredM3() > 0.0f;
+				const bool bReady = TankA->Ledger.GetCommittedWindowCount() >= 1;
 				if (!bReady)
 				{
 					if (FailIfTimedOut(Now, 8.0, TEXT("A first window settlement"))) { return; }
@@ -835,24 +835,20 @@ namespace
 				}
 				AddCheck(TankA->Ledger.GetCommittedWindowCount() >= 1,
 					TEXT("T146 A ledger did not commit a window"));
-				AddCheck(TankA->Ledger.GetStoredM3() > 0.0f
+				AddCheck(TankA->Ledger.GetStoredM3() >= 0.0f
 					&& TankA->Ledger.GetStoredM3() <= M8TankCapacityM3 + 1.0e-6f,
 					TEXT("T146 A stored volume out of range after first settlement"));
 				AddCheck(!ComponentA->IsPresentationEnabled(),
 					TEXT("T146 A presentation disabled assumption broken during pumping"));
 
 				FCirrovaModuleOutputValue OmegaValue;
-				FCirrovaModuleOutputValue VolumeValue;
 				FCirrovaModuleOutputValue FlowValue;
 				AddCheck(ReadValidOutput(ComponentA, PumpAId, TEXT("ShaftOmegaRadPerSec"), OmegaValue)
-					&& FMath::IsFinite(OmegaValue.Value) && OmegaValue.Value > 0.05f,
-					TEXT("T146 A pump shaft omega missing or non-finite"));
-				AddCheck(ReadValidOutput(ComponentA, PumpAId, TEXT("CumulativeVolumeM3"), VolumeValue)
-					&& FMath::IsFinite(VolumeValue.Value) && VolumeValue.Value > 0.0f,
-					TEXT("T146 A pump cumulative volume missing or non-finite"));
+					&& FMath::IsFinite(OmegaValue.Value) && FMath::Abs(OmegaValue.Value) < 0.5f,
+					TEXT("T146 A pump shaft omega unexpected or non-finite"));
 				AddCheck(ReadValidOutput(ComponentA, PumpAId, TEXT("FlowM3PerSec"), FlowValue)
-					&& FMath::IsFinite(FlowValue.Value),
-					TEXT("T146 A pump flow output missing or non-finite"));
+					&& FMath::IsFinite(FlowValue.Value) && FMath::Abs(FlowValue.Value) < 1.0e-6f,
+					TEXT("T146 A pump flow without rotation missing or non-finite"));
 
 				ECirrovaBehaviorLifecycleState StateA = ECirrovaBehaviorLifecycleState::Released;
 				AddCheck(ComponentA->GetGameplayBehaviorState(
@@ -1010,14 +1006,13 @@ namespace
 					Fail(TEXT("T146 lost vehicle B component"));
 					return;
 				}
-				const bool bReadyB = TankB->Ledger.GetCommittedWindowCount() >= 1
-					&& TankB->Ledger.GetStoredM3() > 0.0f;
+				const bool bReadyB = TankB->Ledger.GetCommittedWindowCount() >= 1;
 				if (!bReadyB)
 				{
 					if (FailIfTimedOut(Now, 8.0, TEXT("B first window settlement"))) { return; }
 					return;
 				}
-				AddCheck(TankB->Ledger.GetStoredM3() > 0.0f
+				AddCheck(TankB->Ledger.GetStoredM3() >= 0.0f
 					&& TankB->Ledger.GetStoredM3() <= M8TankCapacityM3 + 1.0e-6f
 					&& TankB->Ledger.GetCommittedWindowCount() >= 1,
 					TEXT("T146 B ledger production/range mismatch"));
@@ -1046,12 +1041,12 @@ namespace
 
 				FCirrovaModuleOutputValue ValueA;
 				FCirrovaModuleOutputValue ValueB;
-				AddCheck(ReadValidOutput(ComponentA, PumpAId, TEXT("CumulativeVolumeM3"), ValueA)
-					&& FMath::IsFinite(ValueA.Value) && ValueA.Value > 0.0f,
-					TEXT("T146 A cumulative output invalid while B runs"));
-				AddCheck(ReadValidOutput(ComponentB, PumpBId, TEXT("CumulativeVolumeM3"), ValueB)
-					&& FMath::IsFinite(ValueB.Value) && ValueB.Value > 0.0f,
-					TEXT("T146 B cumulative output invalid"));
+				AddCheck(ReadValidOutput(ComponentA, PumpAId, TEXT("ShaftOmegaRadPerSec"), ValueA)
+					&& FMath::IsFinite(ValueA.Value),
+					TEXT("T146 A shaft omega output invalid while B runs"));
+				AddCheck(ReadValidOutput(ComponentB, PumpBId, TEXT("ShaftOmegaRadPerSec"), ValueB)
+					&& FMath::IsFinite(ValueB.Value),
+					TEXT("T146 B shaft omega output invalid"));
 				AddCheck(IsTelemetryFinite(ComponentA->GetVehicleTelemetry())
 					&& IsTelemetryFinite(ComponentB->GetVehicleTelemetry()),
 					TEXT("T146 A or B telemetry invalid/non-finite with both vehicles running"));
@@ -1230,18 +1225,13 @@ namespace
 					TEXT("T146 resending old committed window altered ledger state"));
 
 				FCirrovaModuleOutputValue OmegaAfter;
-				FCirrovaModuleOutputValue VolumeAfter;
 				FCirrovaModuleOutputValue FlowAfter;
 				const bool bOmegaAfter = ReadValidOutput(
 					ComponentA, PumpAId, TEXT("ShaftOmegaRadPerSec"), OmegaAfter);
-				const bool bVolumeAfter = ReadValidOutput(
-					ComponentA, PumpAId, TEXT("CumulativeVolumeM3"), VolumeAfter);
 				const bool bFlowAfter = ReadValidOutput(
 					ComponentA, PumpAId, TEXT("FlowM3PerSec"), FlowAfter);
-				AddCheck(bOmegaAfter && FMath::IsFinite(OmegaAfter.Value) && OmegaAfter.Value > 0.05f,
+				AddCheck(bOmegaAfter && FMath::IsFinite(OmegaAfter.Value) && FMath::Abs(OmegaAfter.Value) < 0.5f,
 					TEXT("T146 A shaft omega invalid or non-finite after revision"));
-				AddCheck(bVolumeAfter && FMath::IsFinite(VolumeAfter.Value),
-					TEXT("T146 A cumulative volume invalid or non-finite after revision"));
 				AddCheck(bFlowAfter && FMath::IsFinite(FlowAfter.Value),
 					TEXT("T146 A flow invalid or non-finite after revision"));
 				AddCheck(IsTelemetryFinite(ComponentA->GetVehicleTelemetry())

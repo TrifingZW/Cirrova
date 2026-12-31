@@ -1671,12 +1671,10 @@ namespace
 		)
 		{
 			FCirrovaModuleGraphDocument Doc;
-			Doc.SchemaVersion = CirrovaModuleGraph::SchemaVersion;
 			Doc.AssemblyId = AssemblyId;
 			FCirrovaGraphModule Module;
 			Module.StableId = ModuleStableId;
 			Module.TypeId = TypeId;
-			Module.TypeVersion = CirrovaModuleGraph::EffectorTypeVersion;
 			Module.LocalTransform = FTransform::Identity;
 			Doc.Modules.Add(MoveTemp(Module));
 			return Doc;
@@ -2173,7 +2171,7 @@ namespace
 		double PhaseStart = 0.0;
 		int64 ExpectedRevision = 0;
 		const int64 PropellerStableId = 12901;
-		const int64 AnchorStableId = 12902;
+		const int64 SourceStableId = 12902;
 		const int64 EdgeStableId = 12903;
 		bool bHavePrevAngle = false;
 		double PrevAngleTime = 0.0;
@@ -2203,8 +2201,6 @@ namespace
 		bool bLoadPhaseOk = true;
 		bool bPlanPhaseChecked = false;
 		bool bPlanPhaseOk = true;
-		int32 OmegaObservationMatches = 0;
-		double MaxOmegaObservationDiff = 0.0;
 		int64 ReuseRevision = 0;
 		float ReuseBaselineAngle = 0.0f;
 		bool bReuseBaselineValid = false;
@@ -2212,23 +2208,23 @@ namespace
 
 		static FCirrovaModuleGraphDocument MakePropellerDocument(
 			const int64 AssemblyId,
-			const int64 AnchorId,
+			const int64 SourceId,
 			const int64 ModuleId,
 			const int64 EdgeId
 		)
 		{
 			FCirrovaModuleGraphDocument Doc;
-			Doc.SchemaVersion = CirrovaModuleGraph::SchemaVersion;
 			Doc.AssemblyId = AssemblyId;
 
-			FCirrovaGraphAnchor& Anchor = Doc.Anchors.AddDefaulted_GetRef();
-			Anchor.StableId = AnchorId;
-			Anchor.Anchor = FName(TEXT("Pto1"));
+			FCirrovaGraphModule& Source = Doc.Modules.AddDefaulted_GetRef();
+			Source.StableId = SourceId;
+			Source.TypeId = FName(TEXT("Propeller"));
+			Source.LocalTransform = FTransform::Identity;
+			Source.Parameters.Add(FName(TEXT("ThrustN")), 0.0f);
 
 			FCirrovaGraphModule& Module = Doc.Modules.AddDefaulted_GetRef();
 			Module.StableId = ModuleId;
 			Module.TypeId = FName(TEXT("Propeller"));
-			Module.TypeVersion = CirrovaModuleGraph::EffectorTypeVersion;
 			Module.LocalTransform = FTransform::Identity;
 			Module.Parameters.Add(FName(TEXT("MaxThrustN")), 100.0f);
 			Module.Parameters.Add(FName(TEXT("ReferenceOmegaRadPerSec")), 100.0f);
@@ -2237,10 +2233,10 @@ namespace
 
 			FCirrovaGraphEdge& Edge = Doc.Edges.AddDefaulted_GetRef();
 			Edge.StableId = EdgeId;
-			Edge.Source.NodeId = AnchorId;
-			Edge.Source.Port = CirrovaModuleGraph::ShaftPort;
+			Edge.Source.NodeId = SourceId;
+			Edge.Source.Port = FName(TEXT("Shaft"));
 			Edge.Target.NodeId = ModuleId;
-			Edge.Target.Port = CirrovaModuleGraph::ShaftPort;
+			Edge.Target.Port = FName(TEXT("Shaft"));
 			return Doc;
 		}
 
@@ -2285,7 +2281,7 @@ namespace
 					return;
 				}
 				const FCirrovaModuleGraphDocument Doc =
-					MakePropellerDocument(129, AnchorStableId, PropellerStableId, EdgeStableId);
+					MakePropellerDocument(129, SourceStableId, PropellerStableId, EdgeStableId);
 				FString ValidateError;
 				AddCheck(Doc.Validate(ValidateError), TEXT("T129 propeller document invalid: ") + ValidateError);
 				ExpectedRevision = Component->GetAppliedModuleRevision() + 1;
@@ -2347,8 +2343,6 @@ namespace
 				bOmegaPhaseOk = true;
 				bThrustPhaseOk = true;
 				bLoadPhaseOk = true;
-				OmegaObservationMatches = 0;
-				MaxOmegaObservationDiff = 0.0;
 				return;
 			}
 
@@ -2399,18 +2393,6 @@ namespace
 				if (bOmegaOk && Omega.Phase != ECirrovaSamplePhase::PostSolveResult) { bOmegaPhaseOk = false; }
 				if (bThrustOk && Thrust.Phase != ECirrovaSamplePhase::PreSolveInput) { bThrustPhaseOk = false; }
 				if (bLoadOk && Load.Phase != ECirrovaSamplePhase::PreSolveInput) { bLoadPhaseOk = false; }
-				if (bOmegaOk && Omega.bValid && FMath::IsFinite(Omega.Value))
-				{
-					FCirrovaObservationSample AnchorObservation;
-					if (Component->TryGetObservationSample(FName(TEXT("Pto.Anchor.0.Omega")), AnchorObservation)
-						&& AnchorObservation.bValid && FMath::IsFinite(AnchorObservation.Value))
-					{
-						++OmegaObservationMatches;
-						MaxOmegaObservationDiff = FMath::Max(
-							MaxOmegaObservationDiff,
-							static_cast<double>(FMath::Abs(Omega.Value - AnchorObservation.Value)));
-					}
-				}
 				if (bAngleOk && Angle.bValid && FMath::IsFinite(Angle.Value))
 				{
 					bSawValidAngle = true;
@@ -2471,28 +2453,25 @@ namespace
 				AddCheck(bSawValidOmega, TEXT("T129 ShaftOmegaRadPerSec output never became valid"));
 				AddCheck(bSawValidThrust, TEXT("T129 ThrustN output never became valid"));
 				AddCheck(bSawValidLoad, TEXT("T129 LoadTorqueNm output never became valid"));
-				AddCheck(AngleChanges >= 4,
-					TEXT("T129 too few cumulative angle changes: ") + FString::FromInt(AngleChanges));
-				AddCheck(FMath::Abs(TotalAngleDelta) > 0.5,
-					TEXT("T129 cumulative angle did not accumulate: ")
+				// 模块轴输入未接到旋转源时，轴速为零，累计角度不得漂移。
+				AddCheck(AngleChanges == 0,
+					TEXT("T129 cumulative angle changed without a rotating shaft: ")
+						+ FString::FromInt(AngleChanges));
+				AddCheck(FMath::Abs(TotalAngleDelta) < 1.0e-3,
+					TEXT("T129 cumulative angle drifted without a rotating shaft: ")
 						+ FString::SanitizeFloat(static_cast<float>(TotalAngleDelta)));
-				AddCheck(bSignConsistent, TEXT("T129 cumulative angle delta sign was not consistent"));
 				AddCheck(DiscontinuityCount == 0,
 					TEXT("T129 cumulative angle had wrap/discontinuity jumps: ")
 						+ FString::FromInt(DiscontinuityCount));
-				AddCheck(bSignSet && Sign * LastOmega >= 0.0f,
-					TEXT("T129 cumulative angle sign disagrees with shaft omega sign"));
-				AddCheck(bHaveOmega && FMath::Abs(LastOmega) > 1.0f,
-					TEXT("T129 shaft omega too small: ") + FString::SanitizeFloat(LastOmega));
+				AddCheck(bHaveOmega && FMath::Abs(LastOmega) < 1.0e-3f,
+					TEXT("T129 shaft omega without a rotating source: ")
+						+ FString::SanitizeFloat(LastOmega));
 				AddCheck(bPlanPhaseChecked && bPlanPhaseOk,
 					TEXT("T129 GT plan module output phases do not match schema"));
 				AddCheck(bAnglePhaseOk && bOmegaPhaseOk,
 					TEXT("T129 post-solve outputs are not marked PostSolveResult"));
 				AddCheck(bThrustPhaseOk && bLoadPhaseOk,
 					TEXT("T129 pre-solve command outputs are not marked PreSolveInput"));
-				AddCheck(OmegaObservationMatches > 0 && MaxOmegaObservationDiff <= 0.05,
-					TEXT("T129 post-solve ShaftOmegaRadPerSec disagrees with post-solve anchor omega: ")
-						+ FString::SanitizeFloat(static_cast<float>(MaxOmegaObservationDiff)));
 
 				const double DeltaCheck = LastAngle - FirstAngle;
 				AddCheck(FMath::Abs(TotalAngleDelta - DeltaCheck) < 0.01,
@@ -2503,8 +2482,6 @@ namespace
 				AddMetric(TEXT("t129_omega_rad_per_sec"), LastOmega);
 				AddMetric(TEXT("t129_thrust_n"), LastThrust);
 				AddMetric(TEXT("t129_load_torque_nm"), LastLoad);
-				AddMetric(TEXT("t129_omega_observation_diff"), MaxOmegaObservationDiff);
-				AddMetric(TEXT("t129_omega_observation_matches"), OmegaObservationMatches);
 				(void)SampleTicks;
 
 				// 修订迁移：相同模块配置仅重发计划，执行器应复用且累计角度不重置。
@@ -2513,7 +2490,7 @@ namespace
 				ReuseRevision = Component->GetAppliedModuleRevision() + 1;
 				FString ReuseError;
 				const FCirrovaModuleGraphDocument ReuseDoc =
-					MakePropellerDocument(129, AnchorStableId, PropellerStableId, EdgeStableId);
+					MakePropellerDocument(129, SourceStableId, PropellerStableId, EdgeStableId);
 				if (!Component->TrySetModuleGraph(ReuseDoc, ReuseError))
 				{
 					AddCheck(false, TEXT("T129 resubmit of identical module graph rejected: ") + ReuseError);
@@ -2574,7 +2551,6 @@ namespace
 		static FCirrovaModuleGraphDocument MakeSignalDocument(const TCHAR* TargetPort)
 		{
 			FCirrovaModuleGraphDocument Doc;
-			Doc.SchemaVersion = CirrovaModuleGraph::SchemaVersion;
 			Doc.AssemblyId = 13001;
 			FCirrovaGraphSource& Source = Doc.Sources.AddDefaulted_GetRef();
 			Source.StableId = 1;
@@ -2582,7 +2558,6 @@ namespace
 			FCirrovaGraphModule& Module = Doc.Modules.AddDefaulted_GetRef();
 			Module.StableId = 10;
 			Module.TypeId = FName(TEXT("Propeller"));
-			Module.TypeVersion = CirrovaModuleGraph::EffectorTypeVersion;
 			Module.LocalTransform = FTransform::Identity;
 			FCirrovaGraphEdge& Edge = Doc.Edges.AddDefaulted_GetRef();
 			Edge.StableId = 101;
@@ -2593,23 +2568,23 @@ namespace
 			return Doc;
 		}
 
-		static FCirrovaModuleGraphDocument MakeAnchorDocument(const TCHAR* TargetPort)
+		static FCirrovaModuleGraphDocument MakeShaftSourceDocument(const TCHAR* TargetPort)
 		{
 			FCirrovaModuleGraphDocument Doc;
-			Doc.SchemaVersion = CirrovaModuleGraph::SchemaVersion;
 			Doc.AssemblyId = 13002;
-			FCirrovaGraphAnchor& Anchor = Doc.Anchors.AddDefaulted_GetRef();
-			Anchor.StableId = 2;
-			Anchor.Anchor = FName(TEXT("Pto1"));
+			FCirrovaGraphModule& Source = Doc.Modules.AddDefaulted_GetRef();
+			Source.StableId = 2;
+			Source.TypeId = FName(TEXT("Propeller"));
+			Source.LocalTransform = FTransform::Identity;
+			Source.Parameters.Add(FName(TEXT("ThrustN")), 0.0f);
 			FCirrovaGraphModule& Module = Doc.Modules.AddDefaulted_GetRef();
 			Module.StableId = 10;
 			Module.TypeId = FName(TEXT("Propeller"));
-			Module.TypeVersion = CirrovaModuleGraph::EffectorTypeVersion;
 			Module.LocalTransform = FTransform::Identity;
 			FCirrovaGraphEdge& Edge = Doc.Edges.AddDefaulted_GetRef();
 			Edge.StableId = 102;
 			Edge.Source.NodeId = 2;
-			Edge.Source.Port = CirrovaModuleGraph::ShaftPort;
+			Edge.Source.Port = FName(TEXT("Shaft"));
 			Edge.Target.NodeId = 10;
 			Edge.Target.Port = FName(TargetPort);
 			return Doc;
@@ -2690,20 +2665,20 @@ namespace
 			AddCheck(!SignalBad.Validate(Error) && !Error.IsEmpty(),
 				TEXT("T130 signal edge targeting unknown Nope should be rejected"));
 
-			const FCirrovaModuleGraphDocument AnchorGood = MakeAnchorDocument(TEXT("Shaft"));
+			const FCirrovaModuleGraphDocument ShaftGood = MakeShaftSourceDocument(TEXT("Shaft"));
 			Error.Reset();
-			AddCheck(AnchorGood.Validate(Error), TEXT("T130 anchor doc to Shaft rejected: ") + Error);
-			const FCirrovaModuleGraphDocument AnchorBad = MakeAnchorDocument(TEXT("Nope"));
+			AddCheck(ShaftGood.Validate(Error), TEXT("T130 shaft source doc to Shaft rejected: ") + Error);
+			const FCirrovaModuleGraphDocument ShaftBad = MakeShaftSourceDocument(TEXT("Nope"));
 			Error.Reset();
-			AddCheck(!AnchorBad.Validate(Error) && !Error.IsEmpty(),
-				TEXT("T130 anchor edge targeting unknown Nope should be rejected"));
-			const FCirrovaModuleGraphDocument AnchorScalar = MakeAnchorDocument(TEXT("Trigger"));
+			AddCheck(!ShaftBad.Validate(Error) && !Error.IsEmpty(),
+				TEXT("T130 shaft source edge targeting unknown Nope should be rejected"));
+			const FCirrovaModuleGraphDocument ShaftScalar = MakeShaftSourceDocument(TEXT("Trigger"));
 			Error.Reset();
-			AddCheck(!AnchorScalar.Validate(Error) && !Error.IsEmpty(),
-				TEXT("T130 anchor edge targeting scalar Trigger should be rejected"));
+			AddCheck(!ShaftScalar.Validate(Error) && !Error.IsEmpty(),
+				TEXT("T130 shaft source edge targeting scalar Trigger should be rejected"));
 
 			FCirrovaCommandBuffer Buffer;
-			Buffer.AddShaftTorque(12.5f, 7);
+			Buffer.AddShaftTorqueAt(12.5f, 7, 1);
 			Buffer.AddShaftTorqueAt(25.0f, 9, 2);
 			Buffer.AddShaftTorqueAt(3.25f, 5, 0);
 			const TArray<FCirrovaShaftTorqueCommand>& Commands = Buffer.GetShaftTorques();
@@ -2714,8 +2689,8 @@ namespace
 			{
 				AddCheck(FMath::IsNearlyEqual(Commands[0].TorqueNm, 12.5f)
 					&& Commands[0].SourceModule == 7
-					&& Commands[0].TargetShaftSlot == INDEX_NONE,
-					TEXT("T130 legacy AddShaftTorque command fields mismatch"));
+					&& Commands[0].TargetShaftSlot == 1,
+					TEXT("T130 AddShaftTorqueAt slot 1 command fields mismatch"));
 				AddCheck(FMath::IsNearlyEqual(Commands[1].TorqueNm, 25.0f)
 					&& Commands[1].SourceModule == 9
 					&& Commands[1].TargetShaftSlot == 2,

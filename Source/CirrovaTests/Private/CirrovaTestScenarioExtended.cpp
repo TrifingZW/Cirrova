@@ -7,7 +7,9 @@
 #include "CirrovaEngineTire.h"
 #include "CirrovaIgnitionComponent.h"
 #include "CirrovaOutputRecord.h"
+#include "CirrovaPresentationBinding.h"
 #include "CirrovaTestSupport.h"
+#include "CirrovaVehicleDefinition.h"
 #include "CirrovaVehicleSoundComponent.h"
 #include "CirrovaVehicleWidgetComponent.h"
 #include "Components/AudioComponent.h"
@@ -613,24 +615,27 @@ namespace
 			Harness.SpawnGround(Ground);
 			FCirrovaTestVehicleSetup Setup;
 			Setup.bEnableAerodynamics = false;
+			Setup.CustomizeDefinition = [](FCirrovaTestPresetConfig& Definition)
+			{
+				Definition.Axles.SetNum(2);
+				Definition.Axles[0].bDriven = true;
+				Definition.Axles[0].bUseDifferential = true;
+				Definition.Axles[0].DifferentialMaxTorque = 0.0f;
+				Definition.Axles[0].AxleInertia = 0.2f;
+				Definition.Axles[0].TorqueWeight = 3.0f;
+				Definition.Axles[1].bDriven = true;
+				Definition.Axles[1].bUseDifferential = true;
+				Definition.Axles[1].DifferentialMaxTorque = 0.0f;
+				Definition.Axles[1].AxleInertia = 0.2f;
+				Definition.Axles[1].TorqueWeight = 1.0f;
+				for (int32 Index = 0; Index < Definition.WheelConfigs.Num(); ++Index)
+				{
+					Definition.WheelConfigs[Index].AxleIndex = Index < 2 ? 0 : 1;
+				}
+			};
 			Setup.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
 			{
-				Vehicle.Axles.SetNum(2);
-				Vehicle.Axles[0].bDriven = true;
-				Vehicle.Axles[0].bUseDifferential = true;
-				Vehicle.Axles[0].DifferentialMaxTorque = 0.0f;
-				Vehicle.Axles[0].AxleInertia = 0.2f;
-				Vehicle.Axles[0].TorqueWeight = 3.0f;
 				Vehicle.CenterDifferentialMaxTorque = 0.0f;
-				Vehicle.Axles[1].bDriven = true;
-				Vehicle.Axles[1].bUseDifferential = true;
-				Vehicle.Axles[1].DifferentialMaxTorque = 0.0f;
-				Vehicle.Axles[1].AxleInertia = 0.2f;
-				Vehicle.Axles[1].TorqueWeight = 1.0f;
-				for (int32 Index = 0; Index < Vehicle.WheelConfigs.Num(); ++Index)
-				{
-					Vehicle.WheelConfigs[Index].AxleIndex = Index < 2 ? 0 : 1;
-				}
 			};
 			ACirrovaTestVehicle* TestVehicle = Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f), Setup);
 			if (TestVehicle) { TestVehicle->SetInputs(0.25f, 0.0f, 0.0f, 1); }
@@ -903,9 +908,9 @@ namespace
 			Harness.SpawnGround(Ground);
 			FCirrovaTestVehicleSetup Setup;
 			Setup.bEnableAerodynamics = false;
-			Setup.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
+			Setup.CustomizeDefinition = [](FCirrovaTestPresetConfig& Definition)
 			{
-				for (FCirrovaWheelConfig& Config : Vehicle.WheelConfigs)
+				for (FCirrovaWheelConfig& Config : Definition.WheelConfigs)
 				{
 					Config.Tire.LateralSlipGraph = {
 						FCirrovaTireSlipPoint{ 0.0f, 0.0f },
@@ -1109,11 +1114,11 @@ namespace
 
 			FCirrovaTestVehicleSetup BrakeBias;
 			BrakeBias.bEnableAerodynamics = false;
-			BrakeBias.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
+			BrakeBias.CustomizeDefinition = [](FCirrovaTestPresetConfig& Definition)
 			{
-				for (int32 Index = 0; Index < Vehicle.WheelConfigs.Num(); ++Index)
+				for (int32 Index = 0; Index < Definition.WheelConfigs.Num(); ++Index)
 				{
-					Vehicle.WheelConfigs[Index].Slot.MaxBrakeTorque = Index == 0 ? 4000.0f : 500.0f;
+					Definition.WheelConfigs[Index].Slot.MaxBrakeTorque = Index == 0 ? 4000.0f : 500.0f;
 				}
 			};
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, 8.0f), BrakeBias);
@@ -1195,11 +1200,14 @@ namespace
 
 			FCirrovaTestVehicleSetup AxisY;
 			AxisY.bEnableAerodynamics = false;
-			AxisY.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
+			AxisY.CustomizeDefinition = [](FCirrovaTestPresetConfig& Definition)
 			{
-				for (FCirrovaWheelConfig& Config : Vehicle.WheelConfigs)
+				for (FCirrovaWheelConfig& Config : Definition.WheelConfigs)
 				{
-					Config.Slot.AxisType = ECirrovaWheelAxisType::Y;
+					Config.Slot.bOverrideWheelBasis = true;
+					Config.Slot.WheelUpLocal = FVector(0.0f, 0.0f, 1.0f);
+					Config.Slot.WheelForwardLocal = FVector(0.0f, 1.0f, 0.0f);
+					Config.Slot.SteeringAxisLocal = FVector(0.0f, 0.0f, 1.0f);
 				}
 			};
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, -16.0f), AxisY);
@@ -1210,17 +1218,17 @@ namespace
 
 			FCirrovaTestVehicleSetup Reversed;
 			Reversed.bEnableAerodynamics = false;
-			Reversed.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
+			Reversed.CustomizeDefinition = [](FCirrovaTestPresetConfig& Definition)
 			{
-				Vehicle.WheelConfigs[0].Slot.bReverseDirection = true;
+				Definition.WheelConfigs[0].Slot.bReverseDirection = true;
 			};
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, -8.0f), Reversed);
 
 			FCirrovaTestVehicleSetup Capped;
 			Capped.bEnableAerodynamics = false;
-			Capped.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
+			Capped.CustomizeDefinition = [](FCirrovaTestPresetConfig& Definition)
 			{
-				for (FCirrovaWheelConfig& Config : Vehicle.WheelConfigs)
+				for (FCirrovaWheelConfig& Config : Definition.WheelConfigs)
 				{
 					Config.Tire.MaxRotationVelocityRadPerSec = 5.0f;
 				}
@@ -1447,9 +1455,9 @@ namespace
 
 			FCirrovaTestVehicleSetup ZeroEffect;
 			ZeroEffect.bEnableAerodynamics = false;
-			ZeroEffect.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
+			ZeroEffect.CustomizeDefinition = [](FCirrovaTestPresetConfig& Definition)
 			{
-				for (FCirrovaWheelConfig& Config : Vehicle.WheelConfigs)
+				for (FCirrovaWheelConfig& Config : Definition.WheelConfigs)
 				{
 					Config.SuspensionForceEffect = 0.0f;
 				}
@@ -1458,9 +1466,9 @@ namespace
 
 			FCirrovaTestVehicleSetup FullEffect;
 			FullEffect.bEnableAerodynamics = false;
-			FullEffect.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
+			FullEffect.CustomizeDefinition = [](FCirrovaTestPresetConfig& Definition)
 			{
-				for (FCirrovaWheelConfig& Config : Vehicle.WheelConfigs)
+				for (FCirrovaWheelConfig& Config : Definition.WheelConfigs)
 				{
 					Config.SuspensionForceEffect = 1.0f;
 				}
@@ -1536,10 +1544,9 @@ namespace
 
 		void ApplyBinding(UCirrovaVehicleComponent* Component)
 		{
-			FCirrovaVisualBinding Binding;
-			Binding.TargetKey = TEXT("Wheel.0");
-			Binding.Component.OverrideComponent = VisualBox;
-			Component->SetVisualBindings({ Binding });
+			FCirrovaCollisionBinding Binding;
+			Binding.SceneTarget = VisualBox;
+			Component->SetCollisionBindings({ Binding });
 		}
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override
@@ -1568,7 +1575,7 @@ namespace
 				AddCheck(VisualBox->GetCollisionResponseToChannel(ECC_Visibility) == ECR_Ignore, TEXT("外部恢复响应后未重放抑制"));
 
 				// 移除绑定应恢复原始碰撞状态。
-				Component->SetVisualBindings({});
+				Component->ClearCollisionBindings();
 				AddCheck(VisualBox->GetCollisionEnabled() == OriginalMode, TEXT("移除绑定后未恢复原碰撞模式"));
 				AddCheck(VisualBox->GetCollisionResponseToChannel(ECC_Visibility) == ECR_Block, TEXT("移除绑定后未恢复原响应"));
 				Complete(TEXT("视觉碰撞抑制/外部恢复重放/绑定移除恢复通过"));
@@ -1599,13 +1606,18 @@ namespace
 
 			FCirrovaTestVehicleSetup TwoWheel;
 			TwoWheel.bEnableAerodynamics = false;
+			TwoWheel.WheelConfigs.SetNum(2);
+			for (int32 Index = 0; Index < 2; ++Index)
+			{
+				TwoWheel.WheelConfigs[Index].StableId = Index;
+				TwoWheel.WheelConfigs[Index].bSteerable = true;
+			}
+			TwoWheel.WheelConfigs[0].MountLocation = FVector(140.0f, 0.0f, 0.0f);
+			TwoWheel.WheelConfigs[1].MountLocation = FVector(-140.0f, 0.0f, 0.0f);
+			TwoWheel.DriveLayout = ECirrovaDriveLayout::AWD;
 			TwoWheel.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
 			{
 				Vehicle.EngineMaxTorque = 1200.0f;
-				Vehicle.WheelConfigs.SetNum(2);
-				Vehicle.WheelConfigs[0].MountLocation = FVector(140.0f, 0.0f, 0.0f);
-				Vehicle.WheelConfigs[1].MountLocation = FVector(-140.0f, 0.0f, 0.0f);
-				Vehicle.DriveLayout = ECirrovaDriveLayout::AWD;
 			};
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, -12.0f), TwoWheel);
 			if (ACirrovaTestVehicle* TwoWheelActor = Harness.GetVehicle(0))
@@ -1615,26 +1627,28 @@ namespace
 
 			FCirrovaTestVehicleSetup SixWheel;
 			SixWheel.bEnableAerodynamics = false;
+			SixWheel.WheelConfigs.SetNum(6);
+			for (int32 Index = 0; Index < 6; ++Index)
+			{
+				const int32 Axle = Index / 2;
+				const float X = 150.0f - Axle * 150.0f;
+				const float Y = (Index % 2 == 0) ? -80.0f : 80.0f;
+				SixWheel.WheelConfigs[Index].StableId = Index;
+				SixWheel.WheelConfigs[Index].bSteerable = Index < 2;
+				SixWheel.WheelConfigs[Index].MountLocation = FVector(X, Y, 0.0f);
+				SixWheel.WheelConfigs[Index].AxleIndex = Axle;
+			}
+			SixWheel.Axles.SetNum(3);
+			for (int32 Axle = 0; Axle < 3; ++Axle)
+			{
+				SixWheel.Axles[Axle].bDriven = true;
+				SixWheel.Axles[Axle].bUseDifferential = true;
+				SixWheel.Axles[Axle].DifferentialMaxTorque = 0.0f;
+				SixWheel.Axles[Axle].TorqueWeight = 1.0f;
+			}
 			SixWheel.CustomizeComponent = [](UCirrovaVehicleComponent& Vehicle)
 			{
 				Vehicle.EngineMaxTorque = 1200.0f;
-				Vehicle.WheelConfigs.SetNum(6);
-				for (int32 Index = 0; Index < 6; ++Index)
-				{
-					const int32 Axle = Index / 2;
-					const float X = 150.0f - Axle * 150.0f;
-					const float Y = (Index % 2 == 0) ? -80.0f : 80.0f;
-					Vehicle.WheelConfigs[Index].MountLocation = FVector(X, Y, 0.0f);
-					Vehicle.WheelConfigs[Index].AxleIndex = Axle;
-				}
-				Vehicle.Axles.SetNum(3);
-				for (int32 Axle = 0; Axle < 3; ++Axle)
-				{
-					Vehicle.Axles[Axle].bDriven = true;
-					Vehicle.Axles[Axle].bUseDifferential = true;
-					Vehicle.Axles[Axle].DifferentialMaxTorque = 0.0f;
-					Vehicle.Axles[Axle].TorqueWeight = 1.0f;
-				}
 			};
 			Harness.SpawnVehicle(Harness.MakeVehicleOnGround(Ground, 0.02f, 0.0f, 0.0f), SixWheel);
 			if (ACirrovaTestVehicle* SixWheelActor = Harness.GetVehicle(1))
@@ -1658,24 +1672,43 @@ namespace
 			{
 				bValidated = true;
 				const int32 BeforeWheels = Base->GetWheelStates().Num();
-				FString Error;
-				const float SavedRadius = Base->WheelConfigs[0].Radius;
-				Base->WheelConfigs[0].Radius = -1.0f;
-				AddCheck(!Base->TryRebuildTopology(Error), TEXT("非法半径配置未被拒绝"));
-				Base->WheelConfigs[0].Radius = SavedRadius;
-
-				const int32 SavedStable0 = Base->WheelConfigs[0].StableId;
-				const int32 SavedStable1 = Base->WheelConfigs[1].StableId;
-				Base->WheelConfigs[0].StableId = 7;
-				Base->WheelConfigs[1].StableId = 7;
-				AddCheck(!Base->TryRebuildTopology(Error), TEXT("重复 StableId 未被拒绝"));
-				Base->WheelConfigs[0].StableId = SavedStable0;
-				Base->WheelConfigs[1].StableId = SavedStable1;
-
-				const int32 SavedAxle = Base->WheelConfigs[2].AxleIndex;
-				Base->WheelConfigs[2].AxleIndex = 5;
-				AddCheck(!Base->TryRebuildTopology(Error), TEXT("非法轴索引未被拒绝"));
-				Base->WheelConfigs[2].AxleIndex = SavedAxle;
+				const TArray<FCirrovaWheelConfig> OriginalWheels = Base->GetActiveWheelConfigs();
+				const TArray<FCirrovaAxleConfig> OriginalAxles = Base->GetActiveAxles();
+				const ECirrovaDriveLayout OriginalLayout = Base->GetActiveDriveLayout();
+				if (OriginalWheels.Num() < 3)
+				{
+					AddFailure(TEXT("拓扑测试缺少生效车轮配置"));
+				}
+				else
+				{
+					FCirrovaTestPresetConfig Roles;
+					Roles.WheelConfigs = OriginalWheels;
+					Roles.Axles = OriginalAxles;
+					Roles.DriveLayout = OriginalLayout;
+					FillDefaultTestPresetRoles(Roles);
+					auto ExpectRejected = [&](const TCHAR* Label, TFunctionRef<void(TArray<FCirrovaWheelConfig>&)> Mutate)
+					{
+						TArray<FCirrovaWheelConfig> Mutated = OriginalWheels;
+						Mutate(Mutated);
+						Base->SetTestPresetConfiguration(Mutated, OriginalAxles, OriginalLayout,
+							Roles.RoleDeclarations, Roles.RoleProviderBindings);
+						FString RebuildError;
+						AddCheck(!Base->TryRebuildTopology(RebuildError),
+							FString::Printf(TEXT("%s 未被拒绝"), Label));
+						Base->SetTestPresetConfiguration(OriginalWheels, OriginalAxles, OriginalLayout,
+							Roles.RoleDeclarations, Roles.RoleProviderBindings);
+					};
+					ExpectRejected(TEXT("非法半径配置"),
+						[](TArray<FCirrovaWheelConfig>& Wheels) { Wheels[0].Radius = -1.0f; });
+					ExpectRejected(TEXT("重复 StableId"),
+						[](TArray<FCirrovaWheelConfig>& Wheels)
+						{
+							Wheels[0].StableId = 7;
+							Wheels[1].StableId = 7;
+						});
+					ExpectRejected(TEXT("非法轴索引"),
+						[](TArray<FCirrovaWheelConfig>& Wheels) { Wheels[2].AxleIndex = 5; });
+				}
 				AddCheck(Base->GetWheelStates().Num() == BeforeWheels, TEXT("失败重建改变了轮数"));
 			}
 			if (Elapsed < 1.3f) { return; }
@@ -1873,13 +1906,21 @@ namespace
 				const TArray<FCirrovaWheelState>& Wheels = Vehicle->GetWheelStates();
 				if (Wheels.Num() == 4 && AddedEvents >= 1)
 				{
-					if (Vehicle->WheelConfigs.IsValidIndex(0))
+					const TArray<FCirrovaWheelConfig>& ActiveConfigs = Vehicle->GetActiveWheelConfigs();
+					if (ActiveConfigs.IsValidIndex(0))
 					{
 						FString Error;
-						const float SavedRadius = Vehicle->WheelConfigs[0].Radius;
-						Vehicle->WheelConfigs[0].Radius = 0.0f;
-						AddCheck(!Vehicle->TryRebuildTopology(Error), TEXT("非法候选重建未被拒绝"));
-						Vehicle->WheelConfigs[0].Radius = SavedRadius;
+						TArray<FCirrovaPartSnapshot> BadParts;
+						for (int32 Index = 0; Index < ActiveConfigs.Num(); ++Index)
+						{
+							FCirrovaPartSnapshot& Part = BadParts.AddDefaulted_GetRef();
+							Part.StableId = 10 + Index;
+							Part.bIsWheel = true;
+							Part.Wheel = ActiveConfigs[Index];
+							Part.MountLocation = ActiveConfigs[Index].MountLocation;
+						}
+						BadParts[0].Wheel.Radius = 0.0f;
+						AddCheck(!Vehicle->TryApplyParts(BadParts, Error), TEXT("非法候选重建未被拒绝"));
 					}
 					else
 					{
@@ -1980,12 +2021,13 @@ namespace
 			{
 				bSetup = true;
 				FString Error;
-				for (int32 Index = 0; Index < 4 && Vehicle->WheelConfigs.IsValidIndex(Index); ++Index)
+				const TArray<FCirrovaWheelConfig>& ActiveConfigs = Vehicle->GetActiveWheelConfigs();
+				for (int32 Index = 0; Index < 4 && ActiveConfigs.IsValidIndex(Index); ++Index)
 				{
 					FCirrovaPartSnapshot& Part = SavedParts.AddDefaulted_GetRef();
 					Part.StableId = 10 + Index;
 					Part.bIsWheel = true;
-					Part.Wheel = Vehicle->WheelConfigs[Index];
+					Part.Wheel = ActiveConfigs[Index];
 					Part.Wheel.StableId = 10 + Index;
 					Part.MountLocation = Part.Wheel.MountLocation;
 				}
@@ -2069,12 +2111,12 @@ namespace
 			VisualBox->RegisterComponent();
 			RestRelative = VisualBox->GetRelativeTransform();
 
-			FCirrovaVisualBinding Binding;
-			Binding.TargetKey = TEXT("Wheel.0");
-			Binding.Component.OverrideComponent = VisualBox;
-			Binding.bAnimateRotation = true;
-			Binding.bAnimateTranslation = true;
-			Component->SetVisualBindings({ Binding });
+			FCirrovaCollisionBinding CollisionBinding;
+			CollisionBinding.SceneTarget = VisualBox;
+			Component->SetCollisionBindings({ CollisionBinding });
+			const FCirrovaPresentationBinding Binding = CirrovaPresentation::MakeWheelTireBinding(
+				FName(TEXT("FrontLeft")), VisualBox);
+			Component->SetPresentationBindings({ Binding });
 		}
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override
@@ -2389,6 +2431,19 @@ namespace
 			FString Error;
 			int32 Rejected = 0;
 			const int32 WheelsBefore = Vehicle->GetWheelStates().Num();
+			const TArray<FCirrovaWheelConfig> OriginalWheels = Vehicle->GetActiveWheelConfigs();
+			const TArray<FCirrovaAxleConfig> OriginalAxles = Vehicle->GetActiveAxles();
+			const ECirrovaDriveLayout OriginalLayout = Vehicle->GetActiveDriveLayout();
+			FCirrovaTestPresetConfig Roles;
+			Roles.WheelConfigs = OriginalWheels;
+			Roles.Axles = OriginalAxles;
+			Roles.DriveLayout = OriginalLayout;
+			FillDefaultTestPresetRoles(Roles);
+			const auto ApplyWheels = [&](const TArray<FCirrovaWheelConfig>& Wheels)
+			{
+				Vehicle->SetTestPresetConfiguration(Wheels, OriginalAxles, OriginalLayout,
+					Roles.RoleDeclarations, Roles.RoleProviderBindings);
+			};
 			auto ExpectReject = [&](const TCHAR* Label, TFunctionRef<void()> Mutate, TFunctionRef<void()> Restore)
 			{
 				Mutate();
@@ -2405,6 +2460,12 @@ namespace
 				else { AddFailure(FString::Printf(TEXT("非法配置未被拒绝：%s"), Label)); }
 				Restore();
 			};
+			auto ExpectRejectWheels = [&](const TCHAR* Label, TFunctionRef<void(TArray<FCirrovaWheelConfig>&)> Mutate)
+			{
+				TArray<FCirrovaWheelConfig> Wheels = OriginalWheels;
+				Mutate(Wheels);
+				ExpectReject(Label, [&]() { ApplyWheels(Wheels); }, [&]() { ApplyWheels(OriginalWheels); });
+			};
 
 			const float OldTorque = Vehicle->EngineMaxTorque;
 			ExpectReject(TEXT("EngineMaxTorque<0"), [&]() { Vehicle->EngineMaxTorque = -1.0f; },
@@ -2418,12 +2479,11 @@ namespace
 			const float OldSoftBand = Vehicle->EngineRevLimitSoftBand;
 			ExpectReject(TEXT("SoftBand>0.5"), [&]() { Vehicle->EngineRevLimitSoftBand = 0.8f; },
 				[&]() { Vehicle->EngineRevLimitSoftBand = OldSoftBand; });
-			const float OldRest = Vehicle->WheelConfigs[0].SuspensionRestLength;
-			ExpectReject(TEXT("Rest<Min"), [&]() { Vehicle->WheelConfigs[0].SuspensionRestLength = 0.1f; },
-				[&]() { Vehicle->WheelConfigs[0].SuspensionRestLength = OldRest; });
-			const float OldSlipMod = Vehicle->WheelConfigs[0].Tire.SlipModifier;
-			ExpectReject(TEXT("SlipModifier>1"), [&]() { Vehicle->WheelConfigs[0].Tire.SlipModifier = 2.0f; },
-				[&]() { Vehicle->WheelConfigs[0].Tire.SlipModifier = OldSlipMod; });
+
+			ExpectRejectWheels(TEXT("Rest<Min"),
+				[](TArray<FCirrovaWheelConfig>& Wheels) { Wheels[0].SuspensionRestLength = 0.05f; });
+			ExpectRejectWheels(TEXT("SlipModifier>1"),
+				[](TArray<FCirrovaWheelConfig>& Wheels) { Wheels[0].Tire.SlipModifier = 2.0f; });
 			const float OldStopAngle = Vehicle->SlipStopAngleDeg;
 			ExpectReject(TEXT("StopAngle>StartAngle"), [&]() { Vehicle->SlipStopAngleDeg = Vehicle->SlipStartAngleDeg + 1.0f; },
 				[&]() { Vehicle->SlipStopAngleDeg = OldStopAngle; });
@@ -2434,16 +2494,14 @@ namespace
 			ExpectReject(TEXT("FinalDrive<=0"), [&]() { Vehicle->FinalDriveRatio = 0.0f; },
 				[&]() { Vehicle->FinalDriveRatio = OldFinalDrive; });
 
-			TArray<FCirrovaTireSlipPoint> OldGraph = Vehicle->WheelConfigs[0].Tire.LateralSlipGraph;
-			ExpectReject(TEXT("SlipGraph unsorted"),
-				[&]()
+			ExpectRejectWheels(TEXT("SlipGraph unsorted"),
+				[](TArray<FCirrovaWheelConfig>& Wheels)
 				{
-					Vehicle->WheelConfigs[0].Tire.LateralSlipGraph = {
+					Wheels[0].Tire.LateralSlipGraph = {
 						FCirrovaTireSlipPoint{ 10.0f, -2000.0f },
 						FCirrovaTireSlipPoint{ 5.0f, -1000.0f }
 					};
-				},
-				[&]() { Vehicle->WheelConfigs[0].Tire.LateralSlipGraph = OldGraph; });
+				});
 
 			AddMetric(TEXT("rejected_configs"), Rejected);
 			AddCheck(Rejected >= 10, FString::Printf(TEXT("配置扫描拒绝项不足 %d"), Rejected));

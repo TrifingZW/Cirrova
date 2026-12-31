@@ -108,7 +108,6 @@ namespace
 	const FName T120ParameterRpm(TEXT("RPM"));
 	const FName T120ChannelGaugeRpm(TEXT("GaugeRPM"));
 	const FName T120ChannelGaugeSpeed(TEXT("GaugeSpeed"));
-	const FName T120LegacyWheelTargetKey(TEXT("Wheel.17"));
 	const FName T120CodeDuplicateWriter(TEXT("Presentation.DuplicateWriter"));
 	const FName T120CodeTargetDestroyed(TEXT("Presentation.TargetDestroyed"));
 
@@ -283,9 +282,7 @@ namespace
 		Inputs.SpinAngleRad = RoleSample.SpinAngleRad;
 		Inputs.SuspensionAxisLocal = ParentRotation.UnrotateVector(AxisWorld).GetSafeNormal();
 		if (Inputs.SuspensionAxisLocal.IsNearlyZero()) { Inputs.SuspensionAxisLocal = FVector::UpVector; }
-		Inputs.DefaultSpinAxisLocal = Interpolated.AxisType == ECirrovaWheelAxisType::Y
-			? FVector(1.0f, 0.0f, 0.0f)
-			: FVector(0.0f, 1.0f, 0.0f);
+		Inputs.DefaultSpinAxisLocal = FVector(0.0f, 1.0f, 0.0f);
 		Inputs.bDefaultReverseSpin = Interpolated.bReverseDirection;
 
 		OutExpected = FTransform::Identity;
@@ -998,7 +995,7 @@ namespace
 					if (IsValid(Component))
 					{
 						Component->ClearPresentationBindings();
-						Component->SetVisualBindings({});
+						Component->ClearCollisionBindings();
 					}
 				}
 				Ground->Destroy();
@@ -1014,7 +1011,7 @@ namespace
 					if (IsValid(Component))
 					{
 						Component->ClearPresentationBindings();
-						Component->SetVisualBindings({});
+						Component->ClearCollisionBindings();
 					}
 				}
 				Air->Destroy();
@@ -1444,13 +1441,12 @@ namespace
 			AddMetric(TEXT("t120_main_validation_errors"), CountPresentationErrors(Validated));
 			AddMetric(TEXT("t120_main_plan_diag_count"), Stored.Num());
 
-			FCirrovaVisualBinding LegacyBinding;
-			LegacyBinding.TargetKey = T120LegacyWheelTargetKey;
-			LegacyBinding.Component.OverrideComponent = VisualBox;
-			GroundComponent->SetVisualBindings({ LegacyBinding });
+			FCirrovaCollisionBinding CollisionBinding;
+			CollisionBinding.SceneTarget = VisualBox;
+			GroundComponent->SetCollisionBindings({ CollisionBinding });
 			AddCheck(
-				GroundComponent->GetVisualBindings().Num() == 1,
-				TEXT("T120 旧视觉绑定未写入")
+				GroundComponent->GetCollisionBindings().Num() == 1,
+				TEXT("T120 碰撞抑制绑定未写入")
 			);
 			CheckVisualBoxSuppressed(TEXT("initial_legacy"));
 			AddMetric(
@@ -3008,10 +3004,10 @@ namespace
 				TEXT("T120 最终清理后底盘未模拟物理")
 			);
 
-			GroundComponent->SetVisualBindings({});
+			GroundComponent->ClearCollisionBindings();
 			AddCheck(
-				GroundComponent->GetVisualBindings().Num() == 0,
-				TEXT("T120 最终清理旧视觉绑定失败")
+				GroundComponent->GetCollisionBindings().IsEmpty(),
+				TEXT("T120 最终清理碰撞抑制绑定失败")
 			);
 			AddCheck(
 				VisualBox->GetCollisionEnabled() == ECollisionEnabled::QueryAndPhysics,
