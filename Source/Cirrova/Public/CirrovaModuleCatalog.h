@@ -92,6 +92,10 @@ public:
 	/** 构造图文档校验使用的描述符与参数校验器。 */
 	CirrovaModuleGraph::FCirrovaModuleValidationResolver MakeValidationResolver() const;
 
+	/** 构造图文档校验解析器；节点级定义覆盖按 StableId 优先解析。 */
+	CirrovaModuleGraph::FCirrovaModuleValidationResolver MakeValidationResolver(
+		const TArray<FCirrovaModuleNodeOverride>& ModuleNodeOverrides) const;
+
 	/** 目录内容变化事件；仅在游戏线程广播。 */
 	FSimpleMulticastDelegate OnCatalogChanged;
 

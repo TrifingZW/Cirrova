@@ -151,6 +151,11 @@ namespace
 	{
 		FCirrovaContentHasher Hasher;
 		Hasher.AddName(Resolved.TypeId);
+		Hasher.AddText(Resolved.DisplayName);
+		Hasher.AddText(Resolved.Description);
+		Hasher.AddInt32(static_cast<int32>(Resolved.Category));
+		Hasher.AddBool(Resolved.bHasPhysicsExecutor);
+		Hasher.AddBool(Resolved.bIsBuiltIn);
 		Hasher.AddName(Resolved.ExecutorId);
 		Hasher.AddUInt64(Resolved.GraphTypeId);
 		Hasher.AddInt32(static_cast<int32>(Resolved.ExecutionClass));
@@ -784,60 +789,110 @@ void FCirrovaModuleCatalog::GetEffectiveLibrary(TArray<FCirrovaResolvedModuleDef
 	}
 }
 
-CirrovaModuleGraph::FCirrovaModuleValidationResolver FCirrovaModuleCatalog::MakeValidationResolver() const
-{
-	CirrovaModuleGraph::FCirrovaModuleValidationResolver Resolver;
-	Resolver.ResolveDescriptor = [this](
-		const FName TypeId,
-		FCirrovaModuleTypeDescriptor& OutDescriptor
-	) -> bool
+	namespace
 	{
-		FCirrovaResolvedModuleDefinition Resolved;
-		if (!ResolveByTypeId(TypeId, Resolved, nullptr))
+		FCirrovaModuleTypeDescriptor MakeValidationDescriptor(const FCirrovaResolvedModuleDefinition& Resolved)
 		{
-			return false;
-		}
-		FCirrovaModuleTypeDescriptor Descriptor;
-		Descriptor.TypeId = Resolved.TypeId;
-		Descriptor.GraphTypeId = Resolved.GraphTypeId;
-		Descriptor.ExecutionClass = Resolved.ExecutionClass;
-		Descriptor.Ports = Resolved.Ports;
-		Descriptor.Modes = Resolved.Modes;
-		Descriptor.Outputs = Resolved.Outputs;
-		for (const FCirrovaDefinitionParameterSchema& Schema : Resolved.Parameters)
-		{
-			if (Schema.Type != ECirrovaParameterValueType::Float)
+			FCirrovaModuleTypeDescriptor Descriptor;
+			Descriptor.TypeId = Resolved.TypeId;
+			Descriptor.GraphTypeId = Resolved.GraphTypeId;
+			Descriptor.ExecutionClass = Resolved.ExecutionClass;
+			Descriptor.Ports = Resolved.Ports;
+			Descriptor.Modes = Resolved.Modes;
+			Descriptor.Outputs = Resolved.Outputs;
+			for (const FCirrovaDefinitionParameterSchema& Schema : Resolved.Parameters)
 			{
-				// 描述符原生 schema 仅支持 Float；其他类型由 ValidateParameters 回调校验。
-				continue;
+				if (Schema.Type != ECirrovaParameterValueType::Float)
+				{
+					// 描述符原生 schema 仅支持 Float；其他类型由 ValidateParameters 回调校验。
+					continue;
+				}
+				FCirrovaParameterSchema Converted;
+				Converted.Name = Schema.Name;
+				Converted.Type = ECirrovaParameterType::Float;
+				Converted.DefaultValue = Schema.DefaultValue.GetNumeric(0.0f);
+				Converted.MinValue = Schema.MinValue.GetNumeric(0.0f);
+				Converted.MaxValue = Schema.MaxValue.GetNumeric(0.0f);
+				Converted.bExclusiveMin = Schema.bExclusiveMin;
+				Converted.bExclusiveMax = Schema.bExclusiveMax;
+				Converted.Unit = Schema.Unit;
+				Converted.Description = Schema.Description.ToString();
+				Descriptor.Parameters.Add(MoveTemp(Converted));
 			}
-			FCirrovaParameterSchema Converted;
-			Converted.Name = Schema.Name;
-			Converted.Type = ECirrovaParameterType::Float;
-			Converted.DefaultValue = Schema.DefaultValue.GetNumeric(0.0f);
-			Converted.MinValue = Schema.MinValue.GetNumeric(0.0f);
-			Converted.MaxValue = Schema.MaxValue.GetNumeric(0.0f);
-			Converted.bExclusiveMin = Schema.bExclusiveMin;
-			Converted.bExclusiveMax = Schema.bExclusiveMax;
-			Converted.Unit = Schema.Unit;
-			Converted.Description = Schema.Description.ToString();
-			Descriptor.Parameters.Add(MoveTemp(Converted));
+			return Descriptor;
 		}
-		OutDescriptor = MoveTemp(Descriptor);
-		return true;
-	};
-	Resolver.ValidateParameters = [this](
-		const FName TypeId,
-		const TMap<FName, FCirrovaParameterValue>& Parameters,
-		FString& OutError
-	) -> bool
+	}
+
+	CirrovaModuleGraph::FCirrovaModuleValidationResolver FCirrovaModuleCatalog::MakeValidationResolver() const
 	{
-		FCirrovaResolvedModuleDefinition Resolved;
-		if (!ResolveByTypeId(TypeId, Resolved, &OutError))
+		CirrovaModuleGraph::FCirrovaModuleValidationResolver Resolver;
+		Resolver.ResolveDescriptor = [this](
+			const FName TypeId,
+			FCirrovaModuleTypeDescriptor& OutDescriptor
+		) -> bool
 		{
-			return false;
+			FCirrovaResolvedModuleDefinition Resolved;
+			if (!ResolveByTypeId(TypeId, Resolved, nullptr))
+			{
+				return false;
+			}
+			OutDescriptor = MakeValidationDescriptor(Resolved);
+			return true;
+		};
+		Resolver.ValidateParameters = [this](
+			const FName TypeId,
+			const TMap<FName, FCirrovaParameterValue>& Parameters,
+			FString& OutError
+		) -> bool
+		{
+			FCirrovaResolvedModuleDefinition Resolved;
+			if (!ResolveByTypeId(TypeId, Resolved, &OutError))
+			{
+				return false;
+			}
+			return CirrovaModuleDefinitionValidation::ValidateParameterOverrides(Resolved.Parameters, Parameters, OutError);
+		};
+		return Resolver;
+	}
+
+	CirrovaModuleGraph::FCirrovaModuleValidationResolver FCirrovaModuleCatalog::MakeValidationResolver(
+		const TArray<FCirrovaModuleNodeOverride>& ModuleNodeOverrides) const
+	{
+		CirrovaModuleGraph::FCirrovaModuleValidationResolver Resolver = MakeValidationResolver();
+		if (ModuleNodeOverrides.IsEmpty()) { return Resolver; }
+
+		TMap<int64, FCirrovaModuleDefinitionRef> Overrides;
+		for (const FCirrovaModuleNodeOverride& Override : ModuleNodeOverrides)
+		{
+			if (Override.ModuleStableId > 0 && !Overrides.Contains(Override.ModuleStableId))
+			{
+				Overrides.Add(Override.ModuleStableId, Override.Definition);
+			}
 		}
-		return CirrovaModuleDefinitionValidation::ValidateParameterOverrides(Resolved.Parameters, Parameters, OutError);
-	};
-	return Resolver;
-}
+		Resolver.ResolveNodeDescriptor = [this, Overrides](
+			const int64 StableId,
+			const FName TypeId,
+			FCirrovaModuleTypeDescriptor& OutDescriptor) -> bool
+		{
+			FCirrovaModuleDefinitionRef Ref;
+			if (const FCirrovaModuleDefinitionRef* Found = Overrides.Find(StableId)) { Ref = *Found; }
+			FCirrovaResolvedModuleDefinition Resolved;
+			if (!ResolveEffectiveDefinition(Ref, TypeId, Resolved, nullptr)) { return false; }
+			OutDescriptor = MakeValidationDescriptor(Resolved);
+			return true;
+		};
+		Resolver.ValidateNodeParameters = [this, Overrides](
+			const int64 StableId,
+			const FName TypeId,
+			const TMap<FName, FCirrovaParameterValue>& Parameters,
+			FString& OutError) -> bool
+		{
+			FCirrovaModuleDefinitionRef Ref;
+			if (const FCirrovaModuleDefinitionRef* Found = Overrides.Find(StableId)) { Ref = *Found; }
+			FCirrovaResolvedModuleDefinition Resolved;
+			if (!ResolveEffectiveDefinition(Ref, TypeId, Resolved, &OutError)) { return false; }
+			return CirrovaModuleDefinitionValidation::ValidateParameterOverrides(
+				Resolved.Parameters, Parameters, OutError);
+		};
+		return Resolver;
+	}

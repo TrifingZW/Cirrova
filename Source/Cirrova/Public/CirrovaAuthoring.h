@@ -208,6 +208,12 @@ namespace CirrovaAuthoring
 		const FCirrovaModuleGraphDocument& Document
 	);
 
+	/** 校验模块图，并按节点级定义覆盖解析模块定义与参数。 */
+	CIRROVA_API FCirrovaModuleGraphValidationResult ValidateModuleGraphForHost(
+		const FCirrovaModuleGraphDocument& Document,
+		const TArray<FCirrovaModuleNodeOverride>& ModuleNodeOverrides
+	);
+
 	struct CIRROVA_API FCirrovaConnectionSuggestion
 	{
 		int64 SourceNodeId = 0;
@@ -225,6 +231,14 @@ namespace CirrovaAuthoring
 		const FCirrovaModuleGraphDocument& Document,
 		int64 SourceNodeId,
 		FName SourcePort
+	);
+
+	/** 通用端口 schema 连接建议，并按节点级定义覆盖解析端口与校验候选图。 */
+	CIRROVA_API TArray<FCirrovaConnectionSuggestion> SuggestModuleConnections(
+		const FCirrovaModuleGraphDocument& Document,
+		int64 SourceNodeId,
+		FName SourcePort,
+		const TArray<FCirrovaModuleNodeOverride>& ModuleNodeOverrides
 	);
 
 	/** 可序列化规范数据快照：与 UCirrovaVehicleDefinition 规范字段一一对应（不含 EditorData），不持有 UObject 或运行时指针。 */

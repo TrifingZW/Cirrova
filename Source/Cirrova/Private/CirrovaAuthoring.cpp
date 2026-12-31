@@ -281,13 +281,13 @@ namespace
 		}
 	}
 
-	bool ResolveSnapshotModuleDefinition(
-		const CirrovaAuthoring::FCirrovaAuthoringSnapshot& Snapshot,
+	bool ResolveModuleDefinitionWithOverrides(
+		const TArray<FCirrovaModuleNodeOverride>& ModuleNodeOverrides,
 		const FCirrovaGraphModule& Module,
 		FCirrovaResolvedModuleDefinition& OutResolved,
-		FString& OutError)
+		FString* OutError = nullptr)
 	{
-		const FCirrovaModuleNodeOverride* Override = Snapshot.ModuleNodeOverrides.FindByPredicate(
+		const FCirrovaModuleNodeOverride* Override = ModuleNodeOverrides.FindByPredicate(
 			[&Module](const FCirrovaModuleNodeOverride& Candidate)
 			{
 				return Candidate.ModuleStableId == Module.StableId;
@@ -296,8 +296,18 @@ namespace
 			&& (!Override->Definition.AssetPath.IsNull() || !Override->Definition.ClassPath.IsNull());
 		return bHasDefinitionRef
 			? FCirrovaModuleCatalog::Get().ResolveEffectiveDefinition(
-				Override->Definition, Module.TypeId, OutResolved, &OutError)
-			: FCirrovaModuleCatalog::Get().ResolveByTypeId(Module.TypeId, OutResolved, &OutError);
+				Override->Definition, Module.TypeId, OutResolved, OutError)
+			: FCirrovaModuleCatalog::Get().ResolveByTypeId(Module.TypeId, OutResolved, OutError);
+	}
+
+	bool ResolveSnapshotModuleDefinition(
+		const CirrovaAuthoring::FCirrovaAuthoringSnapshot& Snapshot,
+		const FCirrovaGraphModule& Module,
+		FCirrovaResolvedModuleDefinition& OutResolved,
+		FString& OutError)
+	{
+		return ResolveModuleDefinitionWithOverrides(
+			Snapshot.ModuleNodeOverrides, Module, OutResolved, &OutError);
 	}
 
 	FName GetEffectiveModuleRoleName(const FCirrovaGraphModule& Module, const FName SlotName)
@@ -1244,6 +1254,12 @@ namespace CirrovaAuthoring
 			return Descriptor;
 		}
 
+		CirrovaModuleGraph::FCirrovaModuleValidationResolver MakeValidationResolverWithOverrides(
+			const TArray<FCirrovaModuleNodeOverride>& ModuleNodeOverrides)
+		{
+			return FCirrovaModuleCatalog::Get().MakeValidationResolver(ModuleNodeOverrides);
+		}
+
 		bool ResolveAuthoringModuleMode(
 			const FCirrovaModuleTypeDescriptor& Descriptor,
 			const FCirrovaModuleGraphDocument& Document,
@@ -1327,6 +1343,14 @@ namespace CirrovaAuthoring
 		const FCirrovaModuleGraphDocument& Document
 	)
 	{
+		return ValidateModuleGraphForHost(Document, TArray<FCirrovaModuleNodeOverride>());
+	}
+
+	FCirrovaModuleGraphValidationResult ValidateModuleGraphForHost(
+		const FCirrovaModuleGraphDocument& Document,
+		const TArray<FCirrovaModuleNodeOverride>& ModuleNodeOverrides
+	)
+	{
 		FCirrovaModuleGraphValidationResult Result;
 		FString StructureError;
 		FName StructureCode;
@@ -1334,7 +1358,7 @@ namespace CirrovaAuthoring
 		int64 StructureEdgeId = 0;
 		FName StructurePort;
 		const CirrovaModuleGraph::FCirrovaModuleValidationResolver Resolver =
-			FCirrovaModuleCatalog::Get().MakeValidationResolver();
+			MakeValidationResolverWithOverrides(ModuleNodeOverrides);
 		if (!Document.ValidateWithDiagnostic(StructureError, &StructureCode, &StructureNodeId, &StructurePort, &StructureEdgeId, Resolver))
 		{
 			FCirrovaAuthoringDiagnostic Diagnostic = Diagnostics::MakeError(
@@ -1360,7 +1384,7 @@ namespace CirrovaAuthoring
 		for (const FCirrovaGraphModule& Module : Document.Modules)
 		{
 			FCirrovaResolvedModuleDefinition ResolvedDefinition;
-			if (!FCirrovaModuleCatalog::Get().ResolveByTypeId(Module.TypeId, ResolvedDefinition))
+			if (!ResolveModuleDefinitionWithOverrides(ModuleNodeOverrides, Module, ResolvedDefinition))
 			{
 				FCirrovaAuthoringDiagnostic Diagnostic = Diagnostics::MakeError(
 					FName(TEXT("Compile.ModuleDefinitionMissing")),
@@ -1401,7 +1425,7 @@ namespace CirrovaAuthoring
 			uint32 ClassMask = 0;
 			bool bResolvedMode = false;
 			FCirrovaResolvedModuleDefinition ResolvedDefinition;
-			if (FCirrovaModuleCatalog::Get().ResolveByTypeId(Module.TypeId, ResolvedDefinition))
+			if (ResolveModuleDefinitionWithOverrides(ModuleNodeOverrides, Module, ResolvedDefinition))
 			{
 				const FCirrovaModuleTypeDescriptor Descriptor = BuildDescriptorFromResolved(ResolvedDefinition);
 				bResolvedMode = ResolveAuthoringModuleMode(Descriptor, Document, Module, HostCapabilities, ModeId, ClassMask);
@@ -1428,6 +1452,17 @@ namespace CirrovaAuthoring
 		const FName SourcePort
 	)
 	{
+		return SuggestModuleConnections(
+			Document, SourceNodeId, SourcePort, TArray<FCirrovaModuleNodeOverride>());
+	}
+
+	TArray<FCirrovaConnectionSuggestion> SuggestModuleConnections(
+		const FCirrovaModuleGraphDocument& Document,
+		const int64 SourceNodeId,
+		const FName SourcePort,
+		const TArray<FCirrovaModuleNodeOverride>& ModuleNodeOverrides
+	)
+	{
 		TArray<FCirrovaConnectionSuggestion> Suggestions;
 		struct FSourceEndpoint
 		{
@@ -1450,7 +1485,7 @@ namespace CirrovaAuthoring
 			[SourceNodeId](const FCirrovaGraphModule& Module) { return Module.StableId == SourceNodeId; }))
 		{
 			FCirrovaResolvedModuleDefinition SourceResolved;
-			if (FCirrovaModuleCatalog::Get().ResolveByTypeId(SourceModule->TypeId, SourceResolved))
+			if (ResolveModuleDefinitionWithOverrides(ModuleNodeOverrides, *SourceModule, SourceResolved))
 			{
 				for (const FCirrovaPortSchema& Port : SourceResolved.Ports)
 				{
@@ -1480,7 +1515,7 @@ namespace CirrovaAuthoring
 		{
 			if (Module.StableId == SourceNodeId) { continue; }
 			FCirrovaResolvedModuleDefinition Resolved;
-			if (!FCirrovaModuleCatalog::Get().ResolveByTypeId(Module.TypeId, Resolved)) { continue; }
+			if (!ResolveModuleDefinitionWithOverrides(ModuleNodeOverrides, Module, Resolved)) { continue; }
 			const FCirrovaModuleTypeInfo ModuleInfo = BuildModuleTypeInfo(Resolved);
 			for (int32 PortIndex = 0; PortIndex < Resolved.Ports.Num(); ++PortIndex)
 			{
@@ -1508,7 +1543,8 @@ namespace CirrovaAuthoring
 					Edge.Source.Port = Endpoint.Port;
 					Edge.Target.NodeId = Module.StableId;
 					Edge.Target.Port = Port.Name;
-					const FCirrovaModuleGraphValidationResult Validation = ValidateModuleGraphForHost(Candidate);
+					const FCirrovaModuleGraphValidationResult Validation =
+						ValidateModuleGraphForHost(Candidate, ModuleNodeOverrides);
 					Suggestion.bValid = Validation.bValid;
 					Suggestion.Diagnostics = Validation.Diagnostics;
 					FString ResultText = Suggestion.bValid ? TEXT("可连接") : TEXT("冲突：");
@@ -1541,7 +1577,8 @@ namespace CirrovaAuthoring
 		const FCirrovaAuthoringSnapshot& Snapshot)
 	{
 		FCirrovaDefinitionEditorValidation Result;
-		Result.ModuleGraph = ValidateModuleGraphForHost(Snapshot.ModuleGraph);
+		Result.ModuleGraph = ValidateModuleGraphForHost(
+			Snapshot.ModuleGraph, Snapshot.ModuleNodeOverrides);
 		Result.Diagnostics.Append(Result.ModuleGraph.Diagnostics);
 		Result.ResolvedModes = Result.ModuleGraph.ResolvedModes;
 		ValidateSnapshotExtensions(Snapshot, Result.Diagnostics);
@@ -1597,7 +1634,7 @@ namespace CirrovaAuthoring
 			FString GraphJson;
 			FString GraphError;
 			const CirrovaModuleGraph::FCirrovaModuleValidationResolver GraphResolver =
-				FCirrovaModuleCatalog::Get().MakeValidationResolver();
+				MakeValidationResolverWithOverrides(Snapshot.ModuleNodeOverrides);
 			if (!Snapshot.ModuleGraph.ToJson(GraphJson, GraphError, &GraphResolver))
 			{
 				OutError = TEXT("module_graph: ") + GraphError;
@@ -1736,7 +1773,7 @@ namespace CirrovaAuthoring
 		{
 			TArray<FName> SchemaNames;
 			FCirrovaResolvedModuleDefinition Resolved;
-			if (FCirrovaModuleCatalog::Get().ResolveByTypeId(Module.TypeId, Resolved))
+			if (ResolveModuleDefinitionWithOverrides(OutSnapshot.ModuleNodeOverrides, Module, Resolved))
 			{
 				for (const FCirrovaDefinitionParameterSchema& Schema : Resolved.Parameters)
 				{
@@ -1908,7 +1945,8 @@ namespace CirrovaAuthoring
 	)
 	{
 		FString Text = FString::Printf(TEXT("采用修订：%d\n"), AdoptedRevision);
-		const FCirrovaModuleGraphValidationResult Validation = ValidateModuleGraphForHost(Snapshot.ModuleGraph);
+		const FCirrovaModuleGraphValidationResult Validation =
+			ValidateModuleGraphForHost(Snapshot.ModuleGraph, Snapshot.ModuleNodeOverrides);
 		Text += FString::Printf(TEXT("图校验：%s（预览编译修订：%llu）\n"),
 			Validation.bValid ? TEXT("通过") : TEXT("失败"), Validation.PreviewRevision);
 		TMap<int64, FString> ModeTexts;
@@ -1920,7 +1958,11 @@ namespace CirrovaAuthoring
 		}
 		for (const FCirrovaGraphModule& Module : Snapshot.ModuleGraph.Modules)
 		{
-			const FCirrovaModuleTypeInfo Info = BuildModuleTypeInfo(Module.TypeId);
+			FCirrovaResolvedModuleDefinition ModuleResolved;
+			const FCirrovaModuleTypeInfo Info = ResolveModuleDefinitionWithOverrides(
+				Snapshot.ModuleNodeOverrides, Module, ModuleResolved)
+				? BuildModuleTypeInfo(ModuleResolved)
+				: BuildModuleTypeInfo(Module.TypeId);
 			const FString* ModeText = ModeTexts.Find(Module.StableId);
 			Text += FString::Printf(TEXT("模块 %lld（%s）| 执行模式：%s\n"),
 				Module.StableId, *Module.TypeId.ToString(),
@@ -2023,7 +2065,7 @@ namespace CirrovaAuthoring
 
 	FCirrovaModuleGraphValidationResult FCirrovaAuthoringSession::ValidateGraph() const
 	{
-		return ValidateModuleGraphForHost(Snapshot.ModuleGraph);
+		return ValidateModuleGraphForHost(Snapshot.ModuleGraph, Snapshot.ModuleNodeOverrides);
 	}
 
 	FCirrovaDefinitionEditorValidation FCirrovaAuthoringSession::ValidateAll() const
@@ -2065,7 +2107,7 @@ namespace CirrovaAuthoring
 		FCirrovaModuleGraphValidationResult& OutValidation
 	) const
 	{
-		OutValidation = ValidateModuleGraphForHost(Candidate.ModuleGraph);
+		OutValidation = ValidateModuleGraphForHost(Candidate.ModuleGraph, Candidate.ModuleNodeOverrides);
 		TArray<FCirrovaAuthoringDiagnostic> ExtensionDiagnostics;
 		ValidateSnapshotExtensions(Candidate, ExtensionDiagnostics);
 		if (!ExtensionDiagnostics.IsEmpty())
@@ -2924,7 +2966,8 @@ namespace CirrovaAuthoring
 		const FName SourcePort
 	) const
 	{
-		return SuggestModuleConnections(Snapshot.ModuleGraph, SourceNodeId, SourcePort);
+		return SuggestModuleConnections(
+			Snapshot.ModuleGraph, SourceNodeId, SourcePort, Snapshot.ModuleNodeOverrides);
 	}
 
 	FCirrovaDiagnosticJumpTarget FCirrovaAuthoringSession::ResolveJumpTarget(const FCirrovaAuthoringDiagnostic& Diagnostic) const
@@ -3121,14 +3164,14 @@ namespace CirrovaAuthoring
 		};
 
 		AddCategory(TEXT("ModuleTypes"));
-		const CirrovaModuleGraph::FCirrovaModuleValidationResolver ParamResolver =
-			FCirrovaModuleCatalog::Get().MakeValidationResolver();
 		const FCirrovaAuthoringSnapshot& Snapshot = Input.Snapshot;
+		const CirrovaModuleGraph::FCirrovaModuleValidationResolver ParamResolver =
+			MakeValidationResolverWithOverrides(Snapshot.ModuleNodeOverrides);
 		for (const FCirrovaGraphModule& Module : Snapshot.ModuleGraph.Modules)
 		{
 			FString ParamError;
 			FCirrovaResolvedModuleDefinition Resolved;
-			if (!FCirrovaModuleCatalog::Get().ResolveByTypeId(Module.TypeId, Resolved))
+			if (!ResolveModuleDefinitionWithOverrides(Snapshot.ModuleNodeOverrides, Module, Resolved))
 			{
 				FCirrovaAuthoringDiagnostic Diagnostic = Diagnostics::MakeError(FName(TEXT("Cook.MissingModuleType")),
 					FString::Printf(TEXT("模块 %lld 引用的插件类型 %s 缺失或未注册。"),
@@ -3139,8 +3182,8 @@ namespace CirrovaAuthoring
 				Diagnostic.SuggestedAction = TEXT("启用提供该模块类型的插件/模块，或从模块图中替换/移除该模块");
 				AddDiag(MoveTemp(Diagnostic));
 			}
-			else if (ParamResolver.ValidateParameters.IsSet()
-				&& !ParamResolver.ValidateParameters(Module.TypeId, Module.Parameters, ParamError))
+			else if (ParamResolver.ValidateNodeParameters.IsSet()
+				&& !ParamResolver.ValidateNodeParameters(Module.StableId, Module.TypeId, Module.Parameters, ParamError))
 			{
 				FCirrovaAuthoringDiagnostic Diagnostic = Diagnostics::MakeError(FName(TEXT("Cook.ModuleParameterInvalid")),
 					FString::Printf(TEXT("模块 %lld（%s）参数非法：%s"),
@@ -3154,7 +3197,8 @@ namespace CirrovaAuthoring
 		}
 
 		AddCategory(TEXT("ModuleGraph"));
-		const FCirrovaModuleGraphValidationResult GraphValidation = ValidateModuleGraphForHost(Snapshot.ModuleGraph);
+		const FCirrovaModuleGraphValidationResult GraphValidation =
+			ValidateModuleGraphForHost(Snapshot.ModuleGraph, Snapshot.ModuleNodeOverrides);
 		if (!GraphValidation.bValid)
 		{
 			for (const FCirrovaAuthoringDiagnostic& Diagnostic : GraphValidation.Diagnostics)
@@ -3251,7 +3295,7 @@ namespace CirrovaAuthoring
 		FString GraphJson;
 		FString GraphJsonError;
 		const CirrovaModuleGraph::FCirrovaModuleValidationResolver GraphResolver =
-			FCirrovaModuleCatalog::Get().MakeValidationResolver();
+			MakeValidationResolverWithOverrides(Snapshot.ModuleNodeOverrides);
 		if (Snapshot.ModuleGraph.ToJson(GraphJson, GraphJsonError, &GraphResolver))
 		{
 			TArray<FCirrovaAuthoringDiagnostic> ScanDiagnostics;

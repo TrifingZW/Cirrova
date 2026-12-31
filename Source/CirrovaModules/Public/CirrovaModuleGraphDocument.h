@@ -20,6 +20,10 @@ namespace CirrovaModuleGraph
 	{
 		TFunction<bool(FName TypeId, FCirrovaModuleTypeDescriptor& OutDescriptor)> ResolveDescriptor;
 		TFunction<bool(FName TypeId, const TMap<FName, FCirrovaParameterValue>& Parameters, FString& OutError)> ValidateParameters;
+		/** 可选：按模块节点解析描述符（节点级定义覆盖）；设置后优先于 ResolveDescriptor。 */
+		TFunction<bool(int64 StableId, FName TypeId, FCirrovaModuleTypeDescriptor& OutDescriptor)> ResolveNodeDescriptor;
+		/** 可选：按模块节点校验参数（节点级定义覆盖）；设置后优先于 ValidateParameters。 */
+		TFunction<bool(int64 StableId, FName TypeId, const TMap<FName, FCirrovaParameterValue>& Parameters, FString& OutError)> ValidateNodeParameters;
 	};
 }
 

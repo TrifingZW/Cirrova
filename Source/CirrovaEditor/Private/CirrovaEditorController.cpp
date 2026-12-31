@@ -705,7 +705,8 @@ TArray<CirrovaAuthoring::FCirrovaConnectionSuggestion> FCirrovaEditorController:
 	{
 		return Edge.StableId == ExcludedEdgeId;
 	});
-	return CirrovaAuthoring::SuggestModuleConnections(Candidate, SourceNodeId, SourcePort);
+	return CirrovaAuthoring::SuggestModuleConnections(
+		Candidate, SourceNodeId, SourcePort, GetSnapshot().ModuleNodeOverrides);
 }
 
 bool FCirrovaEditorController::SetSourceChannel(const int64 SourceId, const FName Channel)

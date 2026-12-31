@@ -167,8 +167,10 @@ bool FCirrovaModuleGraphDocument::ValidateWithDiagnostic(
 		}
 		FCirrovaModuleTypeDescriptor TypeDescriptor;
 		const bool bResolved = IsNameText(Module.TypeId.ToString())
-			&& Resolver.ResolveDescriptor.IsSet()
-			&& Resolver.ResolveDescriptor(Module.TypeId, TypeDescriptor);
+			&& (Resolver.ResolveNodeDescriptor.IsSet()
+				? Resolver.ResolveNodeDescriptor(Module.StableId, Module.TypeId, TypeDescriptor)
+				: (Resolver.ResolveDescriptor.IsSet()
+					&& Resolver.ResolveDescriptor(Module.TypeId, TypeDescriptor)));
 		if (!bResolved)
 		{
 			return FailAt(TEXT("Graph.ModuleInvalid"),
@@ -190,10 +192,13 @@ bool FCirrovaModuleGraphDocument::ValidateWithDiagnostic(
 					Module.StableId, Pair.Key, 0);
 			}
 		}
-		if (Resolver.ValidateParameters.IsSet())
+		if (Resolver.ValidateNodeParameters.IsSet() || Resolver.ValidateParameters.IsSet())
 		{
 			FString ParameterError;
-			if (!Resolver.ValidateParameters(Module.TypeId, Module.Parameters, ParameterError))
+			const bool bParametersValid = Resolver.ValidateNodeParameters.IsSet()
+				? Resolver.ValidateNodeParameters(Module.StableId, Module.TypeId, Module.Parameters, ParameterError)
+				: Resolver.ValidateParameters(Module.TypeId, Module.Parameters, ParameterError);
+			if (!bParametersValid)
 			{
 				return FailAt(TEXT("Graph.ParameterInvalid"),
 					FString::Printf(TEXT("Module %lld: %s"), Module.StableId, *ParameterError),

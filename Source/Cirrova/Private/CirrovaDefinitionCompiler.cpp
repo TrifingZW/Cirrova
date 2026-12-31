@@ -430,6 +430,7 @@ namespace
 			MixString(Override.ReplacementClassPath.ToString());
 			MixString(Override.ConfigJson);
 			MixInt32(Override.OrderDelta);
+			MixBool(Override.bOverrideEnabled);
 			MixBool(Override.bEnabledOverride);
 			MixBool(Override.bAddIfMissing);
 		}
@@ -438,6 +439,7 @@ namespace
 		{
 			MixName(Override.RuleId);
 			MixBool(Override.bRemoved);
+			MixBool(Override.bOverrideEnabled);
 			MixBool(Override.bEnabledOverride);
 			MixBool(Override.bOverrideSourceKey);
 			MixName(Override.SourceKeyOverride);
@@ -606,12 +608,14 @@ namespace
 			MixFloat(Axle.LeftRightSplit);
 		}
 
-		void MixModuleGraph(const FCirrovaModuleGraphDocument& Graph)
+		void MixModuleGraph(
+			const FCirrovaModuleGraphDocument& Graph,
+			const TArray<FCirrovaModuleNodeOverride>& Overrides)
 		{
 			FString Json;
 			FString Error;
 			const CirrovaModuleGraph::FCirrovaModuleValidationResolver Resolver =
-				FCirrovaModuleCatalog::Get().MakeValidationResolver();
+				FCirrovaModuleCatalog::Get().MakeValidationResolver(Overrides);
 			if (Graph.ToJson(Json, Error, &Resolver))
 			{
 				MixByte(1);
@@ -770,7 +774,7 @@ namespace
 				Hasher.MixPresentationOverride(PresentationOverride);
 			}
 		}
-		Hasher.MixModuleGraph(Compiled.ModuleGraph);
+		Hasher.MixModuleGraph(Compiled.ModuleGraph, Compiled.ModuleNodeOverrides);
 		return Hasher.State;
 	}
 
@@ -2029,7 +2033,7 @@ bool FCirrovaDefinitionCompiler::ValidateStatic(
 			&NodeId,
 			&Port,
 			&EdgeId,
-			FCirrovaModuleCatalog::Get().MakeValidationResolver()))
+			FCirrovaModuleCatalog::Get().MakeValidationResolver(Definition->ModuleNodeOverrides)))
 		{
 			const FString Actual = Error.IsEmpty()
 				? FString(TEXT("module graph validation failed"))
