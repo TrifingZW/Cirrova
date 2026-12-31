@@ -1066,7 +1066,7 @@ void UCirrovaVehicleComponent::RebuildEffectiveBehaviorTemplates()
 				if (!Override.ReplacementClassPath.IsNull()) { Entry.BehaviorClass = Override.ReplacementClassPath; }
 				if (!Override.ConfigJson.IsEmpty()) { Entry.ConfigJson = Override.ConfigJson; }
 				Entry.Order += Override.OrderDelta;
-				Entry.bEnabled = Override.bEnabledOverride;
+				if (Override.bOverrideEnabled) { Entry.bEnabled = Override.bEnabledOverride; }
 				continue;
 			}
 			if (Override.bRemoved || !Override.bAddIfMissing || Override.ReplacementClassPath.IsNull())
@@ -1077,7 +1077,7 @@ void UCirrovaVehicleComponent::RebuildEffectiveBehaviorTemplates()
 			Entry.Key = Key;
 			Entry.BehaviorClass = Override.ReplacementClassPath;
 			Entry.Order = Override.OrderDelta;
-			Entry.bEnabled = Override.bEnabledOverride;
+			Entry.bEnabled = Override.bOverrideEnabled ? Override.bEnabledOverride : true;
 			Entry.bRequiresPhysicsModule = true;
 			Entry.ConfigJson = Override.ConfigJson;
 			EntryIndices.Add(Key, Entries.Add(MoveTemp(Entry)));

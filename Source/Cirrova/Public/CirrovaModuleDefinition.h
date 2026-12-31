@@ -382,6 +382,9 @@ struct CIRROVA_API FCirrovaModuleBehaviorOverride
 	int32 OrderDelta = 0;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "模块定义|覆盖")
+	bool bOverrideEnabled = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "模块定义|覆盖")
 	bool bEnabledOverride = true;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "模块定义|覆盖")
@@ -399,6 +402,9 @@ struct CIRROVA_API FCirrovaPresentationRuleOverride
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "模块定义|覆盖")
 	bool bRemoved = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "模块定义|覆盖")
+	bool bOverrideEnabled = false;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "模块定义|覆盖")
 	bool bEnabledOverride = true;
