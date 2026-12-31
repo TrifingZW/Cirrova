@@ -124,8 +124,8 @@ FCirrovaEditorController → FCirrovaAuthoringSession → 事务 → ApplySnapsh
 
 - 单文件编译与完整构建（`CirrovaExampleEditor Win64 Development`）：通过。
 - `CirrovaEditorAssetSelfTest` Commandlet：120 PASS / 0 FAIL。
-- 编辑器与作者相关自动化场景 `T153`–`T164`：12/12 通过。
-- 全量自动化场景 `-CirrovaTest=ALL`：155/155 通过。
+- 编辑器与作者相关自动化场景 `T153`–`T166`：14/14 通过。
+- 全量自动化场景 `-CirrovaTest=ALL`：157/157 通过。
 - 编辑器走查（空资产生成默认四轮图、拖入模块与输入源、连线/替换/断开、双向端口连接、节点级定义覆盖显示、框选多选、拖动节点、复制粘贴、撤销重做、诊断跳转、检查器联动、节点禁用、右键菜单与原生创建菜单、保存重开后的位置与视图恢复）仍需在真实编辑器中人工执行。
 
 ## 八、风险与缓解

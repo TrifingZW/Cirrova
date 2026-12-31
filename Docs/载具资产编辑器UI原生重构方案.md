@@ -153,8 +153,8 @@
 
 - 完整构建 `CirrovaExampleEditor Win64 Development`：通过。
 - `CirrovaEditorAssetSelfTest` Commandlet：120 PASS / 0 FAIL。
-- 编辑器与作者相关自动化场景 `T153`–`T164`：12/12 通过。
-- 全量自动化场景 `-CirrovaTest=ALL`：155/155 通过。
+- 编辑器与作者相关自动化场景 `T153`–`T166`：14/14 通过。
+- 全量自动化场景 `-CirrovaTest=ALL`：157/157 通过。
 - 真实编辑器走查（空资产引导与生成默认图命令、节点库与输入契约拖放、连线替换/断开、检查器原生 Details 编辑、编译结果跳转与工具栏编译状态、保存重开后的位置与视图恢复）仍需人工执行。
 
 ## 八、风险与缓解
