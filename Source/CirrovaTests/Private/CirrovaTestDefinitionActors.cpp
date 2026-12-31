@@ -5,6 +5,33 @@
 #include "PhysicsEngine/BodyInstance.h"
 #include "UObject/Package.h"
 
+UTestOverrideModuleDefinition::UTestOverrideModuleDefinition()
+{
+	TypeId = FName(TEXT("T166Module"));
+	DisplayName = FText::FromString(TEXT("T166 覆盖定义"));
+	Description = FText::FromString(TEXT("T166 节点级定义覆盖测试用定义"));
+	Category = ECirrovaModuleCategory::GameplayDevice;
+	ExecutionClass = ECirrovaModuleExecutionClass::Effector;
+	GraphTypeId = 991166;
+	ExecutorId = NAME_None;
+	TopologyBinding.bCreatesTopologyNode = true;
+	TopologyBinding.NodeKind = FName(TEXT("T166Node"));
+
+	FCirrovaModulePortDefinition& Trigger = Ports.AddDefaulted_GetRef();
+	Trigger.Name = FName(TEXT("Trigger"));
+	Trigger.Domain = ECirrovaModulePortDomain::SignalScalar;
+	Trigger.Direction = ECirrovaModulePortDirection::Input;
+	Trigger.MaxConnections = 1;
+
+	FCirrovaDefinitionParameterSchema Gain;
+	Gain.Name = FName(TEXT("Gain"));
+	Gain.Type = ECirrovaParameterValueType::Float;
+	Gain.DefaultValue = FCirrovaParameterValue::MakeFloat(1.0f);
+	Gain.MinValue = FCirrovaParameterValue::MakeFloat(0.0f);
+	Gain.MaxValue = FCirrovaParameterValue::MakeFloat(10.0f);
+	Parameters.Add(MoveTemp(Gain));
+}
+
 namespace
 {
 	constexpr float MinDefinitionActorMassKg = 1.0f;

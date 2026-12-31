@@ -1168,11 +1168,352 @@ namespace
 	};
 
 #pragma endregion
+
+#pragma region T165 Topology Node to Effector Module Shaft Wiring
+
+	class FT165TopologyToEffectorScenario final : public FCirrovaTestScenario
+	{
+	public:
+		FT165TopologyToEffectorScenario() : FCirrovaTestScenario(TEXT("T165"), 25.0f) {}
+
+		~FT165TopologyToEffectorScenario() override
+		{
+			DestroyOwnedActor();
+		}
+
+	private:
+		enum class EPhase : uint8
+		{
+			WaitReady,
+			Drive,
+		};
+
+		static constexpr int64 PropellerStableId = 5001;
+		static constexpr int64 EngineStableId = 1001;
+		static constexpr uint32 EffectorBit =
+			1u << static_cast<uint32>(CirrovaContainer::EExecutionClass::Effector);
+		static constexpr uint32 DrivetrainBit =
+			1u << static_cast<uint32>(CirrovaContainer::EExecutionClass::Drivetrain1D);
+
+		TStrongObjectPtr<UCirrovaVehicleDefinition> VehicleDefinition;
+		TWeakObjectPtr<ACirrovaTestDefinitionActorA> OwnedActor;
+		EPhase Phase = EPhase::WaitReady;
+		float PhaseStartElapsed = 0.0f;
+
+		ACirrovaTestDefinitionActorA* GetActor() const
+		{
+			return OwnedActor.Get();
+		}
+
+		UCirrovaVehicleComponent* GetComponent() const
+		{
+			ACirrovaTestDefinitionActorA* Actor = GetActor();
+			return IsValid(Actor) ? Actor->GetVehicleComponent() : nullptr;
+		}
+
+		void DestroyOwnedActor()
+		{
+			if (ACirrovaTestDefinitionActorA* Actor = GetActor())
+			{
+				if (IsValid(Actor)) { Actor->Destroy(); }
+			}
+			OwnedActor.Reset();
+		}
+
+		void FailAndCleanup(const FString& Reason)
+		{
+			DestroyOwnedActor();
+			if (IsFinished()) { return; }
+			Fail(Reason);
+		}
+
+		void CompleteAndCleanup(const FString& Summary)
+		{
+			DestroyOwnedActor();
+			if (IsFinished()) { return; }
+			Complete(Summary);
+		}
+
+		static void AddGraphEdge(
+			FCirrovaGraphEdge& Edge,
+			const int64 StableId,
+			const int64 SourceNodeId,
+			const FName SourcePort,
+			const int64 TargetNodeId,
+			const FName TargetPort
+		)
+		{
+			Edge.StableId = StableId;
+			Edge.Source.NodeId = SourceNodeId;
+			Edge.Source.Port = SourcePort;
+			Edge.Target.NodeId = TargetNodeId;
+			Edge.Target.Port = TargetPort;
+		}
+
+		void BuildDefinition()
+		{
+			VehicleDefinition = TStrongObjectPtr<UCirrovaVehicleDefinition>(
+				CirrovaTestDefinition::CreateDefaultDefinition(GetTransientPackage()));
+			if (!VehicleDefinition.IsValid())
+			{
+				FailAndCleanup(TEXT("T165 默认定义资产创建失败"));
+				return;
+			}
+			UCirrovaVehicleDefinition* Definition = VehicleDefinition.Get();
+			FCirrovaModuleGraphDocument& Graph = Definition->ModuleGraph;
+			Graph = FCirrovaModuleGraphDocument();
+			Graph.AssemblyId = 16501;
+
+			{
+				FCirrovaGraphSource& Throttle = Graph.Sources.AddDefaulted_GetRef();
+				Throttle.StableId = 101;
+				Throttle.Channel = FName(TEXT("Throttle"));
+				FCirrovaGraphSource& Brake = Graph.Sources.AddDefaulted_GetRef();
+				Brake.StableId = 102;
+				Brake.Channel = FName(TEXT("Brake"));
+			}
+			{
+				FCirrovaGraphModule& Chassis = Graph.Modules.AddDefaulted_GetRef();
+				Chassis.StableId = 1;
+				Chassis.TypeId = FName(TEXT("Chassis"));
+				FCirrovaModuleRoleBinding& ChassisRole = Chassis.RoleBindings.AddDefaulted_GetRef();
+				ChassisRole.SlotName = FName(TEXT("Chassis"));
+				ChassisRole.RoleName = FName(TEXT("Chassis"));
+
+				FCirrovaGraphModule& Engine = Graph.Modules.AddDefaulted_GetRef();
+				Engine.StableId = EngineStableId;
+				Engine.TypeId = FName(TEXT("Engine"));
+				Engine.Parameters.Add(FName(TEXT("EngineMaxTorque")), FCirrovaParameterValue::MakeFloat(300.0f));
+				Engine.Parameters.Add(FName(TEXT("EngineMaxAngularVelocity")), FCirrovaParameterValue::MakeFloat(300.0f));
+				Engine.Parameters.Add(FName(TEXT("EngineInertia")), FCirrovaParameterValue::MakeFloat(0.25f));
+
+				FCirrovaGraphModule& Axle = Graph.Modules.AddDefaulted_GetRef();
+				Axle.StableId = 2001;
+				Axle.TypeId = FName(TEXT("Axle"));
+				Axle.Parameters.Add(FName(TEXT("Inertia")), FCirrovaParameterValue::MakeFloat(0.05f));
+				FCirrovaModuleRoleBinding& AxleRole = Axle.RoleBindings.AddDefaulted_GetRef();
+				AxleRole.SlotName = FName(TEXT("Shaft"));
+				AxleRole.RoleName = FName(TEXT("Axle"));
+
+				const TCHAR* WheelRoles[4] = { TEXT("FrontLeft"), TEXT("FrontRight"), TEXT("RearLeft"), TEXT("RearRight") };
+				const FVector WheelLocations[4] = {
+					FVector(140.0f, -80.0f, 0.0f),
+					FVector(140.0f, 80.0f, 0.0f),
+					FVector(-140.0f, -80.0f, 0.0f),
+					FVector(-140.0f, 80.0f, 0.0f)
+				};
+				for (int32 WheelIndex = 0; WheelIndex < 4; ++WheelIndex)
+				{
+					FCirrovaGraphModule& Wheel = Graph.Modules.AddDefaulted_GetRef();
+					Wheel.StableId = 3001 + WheelIndex;
+					Wheel.TypeId = FName(TEXT("Wheel"));
+					Wheel.LocalTransform = FTransform(FRotator::ZeroRotator, WheelLocations[WheelIndex]);
+					FCirrovaModuleRoleBinding& WheelRole = Wheel.RoleBindings.AddDefaulted_GetRef();
+					WheelRole.SlotName = FName(TEXT("Wheel"));
+					WheelRole.RoleName = FName(WheelRoles[WheelIndex]);
+					if (WheelIndex < 2)
+					{
+						Wheel.Parameters.Add(FName(TEXT("Steerable")), FCirrovaParameterValue::MakeBool(true));
+					}
+				}
+
+				FCirrovaGraphModule& Propeller = Graph.Modules.AddDefaulted_GetRef();
+				Propeller.StableId = PropellerStableId;
+				Propeller.TypeId = FName(TEXT("Propeller"));
+				Propeller.LocalTransform = FTransform::Identity;
+				Propeller.Parameters.Add(FName(TEXT("MaxThrustN")), FCirrovaParameterValue::MakeFloat(200.0f));
+				Propeller.Parameters.Add(FName(TEXT("ReferenceOmegaRadPerSec")), FCirrovaParameterValue::MakeFloat(100.0f));
+				Propeller.Parameters.Add(FName(TEXT("LoadTorqueCoefficient")), FCirrovaParameterValue::MakeFloat(0.01f));
+				Propeller.Parameters.Add(FName(TEXT("ThrustN")), FCirrovaParameterValue::MakeFloat(0.0f));
+			}
+			{
+				int64 EdgeId = 16501;
+				AddGraphEdge(Graph.Edges.AddDefaulted_GetRef(), EdgeId++, 1, FName(TEXT("Body")), EngineStableId, FName(TEXT("Mount")));
+				AddGraphEdge(Graph.Edges.AddDefaulted_GetRef(), EdgeId++, 1, FName(TEXT("Body")), 2001, FName(TEXT("Mount")));
+				for (int32 WheelIndex = 0; WheelIndex < 4; ++WheelIndex)
+				{
+					AddGraphEdge(Graph.Edges.AddDefaulted_GetRef(), EdgeId++, 1, FName(TEXT("Body")), 3001 + WheelIndex, FName(TEXT("Mount")));
+				}
+				AddGraphEdge(Graph.Edges.AddDefaulted_GetRef(), EdgeId++, EngineStableId, FName(TEXT("Shaft")), 2001, FName(TEXT("In")));
+				for (int32 WheelIndex = 0; WheelIndex < 4; ++WheelIndex)
+				{
+					AddGraphEdge(Graph.Edges.AddDefaulted_GetRef(), EdgeId++, 2001, FName(TEXT("Out")), 3001 + WheelIndex, FName(TEXT("Shaft")));
+				}
+				AddGraphEdge(Graph.Edges.AddDefaulted_GetRef(), EdgeId++, 101, CirrovaModuleGraph::SourcePort, EngineStableId, FName(TEXT("Throttle")));
+				for (int32 WheelIndex = 0; WheelIndex < 4; ++WheelIndex)
+				{
+					AddGraphEdge(Graph.Edges.AddDefaulted_GetRef(), EdgeId++, 102, CirrovaModuleGraph::SourcePort, 3001 + WheelIndex, FName(TEXT("Brake")));
+				}
+				AddGraphEdge(Graph.Edges.AddDefaulted_GetRef(), EdgeId++, EngineStableId, FName(TEXT("Shaft")), PropellerStableId, FName(TEXT("Shaft")));
+			}
+			Definition->InputContract = {
+				MakeContractEntry(FName(TEXT("Throttle")), ECirrovaInputContractValueType::Float, 0.0f, 1.0f, 0.0f),
+				MakeContractEntry(FName(TEXT("Brake")), ECirrovaInputContractValueType::Float, 0.0f, 1.0f, 0.0f),
+			};
+
+			const CirrovaAuthoring::FCirrovaAuthoringSnapshot Snapshot =
+				CirrovaAuthoring::CaptureDefinitionSnapshot(Definition);
+			const CirrovaAuthoring::FCirrovaDefinitionEditorValidation EditorValidation =
+				CirrovaAuthoring::ValidateDefinitionForEditor(Snapshot);
+			AddCheck(
+				!EditorValidation.HasErrors(),
+				TEXT("T165 模块化拓扑定义编辑器校验失败：")
+					+ FirstAuthoringErrorText(EditorValidation.Diagnostics));
+		}
+
+		void OnBegin(FCirrovaTestHarness& Harness) override
+		{
+			BuildDefinition();
+			if (IsFinished()) { return; }
+
+			UWorld* World = Harness.GetWorld();
+			if (!World)
+			{
+				FailAndCleanup(TEXT("T165 缺少测试世界"));
+				return;
+			}
+			const FTransform Ground = Harness.MakeFlatGround(Harness.GetTestOrigin(), 300.0f);
+			if (!Harness.SpawnGround(Ground))
+			{
+				FailAndCleanup(TEXT("T165 地面创建失败"));
+				return;
+			}
+			const FCirrovaTestDefinitionActorSetup Setup = MakeActorSetup(VehicleDefinition.Get());
+			const FTransform VehicleTransform = Harness.MakeVehicleOnGround(Ground, 0.02f);
+			ACirrovaTestDefinitionActorA* Actor = SpawnDefinitionActor(World, VehicleTransform, Setup);
+			if (!Actor)
+			{
+				FailAndCleanup(TEXT("T165 定义夹具 Actor 创建失败"));
+				return;
+			}
+			OwnedActor = Actor;
+			UCirrovaVehicleComponent* Component = Actor->GetVehicleComponent();
+			if (!IsValid(Component))
+			{
+				FailAndCleanup(TEXT("T165 夹具组件缺失"));
+				return;
+			}
+			TArray<FCirrovaDefinitionDiagnostic> ApplyDiags;
+			if (!Component->TryApplyVehicleDefinition(VehicleDefinition.Get(), ApplyDiags)
+				|| CountDefinitionErrors(ApplyDiags) > 0)
+			{
+				FailAndCleanup(TEXT("T165 定义应用失败：") + FirstDefinitionErrorText(ApplyDiags));
+				return;
+			}
+			Actor->KeepAwake();
+			Phase = EPhase::WaitReady;
+			PhaseStartElapsed = Elapsed;
+		}
+
+		void OnTick(FCirrovaTestHarness& Harness, float) override
+		{
+			if (IsFinished()) { return; }
+			ACirrovaTestDefinitionActorA* Actor = GetActor();
+			UCirrovaVehicleComponent* Component = GetComponent();
+			if (!IsValid(Actor) || !IsValid(Component))
+			{
+				FailAndCleanup(TEXT("T165 测试夹具 Actor 或组件丢失"));
+				return;
+			}
+			const float PhaseTime = Elapsed - PhaseStartElapsed;
+
+			if (Phase == EPhase::WaitReady)
+			{
+				Actor->KeepAwake();
+				if (Component->GetWheelStableId(0) == -1
+					|| Component->GetAppliedModuleRevision() <= 0
+					|| Component->GetConfirmedModuleRevision() <= 0
+					|| Harness.GetRegisteredVehicleCount() < 1)
+				{
+					if (PhaseTime > 12.0f)
+					{
+						FailAndCleanup(FString::Printf(
+							TEXT("T165 物理布局或模块修订未就绪（wheel=%d applied=%lld confirmed=%lld registered=%d）"),
+							Component->GetWheelStableId(0),
+							static_cast<long long>(Component->GetAppliedModuleRevision()),
+							static_cast<long long>(Component->GetConfirmedModuleRevision()),
+							Harness.GetRegisteredVehicleCount()));
+					}
+					return;
+				}
+				AddCheck(
+					CountTopologyErrors(Component->GetTopologyDiagnostics()) == 0,
+					TEXT("T165 初始拓扑诊断存在 Error"));
+				AddCheck(
+					CountDefinitionErrors(Component->GetDefinitionDiagnostics()) == 0,
+					TEXT("T165 初始定义诊断存在 Error"));
+				uint32 ModeId = 0;
+				uint32 ClassMask = 0;
+				const bool bModeFound = Component->GetModuleExecutionMode(
+					PropellerStableId, ModeId, ClassMask);
+				AddCheck(
+					bModeFound && ModeId == 1 && ClassMask == (DrivetrainBit | EffectorBit),
+					FString::Printf(
+						TEXT("T165 螺旋桨未解析为轴驱动模式：found=%d mode=%u mask=%u"),
+						bModeFound ? 1 : 0,
+						ModeId,
+						ClassMask));
+				AddMetric(TEXT("t165_propeller_mode"), static_cast<double>(ModeId));
+				AddMetric(TEXT("t165_propeller_class_mask"), static_cast<double>(ClassMask));
+				Actor->SetInputs(1.0f, 0.0f, 0.0f, 1);
+				Phase = EPhase::Drive;
+				PhaseStartElapsed = Elapsed;
+				return;
+			}
+
+			if (Phase == EPhase::Drive)
+			{
+				Actor->KeepAwake();
+				Actor->SetInputs(1.0f, 0.0f, 0.0f, 1);
+				if (PhaseTime < 1.0f) { return; }
+				FCirrovaModuleOutputValue Omega;
+				FCirrovaModuleOutputValue Angle;
+				FCirrovaModuleOutputValue Thrust;
+				const bool bOmegaOk = Component->TryGetModuleOutputValue(
+					PropellerStableId, FName(TEXT("ShaftOmegaRadPerSec")), Omega);
+				const bool bAngleOk = Component->TryGetModuleOutputValue(
+					PropellerStableId, FName(TEXT("CumulativeAngleRad")), Angle);
+				const bool bThrustOk = Component->TryGetModuleOutputValue(
+					PropellerStableId, FName(TEXT("ThrustN")), Thrust);
+				AddCheck(
+					bOmegaOk && Omega.bValid && FMath::IsFinite(Omega.Value) && FMath::Abs(Omega.Value) > 1.0f,
+					FString::Printf(
+						TEXT("T165 拓扑轴驱动螺旋桨角速度无效：ok=%d valid=%d omega=%.3f"),
+						bOmegaOk ? 1 : 0,
+						Omega.bValid ? 1 : 0,
+						Omega.Value));
+				AddCheck(
+					bAngleOk && Angle.bValid && FMath::IsFinite(Angle.Value) && FMath::Abs(Angle.Value) > 0.1f,
+					FString::Printf(
+						TEXT("T165 拓扑轴驱动螺旋桨累计角度未增长：ok=%d valid=%d angle=%.3f"),
+						bAngleOk ? 1 : 0,
+						Angle.bValid ? 1 : 0,
+						Angle.Value));
+				AddCheck(
+					bThrustOk && Thrust.bValid && FMath::IsFinite(Thrust.Value) && Thrust.Value > 0.0f,
+					FString::Printf(
+						TEXT("T165 拓扑轴驱动螺旋桨推力未产生：ok=%d valid=%d thrust=%.3f"),
+						bThrustOk ? 1 : 0,
+						Thrust.bValid ? 1 : 0,
+						Thrust.Value));
+				AddMetric(TEXT("t165_propeller_omega"), Omega.Value);
+				AddMetric(TEXT("t165_propeller_angle"), Angle.Value);
+				AddMetric(TEXT("t165_propeller_thrust"), Thrust.Value);
+				AddCheck(
+					CountTopologyErrors(Component->GetTopologyDiagnostics()) == 0,
+					TEXT("T165 驱动阶段拓扑诊断存在 Error"));
+				CompleteAndCleanup(TEXT("T165 拓扑节点到效应器模块轴连接验证通过"));
+			}
+		}
+	};
+
+#pragma endregion
 }
 
 TUniquePtr<FCirrovaTestScenario> CirrovaTest::CreatePhase4Scenario(const FString& Name)
 {
 	if (Name == TEXT("T159")) { return MakeUnique<FT159SnapshotAndStaticValidationScenario>(); }
 	if (Name == TEXT("T160")) { return MakeUnique<FT160DualEngineModularTopologyScenario>(); }
+	if (Name == TEXT("T165")) { return MakeUnique<FT165TopologyToEffectorScenario>(); }
 	return nullptr;
 }

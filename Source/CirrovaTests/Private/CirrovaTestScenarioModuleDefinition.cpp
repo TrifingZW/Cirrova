@@ -900,6 +900,7 @@ namespace
 				FCirrovaModuleBehaviorOverride& BehaviorOverride =
 					NodeOverride.BehaviorOverrides.AddDefaulted_GetRef();
 				BehaviorOverride.BehaviorId = BehaviorT155Default;
+				BehaviorOverride.bOverrideEnabled = true;
 				BehaviorOverride.bEnabledOverride = false;
 				BehaviorOverride.ConfigJson = TEXT("{\"Tag\":\"T155Config\"}");
 			}
@@ -1024,6 +1025,7 @@ namespace
 					for (FCirrovaModuleBehaviorOverride& BehaviorOverride : NodeOverride.BehaviorOverrides)
 					{
 						if (BehaviorOverride.BehaviorId != BehaviorT155Default) { continue; }
+						BehaviorOverride.bOverrideEnabled = true;
 						BehaviorOverride.bEnabledOverride = true;
 						bOverrideMutated = true;
 					}
@@ -1299,6 +1301,7 @@ namespace
 				FCirrovaModuleBehaviorOverride& BehaviorOverride =
 					NodeOverride.BehaviorOverrides.AddDefaulted_GetRef();
 				BehaviorOverride.BehaviorId = FName(TEXT("T156Override"));
+				BehaviorOverride.bOverrideEnabled = true;
 				BehaviorOverride.bEnabledOverride = false;
 			}
 
@@ -2187,6 +2190,7 @@ namespace
 
 			FCirrovaModuleBehaviorOverride BehaviorOverride;
 			BehaviorOverride.BehaviorId = FName(TEXT("M"));
+			BehaviorOverride.bOverrideEnabled = true;
 			BehaviorOverride.bEnabledOverride = false;
 			AddCheck(
 				Session.SetModuleBehaviorOverride(1580, BehaviorOverride),
@@ -2224,6 +2228,7 @@ namespace
 
 			FCirrovaPresentationRuleOverride PresentationOverride;
 			PresentationOverride.RuleId = FName(TEXT("R"));
+			PresentationOverride.bOverrideEnabled = true;
 			PresentationOverride.bEnabledOverride = true;
 			PresentationOverride.bOverrideSourceKey = true;
 			PresentationOverride.SourceKeyOverride = FName(TEXT("X"));
@@ -2455,6 +2460,205 @@ namespace
 	};
 
 #pragma endregion
+
+#pragma region T166 Node Definition Override in Authoring Validation and Suggestions
+
+	class FT166NodeDefinitionOverrideScenario final : public FCirrovaTestScenario
+	{
+	public:
+		FT166NodeDefinitionOverrideScenario() : FCirrovaTestScenario(TEXT("T166"), 10.0f) {}
+
+	private:
+		static constexpr int64 ModuleStableId = 10;
+		static constexpr int64 SourceStableId = 101;
+		static constexpr int64 BrakeSourceStableId = 102;
+
+		void OnBegin(FCirrovaTestHarness&) override
+		{
+			FRegisteredModuleDefinitions RegisteredDefinitions;
+			UCirrovaModuleDefinition* Base = NewObject<UCirrovaModuleDefinition>(GetTransientPackage());
+			if (!Base)
+			{
+				Fail(TEXT("T166 基础模块定义创建失败"));
+				return;
+			}
+			Base->TypeId = FName(TEXT("T166Module"));
+			Base->DisplayName = FText::FromString(TEXT("T166 基础定义"));
+			Base->Category = ECirrovaModuleCategory::GameplayDevice;
+			Base->ExecutionClass = ECirrovaModuleExecutionClass::Effector;
+			Base->GraphTypeId = 991165;
+			Base->ExecutorId = NAME_None;
+			{
+				FCirrovaDefinitionParameterSchema Gain;
+				Gain.Name = FName(TEXT("Gain"));
+				Gain.Type = ECirrovaParameterValueType::Float;
+				Gain.DefaultValue = FCirrovaParameterValue::MakeFloat(0.5f);
+				Gain.MinValue = FCirrovaParameterValue::MakeFloat(0.0f);
+				Gain.MaxValue = FCirrovaParameterValue::MakeFloat(1.0f);
+				Base->Parameters.Add(MoveTemp(Gain));
+			}
+			RegisteredDefinitions.Register(Base);
+
+			CirrovaAuthoring::FCirrovaAuthoringSnapshot Snapshot;
+			Snapshot.ModuleGraph.AssemblyId = 16601;
+			{
+				FCirrovaGraphSource& Source = Snapshot.ModuleGraph.Sources.AddDefaulted_GetRef();
+				Source.StableId = SourceStableId;
+				Source.Channel = FName(TEXT("Throttle"));
+				FCirrovaGraphSource& Brake = Snapshot.ModuleGraph.Sources.AddDefaulted_GetRef();
+				Brake.StableId = BrakeSourceStableId;
+				Brake.Channel = FName(TEXT("Brake"));
+			}
+			{
+				FCirrovaGraphModule& Chassis = Snapshot.ModuleGraph.Modules.AddDefaulted_GetRef();
+				Chassis.StableId = 1;
+				Chassis.TypeId = FName(TEXT("Chassis"));
+				FCirrovaModuleRoleBinding& ChassisRole = Chassis.RoleBindings.AddDefaulted_GetRef();
+				ChassisRole.SlotName = FName(TEXT("Chassis"));
+				ChassisRole.RoleName = FName(TEXT("Chassis"));
+
+				FCirrovaGraphModule& Engine = Snapshot.ModuleGraph.Modules.AddDefaulted_GetRef();
+				Engine.StableId = 1001;
+				Engine.TypeId = FName(TEXT("Engine"));
+				Engine.Parameters.Add(FName(TEXT("EngineMaxTorque")), FCirrovaParameterValue::MakeFloat(300.0f));
+				Engine.Parameters.Add(FName(TEXT("EngineMaxAngularVelocity")), FCirrovaParameterValue::MakeFloat(300.0f));
+				Engine.Parameters.Add(FName(TEXT("EngineInertia")), FCirrovaParameterValue::MakeFloat(0.25f));
+
+				FCirrovaGraphModule& Axle = Snapshot.ModuleGraph.Modules.AddDefaulted_GetRef();
+				Axle.StableId = 2001;
+				Axle.TypeId = FName(TEXT("Axle"));
+				Axle.Parameters.Add(FName(TEXT("Inertia")), FCirrovaParameterValue::MakeFloat(0.05f));
+				FCirrovaModuleRoleBinding& AxleRole = Axle.RoleBindings.AddDefaulted_GetRef();
+				AxleRole.SlotName = FName(TEXT("Shaft"));
+				AxleRole.RoleName = FName(TEXT("Axle"));
+
+				const TCHAR* WheelRoles[4] = { TEXT("FrontLeft"), TEXT("FrontRight"), TEXT("RearLeft"), TEXT("RearRight") };
+				const FVector WheelLocations[4] = {
+					FVector(140.0f, -80.0f, 0.0f),
+					FVector(140.0f, 80.0f, 0.0f),
+					FVector(-140.0f, -80.0f, 0.0f),
+					FVector(-140.0f, 80.0f, 0.0f)
+				};
+				for (int32 WheelIndex = 0; WheelIndex < 4; ++WheelIndex)
+				{
+					FCirrovaGraphModule& Wheel = Snapshot.ModuleGraph.Modules.AddDefaulted_GetRef();
+					Wheel.StableId = 3001 + WheelIndex;
+					Wheel.TypeId = FName(TEXT("Wheel"));
+					Wheel.LocalTransform = FTransform(FRotator::ZeroRotator, WheelLocations[WheelIndex]);
+					FCirrovaModuleRoleBinding& WheelRole = Wheel.RoleBindings.AddDefaulted_GetRef();
+					WheelRole.SlotName = FName(TEXT("Wheel"));
+					WheelRole.RoleName = FName(WheelRoles[WheelIndex]);
+					if (WheelIndex < 2)
+					{
+						Wheel.Parameters.Add(FName(TEXT("Steerable")), FCirrovaParameterValue::MakeBool(true));
+					}
+				}
+
+				FCirrovaGraphModule& Module = Snapshot.ModuleGraph.Modules.AddDefaulted_GetRef();
+				Module.StableId = ModuleStableId;
+				Module.TypeId = FName(TEXT("T166Module"));
+				Module.LocalTransform = FTransform::Identity;
+				Module.Parameters.Add(FName(TEXT("Gain")), FCirrovaParameterValue::MakeFloat(5.0f));
+			}
+			{
+				int64 EdgeId = 16601;
+				const auto AddEdge = [&Snapshot](const int64 Id, const int64 SourceId, const FName SourcePort, const int64 TargetId, const FName TargetPort)
+				{
+					FCirrovaGraphEdge& Edge = Snapshot.ModuleGraph.Edges.AddDefaulted_GetRef();
+					Edge.StableId = Id;
+					Edge.Source.NodeId = SourceId;
+					Edge.Source.Port = SourcePort;
+					Edge.Target.NodeId = TargetId;
+					Edge.Target.Port = TargetPort;
+				};
+				AddEdge(EdgeId++, 1, FName(TEXT("Body")), 1001, FName(TEXT("Mount")));
+				AddEdge(EdgeId++, 1, FName(TEXT("Body")), 2001, FName(TEXT("Mount")));
+				for (int32 WheelIndex = 0; WheelIndex < 4; ++WheelIndex)
+				{
+					AddEdge(EdgeId++, 1, FName(TEXT("Body")), 3001 + WheelIndex, FName(TEXT("Mount")));
+				}
+				AddEdge(EdgeId++, 1001, FName(TEXT("Shaft")), 2001, FName(TEXT("In")));
+				for (int32 WheelIndex = 0; WheelIndex < 4; ++WheelIndex)
+				{
+					AddEdge(EdgeId++, 2001, FName(TEXT("Out")), 3001 + WheelIndex, FName(TEXT("Shaft")));
+				}
+				AddEdge(EdgeId++, SourceStableId, CirrovaModuleGraph::SourcePort, 1001, FName(TEXT("Throttle")));
+				for (int32 WheelIndex = 0; WheelIndex < 4; ++WheelIndex)
+				{
+					AddEdge(EdgeId++, BrakeSourceStableId, CirrovaModuleGraph::SourcePort, 3001 + WheelIndex, FName(TEXT("Brake")));
+				}
+
+			}
+			Snapshot.InputContract.Add(MakeInputContractEntry(
+				FName(TEXT("Throttle")), ECirrovaInputContractValueType::Float, 0.0f, 1.0f, 0.0f));
+			Snapshot.InputContract.Add(MakeInputContractEntry(
+				FName(TEXT("Brake")), ECirrovaInputContractValueType::Float, 0.0f, 1.0f, 0.0f));
+			FCirrovaModuleNodeOverride& Override = Snapshot.ModuleNodeOverrides.AddDefaulted_GetRef();
+			Override.ModuleStableId = ModuleStableId;
+			Override.Definition.ClassPath = FSoftClassPath(UTestOverrideModuleDefinition::StaticClass());
+
+			const CirrovaAuthoring::FCirrovaModuleGraphValidationResult BaseValidation =
+				CirrovaAuthoring::ValidateModuleGraphForHost(Snapshot.ModuleGraph);
+			AddCheck(
+				!BaseValidation.bValid,
+				TEXT("T166 未应用节点定义覆盖时校验应失败"));
+
+			const CirrovaAuthoring::FCirrovaModuleGraphValidationResult OverrideValidation =
+				CirrovaAuthoring::ValidateModuleGraphForHost(
+					Snapshot.ModuleGraph, Snapshot.ModuleNodeOverrides);
+			AddCheck(
+				OverrideValidation.bValid && !OverrideValidation.HasErrors(),
+				TEXT("T166 节点定义覆盖校验失败：")
+					+ CirrovaAuthoring::Diagnostics::JoinText(OverrideValidation.Diagnostics, TEXT("；")));
+
+			const CirrovaAuthoring::FCirrovaDefinitionEditorValidation EditorValidation =
+				CirrovaAuthoring::ValidateDefinitionForEditor(Snapshot);
+			AddCheck(
+				!EditorValidation.HasErrors(),
+				TEXT("T166 节点定义覆盖编辑器校验失败：")
+					+ CirrovaAuthoring::Diagnostics::JoinText(EditorValidation.Diagnostics, TEXT("；")));
+
+			const TArray<CirrovaAuthoring::FCirrovaConnectionSuggestion> WithOverride =
+				CirrovaAuthoring::SuggestModuleConnections(
+					Snapshot.ModuleGraph, SourceStableId, CirrovaModuleGraph::SourcePort, Snapshot.ModuleNodeOverrides);
+			const bool bOverrideSuggestsTrigger = WithOverride.ContainsByPredicate(
+				[](const CirrovaAuthoring::FCirrovaConnectionSuggestion& Suggestion)
+				{
+					return Suggestion.TargetNodeId == ModuleStableId
+						&& Suggestion.TargetPort == FName(TEXT("Trigger"))
+						&& Suggestion.bValid;
+				});
+			AddCheck(bOverrideSuggestsTrigger, TEXT("T166 节点定义覆盖未产生 Trigger 端口连接建议"));
+
+			const TArray<CirrovaAuthoring::FCirrovaConnectionSuggestion> WithoutOverride =
+				CirrovaAuthoring::SuggestModuleConnections(
+					Snapshot.ModuleGraph, SourceStableId, CirrovaModuleGraph::SourcePort);
+			const bool bBaseSuggestsTrigger = WithoutOverride.ContainsByPredicate(
+				[](const CirrovaAuthoring::FCirrovaConnectionSuggestion& Suggestion)
+				{
+					return Suggestion.TargetNodeId == ModuleStableId
+						&& Suggestion.TargetPort == FName(TEXT("Trigger"));
+				});
+			AddCheck(!bBaseSuggestsTrigger, TEXT("T166 未应用覆盖时不应产生 Trigger 连接建议"));
+
+			CirrovaAuthoring::FCirrovaPreCookInput CookInput;
+			CookInput.Snapshot = Snapshot;
+			CookInput.AssetPath = TEXT("/Game/Test/T166Override");
+			const CirrovaAuthoring::FCirrovaPreCookReport CookReport =
+				CirrovaAuthoring::ValidateSnapshotForCook(CookInput);
+			AddCheck(
+				CookReport.bPassed,
+				TEXT("T166 节点定义覆盖 Cook 前校验失败：")
+					+ CirrovaAuthoring::Diagnostics::JoinText(CookReport.Diagnostics, TEXT("；")));
+
+			RegisteredDefinitions.UnregisterAll();
+			Complete(TEXT("T166 节点级定义覆盖在编写层校验、连接建议与 Cook 校验中生效验证通过"));
+		}
+
+		void OnTick(FCirrovaTestHarness&, float) override {}
+	};
+
+#pragma endregion
 }
 
 TUniquePtr<FCirrovaTestScenario> CirrovaTest::CreateModuleDefinitionScenario(const FString& Name)
@@ -2464,5 +2668,6 @@ TUniquePtr<FCirrovaTestScenario> CirrovaTest::CreateModuleDefinitionScenario(con
 	if (Name == TEXT("T156")) { return MakeUnique<FT156InputContractScenario>(); }
 	if (Name == TEXT("T157")) { return MakeUnique<FT157RoleContractScenario>(); }
 	if (Name == TEXT("T158")) { return MakeUnique<FT158AuthoringSessionScenario>(); }
+	if (Name == TEXT("T166")) { return MakeUnique<FT166NodeDefinitionOverrideScenario>(); }
 	return nullptr;
 }

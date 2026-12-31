@@ -238,6 +238,8 @@ void CirrovaTest::GetScenarioNames(TArray<FString>& OutNames)
 		TEXT("T162"),
 		TEXT("T163"),
 		TEXT("T164"),
+		TEXT("T165"),
+		TEXT("T166"),
 
 		TEXT("T115"),
 		TEXT("T116"),
