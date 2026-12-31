@@ -2,16 +2,19 @@
 
 #include "CoreMinimal.h"
 #include "CirrovaContainerIds.h"
-#include "CirrovaControlGraph.h"
 #include "CirrovaEngineFriction.h"
 #include "CirrovaEnginePerformance.h"
 #include "CirrovaGameplayBehavior.h"
+#include "CirrovaInputContract.h"
 #include "CirrovaModule.h"
+#include "CirrovaModuleCatalog.h"
 #include "CirrovaModuleConfig.h"
+#include "CirrovaModuleDefinition.h"
 #include "CirrovaModuleGraphDocument.h"
 #include "CirrovaNetworkPhysics.h"
 #include "CirrovaObservation.h"
 #include "CirrovaPresentationBinding.h"
+#include "CirrovaPresentationHandler.h"
 #include "CirrovaRoleContract.h"
 #include "CirrovaRuntimeStats.h"
 #include "CirrovaTypes.h"
@@ -48,6 +51,15 @@ namespace CirrovaContainer
 {
 	class FGraph;
 }
+
+/** 合并后的模块默认行为与节点级行为覆盖来源；行为模板重建读取。 */
+struct CIRROVA_API FCirrovaEffectiveModuleBehaviorSource
+{
+	int64 ModuleStableId = 0;
+	FName ModuleType;
+	TArray<FCirrovaResolvedBehaviorDefault> DefaultBehaviors;
+	TArray<FCirrovaModuleBehaviorOverride> BehaviorOverrides;
+};
 
 /**
  * 单轮遥测快照：由物理线程在每一步计算，游戏线程只读。
@@ -607,7 +619,6 @@ struct CIRROVA_API FCirrovaInterpolatedWheelState
 	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具组件|插值") bool bInContact = false;
 	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具组件|插值") bool bSuspensionBottomedOut = false;
 	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具组件|插值") bool bReverseDirection = false;
-	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具组件|插值") ECirrovaWheelAxisType AxisType = ECirrovaWheelAxisType::X;
 	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具组件|插值") FVector SuspensionAxis = FVector::UpVector;
 	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具组件|插值") FVector LongitudinalAxis = FVector::ForwardVector;
 	UPROPERTY(BlueprintReadOnly, Category = "Cirrova载具组件|插值") FVector LateralAxis = FVector::RightVector;
@@ -815,7 +826,7 @@ struct FCirrovaWheelConfig
 
 #pragma region 扩展
 
-	// 轮稳定标识；-1 表示使用 WheelConfigs 索引。
+	// 轮稳定标识；-1 表示使用所在轮配置列表的索引。
 	UPROPERTY(
 		EditAnywhere,
 		BlueprintReadOnly,
@@ -1095,25 +1106,6 @@ class CIRROVA_API UCirrovaVehicleComponent : public UActorComponent
 public:
 #pragma region Parameter
 
-	// 车轮配置列表，顺序即轮轴输出顺序。
-	UPROPERTY(
-		EditAnywhere,
-		BlueprintReadOnly,
-		Category = "Cirrova载具组件",
-		meta = (DisplayName = "车轮配置")
-	)
-	TArray<FCirrovaWheelConfig> WheelConfigs{};
-
-
-	// 旧列表入口；显式图被接受后清空，文档的 Edges 才是接线依据。
-	UPROPERTY(
-		EditAnywhere,
-		BlueprintReadOnly,
-		Category = "Cirrova载具组件|模块",
-		meta = (DisplayName = "模块配置")
-	)
-	TArray<FCirrovaModuleConfig> Modules{};
-
 	// 发动机最大扭矩（N·m）。
 	UPROPERTY(
 		EditAnywhere,
@@ -1230,15 +1222,6 @@ public:
 		meta = (DisplayName = "后轴差速器限滑扭矩容量")
 	)
 	float RearDifferentialMaxTorque = 100.0f;
-
-	// 驱动布局：按挂点前后坐标（UE +X 为前）自动划分前/后轴。
-	UPROPERTY(
-		EditAnywhere,
-		BlueprintReadOnly,
-		Category = "Cirrova载具组件|动力",
-		meta = (DisplayName = "驱动布局")
-	)
-	ECirrovaDriveLayout DriveLayout = ECirrovaDriveLayout::AWD;
 
 	// 四驱中央差速器限滑扭矩容量（N·m）；0 为纯开式。
 	UPROPERTY(
@@ -2131,15 +2114,6 @@ public:
 	)
 	float AutoReverseSpeedThreshold = 1.0f;
 
-	// 轴配置列表；为空时由 DriveLayout 与旧前后轴属性生成。
-	UPROPERTY(
-		EditAnywhere,
-		BlueprintReadOnly,
-		Category = "Cirrova载具组件|动力扩展",
-		meta = (DisplayName = "轴配置")
-	)
-	TArray<FCirrovaAxleConfig> Axles{};
-
 #pragma region 履带载具
 
 	// 是否启用履带载具拓扑；默认 false 保持轮式行为。
@@ -2241,15 +2215,6 @@ public:
 	)
 	float DefaultSurfaceFriction = 1.0f;
 
-	// 保留的复杂碰撞标志（物理查询路径无独立作用，仅兼容配置）。
-	UPROPERTY(
-		EditAnywhere,
-		BlueprintReadOnly,
-		Category = "Cirrova载具组件|轮胎",
-		meta = (DisplayName = "悬挂探针复杂碰撞")
-	)
-	bool bSuspensionTraceComplex = true;
-
 	// 车轮探针忽略的 Actor 列表；Owner 始终忽略。
 	UPROPERTY(
 		EditAnywhere,
@@ -2331,25 +2296,16 @@ public:
 
 #pragma region 视觉与物理扩展
 
-	// 角色声明：把语义角色名绑定到稳定的角色类型。
+	// 角色提供者实例覆盖：定义生效时覆盖同角色的资产默认映射。
 	UPROPERTY(
 		EditAnywhere,
 		BlueprintReadOnly,
 		Category = "Cirrova载具组件|角色",
-		meta = (DisplayName = "角色声明")
-	)
-	TArray<FCirrovaRoleDeclaration> RoleDeclarations{};
-
-	// 角色提供者映射：无定义时为旧映射；有定义时作为同角色资产的实例覆盖。
-	UPROPERTY(
-		EditAnywhere,
-		BlueprintReadOnly,
-		Category = "Cirrova载具组件|角色",
-		meta = (DisplayName = "角色提供者映射")
+		meta = (DisplayName = "角色提供者实例覆盖")
 	)
 	TArray<FCirrovaRoleProviderBinding> RoleProviderBindings{};
 
-	// 可选载具定义资产；为空时沿用旧组件配置。
+	// 载具定义资产：角色、轮、轴与模块的唯一配置来源。
 	UPROPERTY(
 		EditAnywhere,
 		BlueprintReadOnly,
@@ -2375,6 +2331,15 @@ public:
 		meta = (DisplayName = "表现绑定")
 	)
 	TArray<FCirrovaPresentationBinding> PresentationBindings{};
+
+	// 碰撞抑制绑定列表：按目标组件显式覆盖碰撞启用模式与响应。
+	UPROPERTY(
+		EditAnywhere,
+		BlueprintReadOnly,
+		Category = "Cirrova载具组件|表现",
+		meta = (DisplayName = "碰撞抑制绑定")
+	)
+	TArray<FCirrovaCollisionBinding> CollisionBindings{};
 
 	// 表现总开关；关闭时恢复静止位姿/可见性，不改变碰撞抑制与物理状态。
 	UPROPERTY(
@@ -2403,14 +2368,6 @@ public:
 	)
 	bool bGameplayEnabled = true;
 
-	// 视觉绑定列表：视觉组件动画与轮碰撞抑制的唯一来源。
-	UPROPERTY(
-		EditAnywhere,
-		BlueprintReadOnly,
-		Category = "Cirrova载具组件|视觉",
-		meta = (DisplayName = "视觉绑定")
-	)
-	TArray<FCirrovaVisualBinding> VisualBindings{};
 
 	// 禁用全部视觉动画更新。
 	UPROPERTY(
@@ -2651,10 +2608,15 @@ private:
 	// GT 玩法行为实例（仅激活生命周期持有）、待应用模板更新与运行态。
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UCirrovaGameplayBehavior>> GameplayBehaviorInstances{};
+	// 由有效定义模块行为源重建的模板集合；供 BuildGameplayBehaviorSlots 合并使用。
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UCirrovaGameplayBehavior>> EffectiveBehaviorTemplates{};
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UCirrovaGameplayBehavior>> PendingGameplayBehaviorTemplates{};
 	bool bHasPendingGameplayTemplateUpdate = false;
 	TSharedPtr<FCirrovaGameplayRuntime> GameplayRuntime;
+	// 本帧已派发的玩法事件（Event 表现规则与骨骼动画快照消费；每帧派发开始时重建）。
+	TArray<FCirrovaGameplayEvent> LastFrameGameplayEvents;
 	TArray<FCirrovaGameplayObservationProviderBinding> GameplayObservationProviders;
 	TFunction<void(const FCirrovaGameplayDamageRequest&)> GameplayDamageHandler;
 	TFunction<void(const FCirrovaGameplayImpulseRequest&)> GameplayImpulseHandler;
@@ -2676,14 +2638,6 @@ private:
 	TOptional<FCirrovaModuleGraphDocument> AcceptedModuleGraph;
 	bool CanSubmitModuleEdit(FString& OutError) const;
 	int64 AppliedModuleRevision = 0;
-
-	// 游戏线程独占的控制图与最近接受的文档；不触碰物理图/容器。
-	TUniquePtr<FCirrovaControlGraph> ControlGraph;
-	FCirrovaControlGraphDocument AcceptedControlGraph;
-	bool bHasAcceptedControlGraph = false;
-	FString LastControlGraphError;
-	// 游戏线程独占的控制图主题传感器表；不触碰物理图/容器。
-	TMap<FName, float> ControlSensors;
 
 	// 游戏线程单轮遥测快照；由调度器在物理步进后写入。
 	UPROPERTY(
@@ -2785,15 +2739,6 @@ private:
 		bool bValid = false;
 	};
 
-	// 视觉绑定运行态缓存（与 VisualBindings 平行，不持所有权）。
-	struct FCirrovaVisualBindingRuntime
-	{
-		TWeakObjectPtr<USceneComponent> Component = nullptr;
-		FTransform RestRelative = FTransform::Identity;
-		bool bRestCaptured = false;
-		float CapturedSuspensionLength = 0.0f;
-		bool bSuspensionBaselineValid = false;
-	};
 
 	// 被碰撞抑制的组件原始状态与引用计数。
 	struct FCirrovaSuppressedComponentState
@@ -2867,21 +2812,6 @@ private:
 		FTransform RestRelative = FTransform::Identity;
 		FCirrovaPresentationSample LastSample;
 	};
-	struct FCirrovaLegacyVehicleConfigSnapshot
-	{
-		bool bValid = false;
-		TArray<FCirrovaWheelConfig> WheelConfigs;
-		TArray<FCirrovaAxleConfig> Axles;
-		ECirrovaDriveLayout DriveLayout = ECirrovaDriveLayout::AWD;
-		TArray<bool> WheelEnabled;
-		TArray<FCirrovaRoleDeclaration> RoleDeclarations;
-		TArray<FCirrovaRoleProviderBinding> RoleProviderBindings;
-		TArray<FCirrovaModuleConfig> Modules;
-		bool bHadAcceptedModuleGraph = false;
-		FCirrovaModuleGraphDocument AcceptedModuleGraph;
-		bool bHadControlGraph = false;
-		FCirrovaControlGraphDocument AcceptedControlGraph;
-	};
 	struct FCirrovaDefinitionRuntimeSnapshot
 	{
 		TObjectPtr<UCirrovaVehicleDefinition> VehicleDefinition = nullptr;
@@ -2890,29 +2820,67 @@ private:
 		TArray<FCirrovaRoleDeclaration> EffectiveRoleDeclarations;
 		TArray<FCirrovaRoleProviderBinding> EffectiveRoleProviderBindings;
 		TMap<FName, FTransform> ResolvedRoleMountPoses;
-		TArray<FCirrovaWheelConfig> WheelConfigs;
-		TArray<FCirrovaAxleConfig> Axles;
-		ECirrovaDriveLayout DriveLayout = ECirrovaDriveLayout::AWD;
+		TArray<FCirrovaWheelConfig> ActiveWheelConfigs;
+		TArray<FCirrovaAxleConfig> ActiveAxles;
+		ECirrovaDriveLayout ActiveDriveLayout = ECirrovaDriveLayout::AWD;
 		TArray<bool> WheelEnabled;
-		TArray<FCirrovaModuleConfig> Modules;
+		TArray<FCirrovaInputContractEntry> InputContract;
+		TArray<FCirrovaModuleNodeOverride> ModuleNodeOverrides;
+		TArray<FCirrovaEffectiveModuleBehaviorSource> EffectiveModuleBehaviorSources;
+		TArray<FCirrovaEffectivePresentationRule> EffectivePresentationRules;
+		TArray<FCirrovaResolvedModuleDefinition> AppliedModuleDefinitions;
+		TArray<TObjectPtr<UCirrovaGameplayBehavior>> EffectiveBehaviorTemplates;
 		bool bHadAcceptedModuleGraph = false;
 		FCirrovaModuleGraphDocument AcceptedModuleGraph;
-		bool bHadControlGraph = false;
-		FCirrovaControlGraphDocument AcceptedControlGraph;
+#if WITH_DEV_AUTOMATION_TESTS
+		bool bTestPresetConfiguration = false;
+#endif
 		TArray<FCirrovaDefinitionDiagnostic> DefinitionDiagnostics;
 	};
 	bool bDefinitionActive = false;
-	bool bLegacyVehicleConfigSnapshotValid = false;
 	uint64 AppliedDefinitionSignature = 0;
-	FCirrovaLegacyVehicleConfigSnapshot LegacyVehicleConfigSnapshot;
+	TArray<FCirrovaWheelConfig> ActiveWheelConfigs;
+	TArray<FCirrovaAxleConfig> ActiveAxles;
+	ECirrovaDriveLayout ActiveDriveLayout = ECirrovaDriveLayout::AWD;
 	TArray<FCirrovaRoleDeclaration> EffectiveRoleDeclarations;
 	TArray<FCirrovaRoleProviderBinding> EffectiveRoleProviderBindings;
 	TMap<FName, FTransform> ResolvedRoleMountPoses;
+	TArray<FCirrovaInputContractEntry> ActiveInputContract;
+	TArray<FCirrovaModuleNodeOverride> ActiveModuleNodeOverrides;
+#if WITH_DEV_AUTOMATION_TESTS
+	// 测试专用预设模式：绕过定义资产，直接用预设字段驱动组件。
+	bool bTestPresetConfiguration = false;
+#endif
+	TArray<FCirrovaEffectiveModuleBehaviorSource> EffectiveModuleBehaviorSources;
+	TArray<FCirrovaEffectivePresentationRule> EffectivePresentationRules;
+	// 最近一次应用到组件的模块解析定义（与 AcceptedModuleGraph 的模块顺序对齐）。
+	TArray<FCirrovaResolvedModuleDefinition> AppliedModuleDefinitions;
+	FDelegateHandle ModuleCatalogChangedHandle;
 	TArray<FCirrovaDefinitionDiagnostic> DefinitionDiagnostics;
 
 	// 表现绑定运行态（GT）：解析目标、静止基准与最近输出。
 	TArray<FCirrovaPresentationRuntime> PresentationRuntimes;
 	TArray<FCirrovaPresentationDiagnostic> PresentationDiagnostics;
+
+	// 表现处理器运行态（GT）：定义来源绑定、实例与 GC 强引用。
+	struct FCirrovaPresentationHandlerBinding
+	{
+		int64 ModuleStableId = 0;
+		FName ModuleType;
+		FSoftClassPath HandlerClassPath;
+	};
+	struct FCirrovaPresentationHandlerRuntime
+	{
+		int64 ModuleStableId = 0;
+		FName ModuleType;
+		FSoftClassPath HandlerClassPath;
+		TObjectPtr<UCirrovaPresentationHandler> Instance = nullptr;
+		FString ConfigSignature;
+	};
+	TArray<FCirrovaPresentationHandlerBinding> ActivePresentationHandlerBindings;
+	TArray<FCirrovaPresentationHandlerRuntime> PresentationHandlerRuntimes;
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UCirrovaPresentationHandler>> PresentationHandlerInstances;
 
 	// 角色观测运行态（GT）：实例/代次/布局/原始样本缓存与数据身份诊断。
 	int32 ComponentInstanceId = 0;
@@ -2920,6 +2888,8 @@ private:
 	int32 ActiveRegisteredVehicleId = INDEX_NONE;
 	int64 ActiveWheelLayoutId = 0;
 	TArray<int32> ActiveWheelStableIds;
+	// BuildRoleLayoutContext 返回的模块稳定 ID 集合需要稳定存储；每次调用重建。
+	mutable TSet<int64> RoleLayoutModuleStableIds;
 	bool bRoleSampleValid = false;
 	bool bRoleIdentityRejected = false;
 	bool bWarnedRoleIdentityMismatch = false;
@@ -3042,10 +3012,9 @@ private:
 	float LastChangeUpRPM = 0.0f;
 	float LastChangeDownRPM = 0.0f;
 
-	// 视觉绑定与碰撞抑制状态。
+	// 骨骼/模块动画与碰撞抑制状态。
 	mutable FCriticalSection AnimationSnapshotCS;
 	TArray<FCirrovaBoneAnimation> SkeletalAnimationSnapshot;
-	TArray<FCirrovaVisualBindingRuntime> VisualBindingRuntimes;
 	TArray<FCirrovaSuppressedComponentState> SuppressedComponents;
 	uint64 LastSuppressionCheckFrame = TNumericLimits<uint64>::Max();
 	TMap<int64, FCirrovaModuleAnimationState> ModuleAnimationCache;
@@ -3139,10 +3108,6 @@ public:
 	)
 	void ResetModuleTriggers();
 
-	/** 游戏线程编译并接受一份效应器配置。失败不改变当前配置与输入；成功后由下一有效物理步采用。 */
-	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|模块")
-	bool TrySetModules(const TArray<FCirrovaModuleConfig>& NewModules, FString& OutError);
-
 	/** 在 GT 提交显式接线；成功表示已接受，不表示 PT 已切换。 */
 	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|模块")
 	bool TrySetModuleGraph(const FCirrovaModuleGraphDocument& Document, FString& OutError);
@@ -3223,41 +3188,6 @@ public:
 
 	/** 当前已注册的阶段钩子列表（只读）。 */
 	const TArray<TSharedPtr<ICirrovaVehicleStepHook>>& GetStepHooks() const { return StepHooks; }
-
-#pragma endregion
-
-#pragma region ControlGraph
-
-	// 宿主侧控制图 API（仅游戏线程）。控制图独立于物理图，不编辑拓扑，只把命名通道电平写入物理图输入。
-	// 编译并接受一份控制图文档；编译失败保留上一份文档、运行图、状态与输出。
-	bool TrySetControlGraph(const FCirrovaControlGraphDocument& Document, FString& OutError);
-
-	// 从 JSON 解析并提交；解析或编译失败不改变当前控制图与输出。
-	bool TryLoadControlGraphJson(const FString& Json, FString& OutError);
-
-	// 保存最近接受的控制图文档，不保存状态或输出。
-	bool TrySaveControlGraphJson(FString& OutJson, FString& OutError) const;
-
-	// 移除控制图：已映射的命名通道恢复为低电平；不编辑物理图。
-	void ClearControlGraph();
-
-	// 是否存在已接受且已编译的控制图。
-	bool HasControlGraph() const;
-
-	// 最近一次控制图编译/加载错误；成功后清空。
-	FString GetLastControlGraphError() const;
-
-	// 按 Output 节点 StableId 查询最近一次求值输出；无控制图返回 false。
-	bool GetControlOutput(int64 OutputStableId, float& OutValue) const;
-
-	// 设置控制图主题传感器值（仅游戏线程）。名称非法或值非有限时记录错误且不修改已有值。
-	bool SetControlSensor(FName Name, float Value);
-
-	// 清除指定控制图传感器；不存在返回 false。不修改错误状态。
-	bool ClearControlSensor(FName Name);
-
-	// 清除全部控制图传感器。不修改错误状态。
-	void ClearControlSensors();
 
 #pragma endregion
 
@@ -3468,6 +3398,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|角色", meta = (DisplayName = "解析车轮角色"))
 	ECirrovaRoleQueryResult ResolveWheelRole(FName RoleName, FCirrovaRoleHandle& OutHandle) const;
 
+	/** 读取任意角色字段的当前只读样本（车轮或模块提供者）。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|角色", meta = (DisplayName = "读取角色字段"))
+	ECirrovaRoleQueryResult ReadRoleField(FName RoleName, FName Field, FCirrovaRoleFieldSample& OutSample) const;
+
 	/** 读取角色的原始物理步样本；与表现插值视图分离。 */
 	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|角色", meta = (DisplayName = "读取车轮角色原始样本"))
 	ECirrovaRoleQueryResult ReadWheelRoleRaw(const FCirrovaRoleHandle& Handle, FCirrovaWheelRoleSample& OutSample) const;
@@ -3495,7 +3429,7 @@ public:
 		TArray<FCirrovaDefinitionDiagnostic>& OutDiagnostics
 	);
 
-	/** 移除定义资产并恢复应用前的旧组件配置；失败保留当前定义与车辆。 */
+	/** 移除定义资产并安全停机到未配置状态；成功返回 true。 */
 	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|定义", meta = (DisplayName = "清除载具定义"))
 	bool TryClearVehicleDefinition(TArray<FCirrovaDefinitionDiagnostic>& OutDiagnostics);
 
@@ -3511,11 +3445,30 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|定义", meta = (DisplayName = "获取生效定义"))
 	UCirrovaVehicleDefinition* GetActiveVehicleDefinition() const { return bDefinitionActive ? VehicleDefinition.Get() : nullptr; }
 
+	/** 当前生效的轮配置；未激活定义时为空数组。 */
+	const TArray<FCirrovaWheelConfig>& GetActiveWheelConfigs() const;
+
+	/** 当前生效的轴配置；未激活定义时为空数组。 */
+	const TArray<FCirrovaAxleConfig>& GetActiveAxles() const;
+
+	/** 当前生效的驱动布局；未激活定义时为 AWD。 */
+	ECirrovaDriveLayout GetActiveDriveLayout() const;
+
 	/** 查询角色有效提供者绑定及其来源（资产默认或实例覆盖）。 */
 	bool TryGetEffectiveRoleBinding(FName RoleName, FCirrovaEffectiveRoleBinding& OutBinding) const;
 
 	/** 查询已冻结的角色安装位姿（底盘局部 cm）；未解析返回 false。 */
 	bool TryGetResolvedRoleMountPose(FName RoleName, FTransform& OutChassisLocal) const;
+
+#if WITH_DEV_AUTOMATION_TESTS
+	/** 测试专用：直接写入预设轮/轴/驱动布局与角色配置并激活组件，不依赖定义资产。 */
+	void SetTestPresetConfiguration(
+		const TArray<FCirrovaWheelConfig>& InWheelConfigs,
+		const TArray<FCirrovaAxleConfig>& InAxles,
+		ECirrovaDriveLayout InDriveLayout,
+		const TArray<FCirrovaRoleDeclaration>& InRoleDeclarations,
+		const TArray<FCirrovaRoleProviderBinding>& InRoleProviderBindings);
+#endif
 
 #pragma endregion
 
@@ -3659,19 +3612,30 @@ public:
 	/** 读取指定绑定最近一次成功输出的样本；尚未输出返回 false。 */
 	bool TryGetPresentationSample(int32 BindingIndex, FCirrovaPresentationSample& OutSample) const;
 
+	/** 当前表现处理器实例数量（GT）。 */
+	int32 GetPresentationHandlerInstanceCount() const;
+
+	/** 按模块稳定 ID 查找表现处理器实例（GT）；未找到返回空。 */
+	UCirrovaPresentationHandler* FindPresentationHandlerInstance(int64 ModuleStableId) const;
+
 #pragma endregion
 
 #pragma region Visual and Socket API
 
-	/** 获取视觉绑定列表。 */
-	const TArray<FCirrovaVisualBinding>& GetVisualBindings() const { return VisualBindings; }
+	/** 获取碰撞抑制绑定列表。 */
+	const TArray<FCirrovaCollisionBinding>& GetCollisionBindings() const { return CollisionBindings; }
 
-	/** 替换视觉绑定并重新解析/应用碰撞抑制与静止基准。 */
-	void SetVisualBindings(const TArray<FCirrovaVisualBinding>& Bindings);
+	/** 替换碰撞抑制绑定并立即应用。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|表现", meta = (DisplayName = "设置碰撞抑制绑定"))
+	void SetCollisionBindings(const TArray<FCirrovaCollisionBinding>& Bindings);
 
-	/** 重新解析视觉绑定、捕获静止基准并应用碰撞抑制。 */
-	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|视觉", meta = (DisplayName = "应用视觉绑定"))
-	void ApplyVisualBindings();
+	/** 清空碰撞抑制绑定并恢复原碰撞状态。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|表现", meta = (DisplayName = "清空碰撞抑制绑定"))
+	void ClearCollisionBindings();
+
+	/** 按当前碰撞抑制绑定应用或恢复目标组件碰撞状态。 */
+	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|表现", meta = (DisplayName = "应用碰撞抑制绑定"))
+	void ApplyCollisionBindings();
 
 	/** 是否存在命名附件点（显式列表优先，其次根组件插槽）。 */
 	UFUNCTION(BlueprintPure, Category = "Cirrova载具组件|插槽", meta = (DisplayName = "存在插槽"))
@@ -3843,7 +3807,7 @@ public:
 
 #pragma region Scheduler Interface
 
-	// 由调度器在物理步进前调用：求值控制图并写入驾驶输入、通道电平与底盘代理。
+	// 由调度器在物理步进前调用：写入驾驶输入、模块图输入通道电平与底盘代理。
 	void ProduceAsyncInput(FCirrovaVehicleAsyncInput& Out, float DeltaTime);
 
 	// 由调度器在注册后调用：创建原生悬挂约束，失败时逐轮回退为弹簧力施加。
@@ -3956,6 +3920,33 @@ private:
 	bool ComputeDesiredLocalControl() const;
 	IPhysicsProxyBase* ResolveActiveRootProxy() const;
 
+	// 解析模块图节点对应的有效模块定义（含节点级定义引用覆盖）。
+	bool ResolveModuleDefinitions(
+		const FCirrovaModuleGraphDocument& Document,
+		TArray<FCirrovaResolvedModuleDefinition>& OutDefinitions,
+		FString& OutError
+	) const;
+	// 由模块图与解析定义重建行为源、表现规则与处理器绑定（不修改成员状态）。
+	void BuildModuleDerivedRuntimeState(
+		const FCirrovaModuleGraphDocument& Document,
+		const TArray<FCirrovaResolvedModuleDefinition>& ResolvedDefinitions,
+		TArray<FCirrovaEffectiveModuleBehaviorSource>& OutBehaviorSources,
+		TArray<FCirrovaEffectivePresentationRule>& OutPresentationRules,
+		TArray<FCirrovaPresentationHandlerBinding>& OutHandlerBindings
+	) const;
+	// 编译发布候选模块图并原子更新全部派生运行态；失败时保持原状态不变。
+	bool CommitModuleGraphAndDerivedState(
+		const FCirrovaModuleGraphDocument& Document,
+		const TArray<FCirrovaResolvedModuleDefinition>& ResolvedDefinitions,
+		FString& OutError
+	);
+	// 模块目录热更新订阅与处理（仅 GT）。
+	void SubscribeModuleCatalogChanges();
+	void UnsubscribeModuleCatalogChanges();
+	void HandleModuleCatalogChanged();
+	void AppendModuleHotUpdateDiagnostic(const FString& Error);
+	void ClearModuleHotUpdateDiagnostics();
+
 	// 从当前配置构建候选运行时与模块装配；失败不改变成员状态。
 	bool BuildRuntime(
 		FCirrovaVehicleRuntime& Runtime,
@@ -3999,17 +3990,19 @@ private:
 		const bool bActiveRuntime,
 		TArray<FCirrovaDefinitionDiagnostic>& OutDiagnostics
 	);
-	void CaptureLegacyVehicleConfigSnapshot();
-	void RestoreLegacyVehicleConfigSnapshot();
 	FCirrovaDefinitionRuntimeSnapshot CaptureDefinitionRuntimeSnapshot() const;
 	bool RegisterAcceptedPlanLayout(uint64 Revision);
 	void ResetPlanRevisionHistory();
 	FCirrovaPlanRevisionHistory& GetPlanRevisionHistory();
 	TArray<FCirrovaGtPresentationEntry> BuildGtPresentationEntries() const;
 	void RefreshGtPresentationPlan();
+	// 由 EffectiveModuleBehaviorSources 重建行为模板集合；实现在 CirrovaGameplayBehavior.cpp。
+	void RebuildEffectiveBehaviorTemplates();
 	TArray<FCirrovaGtBehaviorSlot> BuildGameplayBehaviorSlots() const;
 	void RefreshGameplayBehaviorPlan();
 	void DispatchGameplayBehaviors(const FCirrovaVehicleOutput& Output);
+	// 查找本帧派发的同名玩法事件（取最后一个匹配）；未找到返回空。
+	const FCirrovaGameplayEvent* FindFrameGameplayEvent(FName Key) const;
 	void ResetGameplayForRebuild();
 	void ProcessDeferredGameplayRequests();
 	void ApplyGameplayControlRequests(FCirrovaControlFrame& Frame) const;
@@ -4023,7 +4016,8 @@ private:
 	void RestoreDefinitionRuntimeSnapshot(const FCirrovaDefinitionRuntimeSnapshot& Snapshot);
 	const TArray<FCirrovaRoleDeclaration>& GetActiveRoleDeclarations() const;
 	const TArray<FCirrovaRoleProviderBinding>& GetActiveRoleProviderBindings() const;
-	bool CommitControlGraphDocument(const FCirrovaControlGraphDocument& Document, FString& OutError);
+	bool IsTestPresetConfiguration() const;
+	void ResetTestPresetConfiguration();
 	void StoreDefinitionDiagnostics(TArray<FCirrovaDefinitionDiagnostic> Diagnostics);
 
 	// 表现绑定辅助：解析计划、更新目标、恢复静止基准与诊断。
@@ -4046,6 +4040,28 @@ private:
 		FString Message
 	);
 
+	// 表现处理器辅助：同步实例、评估、释放与诊断（全部仅在 GT）。
+	void ReconcilePresentationHandlers();
+	void UpdatePresentationHandlers(float DeltaTime, bool bResimulating);
+	void ReleaseAllPresentationHandlers();
+	void ReleasePresentationHandlerRuntime(FCirrovaPresentationHandlerRuntime& Runtime);
+	FCirrovaPresentationHandlerContext BuildPresentationHandlerContext(
+		int64 ModuleStableId,
+		FName ModuleType,
+		float DeltaTime,
+		bool bResimulating
+	);
+	void AppendPresentationHandlerDiagnostic(
+		ECirrovaPresentationDiagnosticSeverity Severity,
+		FName Code,
+		int64 ModuleStableId,
+		FString Expected,
+		FString Actual,
+		FString SuggestedAction,
+		FString Message
+	);
+	void RemovePresentationHandlerDiagnostics();
+
 	// 角色观测辅助：构建布局上下文、校验输出身份并刷新原始样本缓存。
 	FCirrovaRoleLayoutContext BuildRoleLayoutContext() const;
 	void ResetRoleObservationState(bool bIdentityRejected);
@@ -4058,14 +4074,9 @@ private:
 	void LogInitializationDiagnostics(float ChassisMass) const;
 	bool ValidateExtendedConfiguration(FString& OutError) const;
 
-	// 视觉绑定/碰撞抑制与动画。
+	// 骨骼动画与碰撞抑制。
 	void RebuildSkeletalAnimationSnapshot();
-	void RebuildVisualBindingRuntimes();
-	void ApplyCollisionSuppression();
 	void RestoreCollisionSuppression();
-	void UpdateVisualAnimations();
-	USceneComponent* ResolveBindingComponent(const FCirrovaVisualBinding& Binding) const;
-	bool ResolveBindingTarget(const FName TargetKey, bool& bOutIsWheel, int32& OutIndexOrStableId) const;
 	void ReapplySuppressionIfNeeded();
 
 	// 性能测量。

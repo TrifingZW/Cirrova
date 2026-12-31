@@ -1679,10 +1679,11 @@ FCirrovaResolvedVehicleSettings BuildResolvedVehicleSettings(const UCirrovaVehic
 	Resolved.TrackPivotRatio = Vehicle.TrackPivotRatio;
 	Resolved.Tracks = Vehicle.Tracks;
 	Resolved.StepHooks = FCirrovaSettingsAccess::GetStepHooks(Vehicle);
-	Resolved.Axles.Reserve(Vehicle.Axles.Num());
-	for (int32 AxleIndex = 0; AxleIndex < Vehicle.Axles.Num(); ++AxleIndex)
+	const TArray<FCirrovaAxleConfig>& ActiveAxles = Vehicle.GetActiveAxles();
+	Resolved.Axles.Reserve(ActiveAxles.Num());
+	for (int32 AxleIndex = 0; AxleIndex < ActiveAxles.Num(); ++AxleIndex)
 	{
-		const FCirrovaAxleConfig& Source = Vehicle.Axles[AxleIndex];
+		const FCirrovaAxleConfig& Source = ActiveAxles[AxleIndex];
 		FCirrovaResolvedAxleSettings Axle;
 		Axle.Index = AxleIndex;
 		Axle.StableId = Source.StableId >= 0 ? Source.StableId : AxleIndex;
@@ -1701,7 +1702,8 @@ FCirrovaResolvedVehicleSettings BuildResolvedVehicleSettings(const UCirrovaVehic
 	const float RawChassisMass = FCirrovaSettingsAccess::GetChassisMassKg(Vehicle);
 	Resolved.ChassisMassKg = FMath::IsFinite(RawChassisMass) ? FMath::Max(RawChassisMass, 0.0f) : 0.0f;
 
-	const int32 WheelCount = Vehicle.WheelConfigs.Num();
+	const TArray<FCirrovaWheelConfig>& ActiveWheelConfigs = Vehicle.GetActiveWheelConfigs();
+	const int32 WheelCount = ActiveWheelConfigs.Num();
 	int32 EnabledWheelCount = 0;
 	for (int32 WheelIndex = 0; WheelIndex < WheelCount; ++WheelIndex)
 	{
@@ -1715,7 +1717,7 @@ FCirrovaResolvedVehicleSettings BuildResolvedVehicleSettings(const UCirrovaVehic
 	Resolved.Wheels.Reserve(WheelCount);
 	for (int32 WheelIndex = 0; WheelIndex < WheelCount; ++WheelIndex)
 	{
-		const FCirrovaWheelConfig& Config = Vehicle.WheelConfigs[WheelIndex];
+		const FCirrovaWheelConfig& Config = ActiveWheelConfigs[WheelIndex];
 		FCirrovaResolvedWheelSettings Wheel;
 		Wheel.Index = WheelIndex;
 		Wheel.ConfigIndex = WheelIndex;

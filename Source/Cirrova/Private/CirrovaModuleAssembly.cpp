@@ -3,6 +3,8 @@
 #include "Containers/StringConv.h"
 #include "CirrovaContainerUnits.h"
 #include "CirrovaLog.h"
+#include "CirrovaModuleCatalog.h"
+#include "CirrovaModuleDefinitionValidation.h"
 #include "CirrovaModuleGraphDocument.h"
 #include "CirrovaModuleRegistry.h"
 
@@ -11,22 +13,15 @@ namespace
 	/** 执行器状态仅在行为配置完全相同时迁移；改线不是行为变更。 */
 	bool SameBehavior(const FCirrovaModuleConfig& A, const FCirrovaModuleConfig& B)
 	{
-		if (A.TypeId != B.TypeId || !A.LocalTransform.Equals(B.LocalTransform, 0.0)
+		if (A.TypeId != B.TypeId || A.ExecutorId != B.ExecutorId
+			|| !A.LocalTransform.Equals(B.LocalTransform, 0.0)
 			|| A.Parameters.Num() != B.Parameters.Num()) { return false; }
 		for (const auto& [Key, Value] : A.Parameters)
 		{
-			const float* Other = B.Parameters.Find(Key);
-			if (!Other || Value != *Other) { return false; }
+			const FCirrovaParameterValue* Other = B.Parameters.Find(Key);
+			if (!Other || !Value.Equals(*Other)) { return false; }
 		}
 		return true;
-	}
-
-	CirrovaContainer::FPortId PortIdFromRaw(const uint64 Raw)
-	{
-		CirrovaContainer::FPortId Id;
-		Id.Index = static_cast<uint32>(Raw & 0xFFFFFFFFu);
-		Id.Generation = static_cast<uint32>(Raw >> 32);
-		return Id;
 	}
 
 	std::string Utf8Text(const FString& Text)
@@ -79,6 +74,39 @@ namespace
 		return Result;
 	}
 
+	FCirrovaModuleTypeDescriptor MakeDescriptorFromResolved(
+		const FCirrovaResolvedModuleDefinition& Definition
+	)
+	{
+		FCirrovaModuleTypeDescriptor Descriptor;
+		Descriptor.TypeId = Definition.TypeId;
+		Descriptor.GraphTypeId = Definition.GraphTypeId;
+		Descriptor.ExecutionClass = Definition.ExecutionClass;
+		Descriptor.Ports = Definition.Ports;
+		Descriptor.Modes = Definition.Modes;
+		Descriptor.Outputs = Definition.Outputs;
+		for (const FCirrovaDefinitionParameterSchema& Schema : Definition.Parameters)
+		{
+			if (Schema.Type != ECirrovaParameterValueType::Float)
+			{
+				// 原生描述符仅支持 Float schema；其他类型由定义参数校验器处理。
+				continue;
+			}
+			FCirrovaParameterSchema Converted;
+			Converted.Name = Schema.Name;
+			Converted.Type = ECirrovaParameterType::Float;
+			Converted.DefaultValue = Schema.DefaultValue.GetNumeric(0.0f);
+			Converted.MinValue = Schema.MinValue.GetNumeric(0.0f);
+			Converted.MaxValue = Schema.MaxValue.GetNumeric(0.0f);
+			Converted.bExclusiveMin = Schema.bExclusiveMin;
+			Converted.bExclusiveMax = Schema.bExclusiveMax;
+			Converted.Unit = Schema.Unit;
+			Converted.Description = Schema.Description.ToString();
+			Descriptor.Parameters.Add(MoveTemp(Converted));
+		}
+		return Descriptor;
+	}
+
 	struct FPlannedModuleBindings
 	{
 		TArray<FCirrovaBoundModulePort> TriggerBindings;
@@ -98,55 +126,16 @@ namespace
 			&& (Port.Direction == CirrovaContainer::EDirection::Input
 				|| Port.Direction == CirrovaContainer::EDirection::Bidirectional);
 	}
-
-	const FCirrovaBoundModulePort* FindPreferredConnectedBinding(
-		const TArray<FCirrovaBoundModulePort>& Bindings,
-		const FName PreferredName
-	)
-	{
-		const FCirrovaBoundModulePort* FirstConnected = nullptr;
-		for (const FCirrovaBoundModulePort& Binding : Bindings)
-		{
-			if (!Binding.bConnected) { continue; }
-			if (Binding.Name == PreferredName) { return &Binding; }
-			if (!FirstConnected) { FirstConnected = &Binding; }
-		}
-		return FirstConnected;
-	}
-
-	int32 FindPreferredBindingIndex(
-		const TArray<FCirrovaBoundModulePort>& Bindings,
-		const FName PreferredName
-	)
-	{
-		const int32 PreferredIndex = Bindings.IndexOfByPredicate(
-			[PreferredName](const FCirrovaBoundModulePort& Binding) { return Binding.Name == PreferredName; }
-		);
-		if (PreferredIndex != INDEX_NONE) { return PreferredIndex; }
-		return Bindings.Num() > 0 ? 0 : INDEX_NONE;
-	}
-}
-
-bool FCirrovaModuleAssembly::Submit(
-	const TArray<FCirrovaModuleConfig>& Candidate,
-	const bool bStartup,
-	FString& OutError
-)
-{
-	return CompileAndPublish(Candidate, nullptr, bStartup, OutError);
 }
 
 bool FCirrovaModuleAssembly::Submit(
 	const FCirrovaModuleGraphDocument& Document,
+	const TArray<FCirrovaResolvedModuleDefinition>& ResolvedDefinitions,
 	const bool bStartup,
 	FString& OutError
 )
 {
-	if (!Document.Validate(OutError)) { return false; }
-	TArray<FCirrovaModuleConfig> Candidate;
-	Candidate.Reserve(Document.Modules.Num());
-	for (const FCirrovaGraphModule& Module : Document.Modules) { Candidate.Add(Module.ToConfig()); }
-	return CompileAndPublish(Candidate, &Document, bStartup, OutError);
+	return CompileAndPublish(Document, ResolvedDefinitions, bStartup, OutError);
 }
 
 void FCirrovaModuleAssembly::SetBaseTopologyPlan(
@@ -185,18 +174,136 @@ uint64 FCirrovaModuleAssembly::GetLatestRevision() const
 }
 
 bool FCirrovaModuleAssembly::CompileAndPublish(
-	const TArray<FCirrovaModuleConfig>& Candidate,
-	const FCirrovaModuleGraphDocument* Document,
+	const FCirrovaModuleGraphDocument& Document,
+	const TArray<FCirrovaResolvedModuleDefinition>& ResolvedDefinitions,
 	const bool bStartup,
 	FString& OutError
 )
 {
 	OutError.Reset();
 	const auto Fail = [&OutError](const TCHAR* Reason) { OutError = Reason; return false; };
+
+	TMap<FName, const FCirrovaResolvedModuleDefinition*> ResolvedByTypeId;
+	for (const FCirrovaResolvedModuleDefinition& Definition : ResolvedDefinitions)
+	{
+		if (Definition.TypeId.IsNone() || ResolvedByTypeId.Contains(Definition.TypeId)) { continue; }
+		ResolvedByTypeId.Add(Definition.TypeId, &Definition);
+	}
+
+	CirrovaModuleGraph::FCirrovaModuleValidationResolver Resolver;
+	Resolver.ResolveDescriptor = [&ResolvedByTypeId](
+		const FName TypeId,
+		FCirrovaModuleTypeDescriptor& OutDescriptor
+	) -> bool
+	{
+		if (const FCirrovaResolvedModuleDefinition* Definition = ResolvedByTypeId.FindRef(TypeId))
+		{
+			OutDescriptor = MakeDescriptorFromResolved(*Definition);
+			return true;
+		}
+		return FCirrovaModuleRegistry::Get().GetDescriptor(TypeId, OutDescriptor);
+	};
+	Resolver.ValidateParameters = [&ResolvedByTypeId](
+		const FName TypeId,
+		const TMap<FName, FCirrovaParameterValue>& Parameters,
+		FString& OutParamError
+	) -> bool
+	{
+		if (const FCirrovaResolvedModuleDefinition* Definition = ResolvedByTypeId.FindRef(TypeId))
+		{
+			return CirrovaModuleDefinitionValidation::ValidateParameterOverrides(
+				Definition->Parameters,
+				Parameters,
+				OutParamError
+			);
+		}
+		return FCirrovaModuleRegistry::Get().ValidateParameters(TypeId, Parameters, OutParamError);
+	};
+
+	FString ValidationError;
+	FName ValidationCode = NAME_None;
+	int64 ValidationNodeId = 0;
+	FName ValidationPort = NAME_None;
+	int64 ValidationEdgeId = 0;
+	if (!Document.ValidateWithDiagnostic(
+		ValidationError,
+		&ValidationCode,
+		&ValidationNodeId,
+		&ValidationPort,
+		&ValidationEdgeId,
+		Resolver))
+	{
+		OutError = ValidationError.IsEmpty()
+			? FString::Printf(
+				TEXT("模块图校验失败（%s，节点 %lld，端口 %s，边 %lld）。"),
+				*ValidationCode.ToString(),
+				ValidationNodeId,
+				*ValidationPort.ToString(),
+				ValidationEdgeId
+			)
+			: ValidationError;
+		return false;
+	}
+
+	TArray<FCirrovaModuleConfig> Candidate;
+	Candidate.Reserve(Document.Modules.Num());
+	TArray<const FCirrovaResolvedModuleDefinition*> ModuleDefinitions;
+	ModuleDefinitions.Reserve(Document.Modules.Num());
+	TMap<int64, const FCirrovaResolvedModuleDefinition*> DefinitionByStableId;
+	TMap<int64, int32> ModuleIndexByStableId;
+	const bool bDefinitionsAlignedToModules = ResolvedDefinitions.Num() == Document.Modules.Num();
+	for (int32 Index = 0; Index < Document.Modules.Num(); ++Index)
+	{
+		const FCirrovaGraphModule& Module = Document.Modules[Index];
+		const FCirrovaResolvedModuleDefinition* Definition = ResolvedByTypeId.FindRef(Module.TypeId);
+		if (bDefinitionsAlignedToModules
+			&& ResolvedDefinitions[Index].TypeId == Module.TypeId)
+		{
+			// 按文档顺序对齐的解析数组可区分同 TypeId 的节点级定义覆盖。
+			Definition = &ResolvedDefinitions[Index];
+		}
+		if (!Definition)
+		{
+			OutError = FString::Printf(
+				TEXT("模块 %d 的类型 %s 缺少解析定义。"),
+				Index,
+				*Module.TypeId.ToString()
+			);
+			return false;
+		}
+		ModuleDefinitions.Add(Definition);
+		DefinitionByStableId.Add(Module.StableId, Definition);
+		ModuleIndexByStableId.Add(Module.StableId, Index);
+
+		FString DefinitionParameterError;
+		if (!CirrovaModuleDefinitionValidation::ValidateParameterOverrides(
+			Definition->Parameters,
+			Module.Parameters,
+			DefinitionParameterError))
+		{
+			OutError = FString::Printf(TEXT("模块 %d：%s"), Index, *DefinitionParameterError);
+			return false;
+		}
+
+		FCirrovaModuleConfig Config = Module.ToConfig();
+		Config.ExecutorId = Definition->ExecutorId;
+		Config.TypeId = Definition->TypeId;
+		Config.Parameters.Reset();
+		for (const FCirrovaDefinitionParameterSchema& Schema : Definition->Parameters)
+		{
+			Config.Parameters.Add(Schema.Name, Schema.DefaultValue);
+		}
+		for (const TPair<FName, FCirrovaParameterValue>& Pair : Module.Parameters)
+		{
+			Config.Parameters.Add(Pair.Key, Pair.Value);
+		}
+		Candidate.Add(MoveTemp(Config));
+	}
+
 	if (!Base || (!bStartup && !Plan && InitialRevision == 0)) { return Fail(TEXT("载具尚未初始化。")); }
 	if (Plan && Plan->Revision >= static_cast<uint64>(MAX_int64)) { return Fail(TEXT("模块修订号已用尽。")); }
 
-	const int64 NextAssemblyId = Document ? Document->AssemblyId : 0;
+	const int64 NextAssemblyId = Document.AssemblyId;
 	const bool bSameAssembly = Plan.IsValid() && AssemblyId == NextAssemblyId;
 	const auto& Registry = FCirrovaModuleRegistry::Get();
 	auto Next = MakeShared<FCirrovaModulePlan, ESPMode::ThreadSafe>();
@@ -224,7 +331,10 @@ bool FCirrovaModuleAssembly::CompileAndPublish(
 	NextInputs.ByModule.Init(INDEX_NONE, Candidate.Num());
 	TMap<int64, FInstance> NextInstances;
 	TMap<uint64, FInstance> ByNode;
-	TMap<uint64, FPlannedModuleBindings> NodeBindings;
+	TMap<int64, CirrovaContainer::FNodeId> NodeByStableId;
+	TMap<int64, TArray<CirrovaContainer::FPortId>> PortsByStableId;
+	TMap<int64, FPlannedModuleBindings> BindingsByStableId;
+	TSet<int64> GtOnlyModules;
 	TMap<uint64, FCirrovaModuleTypeDescriptor> Registered;
 
 	const auto AddSource = [&](const int64 StableId, const FName Name, const float Level) -> int32
@@ -253,70 +363,56 @@ bool FCirrovaModuleAssembly::CompileAndPublish(
 	};
 
 	TMap<int64, TMap<FName, int32>> WiredChannelByModule;
-	TMap<int64, CirrovaContainer::FPortId> AnchorPortById;
-	TMap<int64, TMap<FName, CirrovaContainer::FPortId>> WiredAnchorByModule;
-	if (Document)
+	// 来源独立于边存在。改名不是换源；同名的新 ID 不继承旧电平。
+	for (const FCirrovaGraphSource& Decl : Document.Sources)
 	{
-		// 来源独立于边存在。改名不是换源；同名的新 ID 不继承旧电平。
-		for (const FCirrovaGraphSource& Decl : Document->Sources)
+		const int32* Old = bSameAssembly ? Inputs.BySourceId.Find(Decl.StableId) : nullptr;
+		const float OldLevel = Old && Inputs.Levels.IsValidIndex(*Old) ? Inputs.Levels[*Old] : 0.0f;
+		if (AddSource(Decl.StableId, Decl.Channel, OldLevel) == INDEX_NONE)
 		{
-			const int32* Old = bSameAssembly ? Inputs.BySourceId.Find(Decl.StableId) : nullptr;
-			const float OldLevel = Old && Inputs.Levels.IsValidIndex(*Old) ? Inputs.Levels[*Old] : 0.0f;
-			if (AddSource(Decl.StableId, Decl.Channel, OldLevel) == INDEX_NONE)
-			{
-				OutError = FString::Printf(TEXT("无法建立控制源 %lld (%s)。"), Decl.StableId, *Decl.Channel.ToString());
-				return false;
-			}
-		}
-		for (const FCirrovaGraphAnchor& Decl : Document->Anchors)
-		{
-			const uint64* RawPort = AnchorPorts.Find(Decl.Anchor);
-			if (!RawPort || *RawPort == 0)
-			{
-				OutError = FString::Printf(TEXT("模块图锚点 %s (%lld) 未在车体拓扑中注册。"),
-					*Decl.Anchor.ToString(), Decl.StableId);
-				return false;
-			}
-			const CirrovaContainer::FPortId Port = PortIdFromRaw(*RawPort);
-			if (!Port.IsValid())
-			{
-				OutError = FString::Printf(TEXT("模块图锚点 %s (%lld) 的端口无效。"),
-					*Decl.Anchor.ToString(), Decl.StableId);
-				return false;
-			}
-			AnchorPortById.Add(Decl.StableId, Port);
-		}
-		// Validate 已校验来源边与锚点边、方向、容量及禁用端点。这里的索引只属于本修订。
-		for (const FCirrovaGraphEdge& Edge : Document->Edges)
-		{
-			if (const int32* SourceChannel = NextInputs.BySourceId.Find(Edge.Source.NodeId))
-			{
-				WiredChannelByModule.FindOrAdd(Edge.Target.NodeId).Add(Edge.Target.Port, *SourceChannel);
-				continue;
-			}
-			if (const CirrovaContainer::FPortId* AnchorPort = AnchorPortById.Find(Edge.Source.NodeId))
-			{
-				WiredAnchorByModule.FindOrAdd(Edge.Target.NodeId).Add(Edge.Target.Port, *AnchorPort);
-				continue;
-			}
-			OutError = FString::Printf(TEXT("模块图边 %lld 的来源 %lld 既不是控制源也不是锚点。"),
-				Edge.StableId, Edge.Source.NodeId);
+			OutError = FString::Printf(TEXT("无法建立控制源 %lld (%s)。"), Decl.StableId, *Decl.Channel.ToString());
 			return false;
 		}
+	}
+	// Validate 已校验输入源边、方向、容量及禁用端点。这里的索引只属于本修订。
+	for (const FCirrovaGraphEdge& Edge : Document.Edges)
+	{
+		if (const int32* SourceChannel = NextInputs.BySourceId.Find(Edge.Source.NodeId))
+		{
+			WiredChannelByModule.FindOrAdd(Edge.Target.NodeId).Add(Edge.Target.Port, *SourceChannel);
+			continue;
+		}
+		if (DefinitionByStableId.Contains(Edge.Source.NodeId)
+			&& DefinitionByStableId.Contains(Edge.Target.NodeId))
+		{
+			// 模块输出到模块输入的边在全部物理模块节点创建后统一连接。
+			continue;
+		}
+		OutError = FString::Printf(TEXT("模块图边 %lld 的来源 %lld 既不是输入源也不是模块。"),
+			Edge.StableId, Edge.Source.NodeId);
+		return false;
 	}
 
 	for (int32 Index = 0; Index < Candidate.Num(); ++Index)
 	{
-		const auto& Config = Candidate[Index];
+		const FCirrovaModuleConfig& Config = Candidate[Index];
+		const FCirrovaResolvedModuleDefinition* Definition = ModuleDefinitions[Index];
 		if (!Config.bEnabled) { continue; }
-		const uint64 Type = Registry.GetGraphTypeId(Config.TypeId);
+		if (!Definition)
+		{
+			OutError = FString::Printf(TEXT("模块 %d 缺少解析定义。"), Index);
+			return false;
+		}
+		if (!Definition->bHasPhysicsExecutor)
+		{
+			GtOnlyModules.Add(Config.StableId);
+			continue;
+		}
+		const uint64 Type = Definition->GraphTypeId;
 		if (!Type)
 		{
-			OutError = FString::Printf(TEXT("模块 %d 的类型 %s 未注册。"), Index, *Config.TypeId.ToString());
-			if (Document || !bStartup) { return false; }
-			UE_LOG(LogCirrova, Warning, TEXT("%s 已跳过。"), *OutError);
-			OutError.Reset();
-			continue;
+			OutError = FString::Printf(TEXT("模块 %d 的类型 %s 缺少 GraphTypeId。"), Index, *Config.TypeId.ToString());
+			return false;
 		}
 		if (Config.StableId < 0 || (Config.StableId && NextInstances.Contains(Config.StableId)))
 		{
@@ -328,12 +424,6 @@ bool FCirrovaModuleAssembly::CompileAndPublish(
 			OutError = FString::Printf(TEXT("模块 %d 的安装位姿无效。"), Index);
 			return false;
 		}
-		FString ParameterError;
-		if (!Registry.ValidateParameters(Config.TypeId, Config.Parameters, ParameterError))
-		{
-			OutError = FString::Printf(TEXT("模块 %d：%s"), Index, *ParameterError);
-			return false;
-		}
 		const FInstance* Previous = bSameAssembly && Config.StableId ? Instances.Find(Config.StableId) : nullptr;
 		const bool bReuse = Previous
 			&& Previous->Type == Type
@@ -342,7 +432,7 @@ bool FCirrovaModuleAssembly::CompileAndPublish(
 		FInstance Instance{Index, Type, bReuse ? Previous->Executor : nullptr};
 		if (!Instance.Executor)
 		{
-			auto Executor = Registry.Create(Config);
+			auto Executor = Registry.CreateByExecutor(Definition->ExecutorId, Config);
 			if (!Executor)
 			{
 				OutError = FString::Printf(TEXT("模块 %d 的工厂拒绝了配置。"), Index);
@@ -354,13 +444,7 @@ bool FCirrovaModuleAssembly::CompileAndPublish(
 
 		if (!Registered.Contains(Type))
 		{
-			FCirrovaModuleTypeDescriptor TypeDescriptor;
-			if (!Registry.GetDescriptor(Config.TypeId, TypeDescriptor))
-			{
-				OutError = FString::Printf(TEXT("模块 %d 的类型 %s 缺少描述符。"), Index, *Config.TypeId.ToString());
-				return false;
-			}
-			Registered.Add(Type, MoveTemp(TypeDescriptor));
+			Registered.Add(Type, MakeDescriptorFromResolved(*Definition));
 		}
 		const FCirrovaModuleTypeDescriptor* TypeDescriptor = Registered.Find(Type);
 		if (!TypeDescriptor)
@@ -417,105 +501,137 @@ bool FCirrovaModuleAssembly::CompileAndPublish(
 			}
 		}
 
-		if (Document && PlannedBindings.ShaftBindings.Num() > 0)
+		if (const TMap<FName, int32>* WiredChannels = WiredChannelByModule.Find(Config.StableId))
 		{
-			if (const TMap<FName, CirrovaContainer::FPortId>* WiredAnchors =
-				WiredAnchorByModule.Find(Config.StableId))
+			for (FCirrovaBoundModulePort& Binding : PlannedBindings.TriggerBindings)
 			{
-				for (FCirrovaBoundModulePort& Binding : PlannedBindings.ShaftBindings)
+				const int32* Channel = WiredChannels->Find(Binding.Name);
+				if (!Channel) { continue; }
+				if (!Next->TriggerSourcePorts.IsValidIndex(*Channel))
 				{
-					const CirrovaContainer::FPortId* AnchorPort = WiredAnchors->Find(Binding.Name);
-					if (!AnchorPort) { continue; }
-					std::string ConnectError;
-					if (!Graph.Connect(*AnchorPort, Binding.Port, nullptr, &ConnectError))
-					{
-						OutError = FString::Printf(TEXT("模块 %d (StableId %lld) 无法连接到锚点端口 %s：%s"),
-							Index, Config.StableId, *Binding.Name.ToString(), *FromUtf8(ConnectError));
-						return false;
-					}
-					Binding.bConnected = true;
-				}
-			}
-		}
-
-		if (Document)
-		{
-			if (const TMap<FName, int32>* WiredChannels = WiredChannelByModule.Find(Config.StableId))
-			{
-				for (FCirrovaBoundModulePort& Binding : PlannedBindings.TriggerBindings)
-				{
-					const int32* Channel = WiredChannels->Find(Binding.Name);
-					if (!Channel) { continue; }
-					if (!Next->TriggerSourcePorts.IsValidIndex(*Channel))
-					{
-						OutError = FString::Printf(TEXT("模块 %d (StableId %lld) 无法接入控制源（每个源最多 %d 条边）：控制源无效。"),
-							Index, Config.StableId, CirrovaModuleGraph::MaxFanout);
-						return false;
-					}
-					std::string ConnectError;
-					if (!Graph.Connect(Next->TriggerSourcePorts[*Channel], Binding.Port, nullptr, &ConnectError))
-					{
-						OutError = FString::Printf(TEXT("模块 %d (StableId %lld) 无法接入控制源（每个源最多 %d 条边）：%s"),
-							Index, Config.StableId, CirrovaModuleGraph::MaxFanout, *FromUtf8(ConnectError));
-						return false;
-					}
-					Binding.bConnected = true;
-				}
-			}
-			const FCirrovaBoundModulePort* LegacyTrigger =
-				FindPreferredConnectedBinding(PlannedBindings.TriggerBindings, CirrovaModuleGraph::SinkPort);
-			if (LegacyTrigger && NextInputs.ByModule.IsValidIndex(Index))
-			{
-				if (const TMap<FName, int32>* WiredChannels = WiredChannelByModule.Find(Config.StableId))
-				{
-					if (const int32* Channel = WiredChannels->Find(LegacyTrigger->Name))
-					{
-						NextInputs.ByModule[Index] = *Channel;
-					}
-				}
-			}
-		}
-		else
-		{
-			const int32 LegacyTriggerIndex =
-				FindPreferredBindingIndex(PlannedBindings.TriggerBindings, CirrovaModuleGraph::SinkPort);
-			if (LegacyTriggerIndex != INDEX_NONE)
-			{
-				FCirrovaBoundModulePort& LegacyBinding = PlannedBindings.TriggerBindings[LegacyTriggerIndex];
-				int32& Channel = NextInputs.ByModule[Index];
-				if (const int32* Shared = NextInputs.ByName.Find(Config.TriggerChannel)) { Channel = *Shared; }
-				else
-				{
-					float Level = 0.0f;
-					if (bSameAssembly && !Config.TriggerChannel.IsNone())
-					{
-						if (const int32* Old = Inputs.ByName.Find(Config.TriggerChannel))
-						{
-							if (Inputs.Levels.IsValidIndex(*Old)) { Level = Inputs.Levels[*Old]; }
-						}
-					}
-					else if (bReuse && Config.TriggerChannel.IsNone() && Configs[Previous->ConfigIndex].TriggerChannel.IsNone()
-						&& Inputs.ByModule.IsValidIndex(Previous->ConfigIndex))
-					{
-						const int32 OldChannel = Inputs.ByModule[Previous->ConfigIndex];
-						if (Inputs.Levels.IsValidIndex(OldChannel)) { Level = Inputs.Levels[OldChannel]; }
-					}
-					Channel = AddSource(0, Config.TriggerChannel, Level);
-					if (Channel == INDEX_NONE) { return Fail(TEXT("无法建立控制通道。")); }
+					OutError = FString::Printf(TEXT("模块 %d (StableId %lld) 无法接入控制源（每个源最多 %d 条边）：控制源无效。"),
+						Index, Config.StableId, CirrovaModuleGraph::MaxFanout);
+					return false;
 				}
 				std::string ConnectError;
-				if (!Graph.Connect(Next->TriggerSourcePorts[Channel], LegacyBinding.Port, nullptr, &ConnectError))
+				if (!Graph.Connect(Next->TriggerSourcePorts[*Channel], Binding.Port, nullptr, &ConnectError))
 				{
 					OutError = FString::Printf(TEXT("模块 %d (StableId %lld) 无法接入控制源（每个源最多 %d 条边）：%s"),
 						Index, Config.StableId, CirrovaModuleGraph::MaxFanout, *FromUtf8(ConnectError));
 					return false;
 				}
-				LegacyBinding.bConnected = true;
+				Binding.bConnected = true;
+				// 模块索引句柄优先指向名为 Trigger 的输入，否则取首个已连接的标量输入。
+				if (NextInputs.ByModule.IsValidIndex(Index)
+					&& (NextInputs.ByModule[Index] == INDEX_NONE || Binding.Name == FName(TEXT("Trigger"))))
+				{
+					NextInputs.ByModule[Index] = *Channel;
+				}
 			}
 		}
 
 		ByNode.Add(Node.Raw(), MoveTemp(Instance));
-		NodeBindings.Add(Node.Raw(), MoveTemp(PlannedBindings));
+		if (Config.StableId > 0)
+		{
+			NodeByStableId.Add(Config.StableId, Node);
+			PortsByStableId.Add(Config.StableId, MoveTemp(ModulePorts));
+			BindingsByStableId.Add(Config.StableId, MoveTemp(PlannedBindings));
+		}
+	}
+
+	// 连接模块输出端口到模块输入端口，并标记目标输入已连接。
+	for (const FCirrovaGraphEdge& Edge : Document.Edges)
+	{
+		const FCirrovaResolvedModuleDefinition* const* SourceDefinition =
+			DefinitionByStableId.Find(Edge.Source.NodeId);
+		const FCirrovaResolvedModuleDefinition* const* TargetDefinition =
+			DefinitionByStableId.Find(Edge.Target.NodeId);
+		if (!SourceDefinition || !TargetDefinition) { continue; }
+		const int32* SourceIndex = ModuleIndexByStableId.Find(Edge.Source.NodeId);
+		const int32* TargetIndex = ModuleIndexByStableId.Find(Edge.Target.NodeId);
+		if (!SourceIndex || !TargetIndex) { continue; }
+		if (!Candidate[*SourceIndex].bEnabled || !Candidate[*TargetIndex].bEnabled) { continue; }
+		const bool bSourceTopology = *SourceDefinition
+			&& (*SourceDefinition)->TopologyBinding.bCreatesTopologyNode;
+		const bool bTargetTopology = *TargetDefinition
+			&& (*TargetDefinition)->TopologyBinding.bCreatesTopologyNode;
+		if (bSourceTopology || bTargetTopology) { continue; }
+		if (GtOnlyModules.Contains(Edge.Source.NodeId) || GtOnlyModules.Contains(Edge.Target.NodeId))
+		{
+			OutError = FString::Printf(
+				TEXT("模块图边 %lld 不能连接到无物理执行器的模块。"),
+				Edge.StableId
+			);
+			return false;
+		}
+		if (!NodeByStableId.Contains(Edge.Source.NodeId) || !NodeByStableId.Contains(Edge.Target.NodeId))
+		{
+			OutError = FString::Printf(TEXT("模块图边 %lld 的模块物理节点缺失。"), Edge.StableId);
+			return false;
+		}
+		const TArray<CirrovaContainer::FPortId>* SourcePorts = PortsByStableId.Find(Edge.Source.NodeId);
+		const TArray<CirrovaContainer::FPortId>* TargetPorts = PortsByStableId.Find(Edge.Target.NodeId);
+		if (!SourcePorts || !TargetPorts)
+		{
+			OutError = FString::Printf(TEXT("模块图边 %lld 的模块端口缺失。"), Edge.StableId);
+			return false;
+		}
+		const int32 SourcePortIndex = (*SourceDefinition)->Ports.IndexOfByPredicate(
+			[&Edge](const FCirrovaPortSchema& Port) { return Port.Name == Edge.Source.Port; });
+		const int32 TargetPortIndex = (*TargetDefinition)->Ports.IndexOfByPredicate(
+			[&Edge](const FCirrovaPortSchema& Port) { return Port.Name == Edge.Target.Port; });
+		if (SourcePortIndex == INDEX_NONE || TargetPortIndex == INDEX_NONE
+			|| !SourcePorts->IsValidIndex(SourcePortIndex)
+			|| !TargetPorts->IsValidIndex(TargetPortIndex))
+		{
+			OutError = FString::Printf(
+				TEXT("模块图边 %lld 的模块端口 %s -> %s 无效。"),
+				Edge.StableId,
+				*Edge.Source.Port.ToString(),
+				*Edge.Target.Port.ToString()
+			);
+			return false;
+		}
+		std::string ConnectError;
+		if (!Graph.Connect(
+			(*SourcePorts)[SourcePortIndex],
+			(*TargetPorts)[TargetPortIndex],
+			nullptr,
+			&ConnectError))
+		{
+			OutError = FString::Printf(
+				TEXT("模块图边 %lld 无法连接模块端口 %s -> %s：%s"),
+				Edge.StableId,
+				*Edge.Source.Port.ToString(),
+				*Edge.Target.Port.ToString(),
+				*FromUtf8(ConnectError)
+			);
+			return false;
+		}
+		if (FPlannedModuleBindings* TargetBindings = BindingsByStableId.Find(Edge.Target.NodeId))
+		{
+			bool bMarked = false;
+			for (FCirrovaBoundModulePort& Binding : TargetBindings->ShaftBindings)
+			{
+				if (Binding.Name == Edge.Target.Port)
+				{
+					Binding.bConnected = true;
+					bMarked = true;
+					break;
+				}
+			}
+			if (!bMarked)
+			{
+				for (FCirrovaBoundModulePort& Binding : TargetBindings->TriggerBindings)
+				{
+					if (Binding.Name == Edge.Target.Port)
+					{
+						Binding.bConnected = true;
+						break;
+					}
+				}
+			}
+		}
 	}
 
 	if (!Next->Simulator->Recompile(&CompileError))
@@ -537,7 +653,11 @@ bool FCirrovaModuleAssembly::CompileAndPublish(
 		}
 		const FInstance* Binding = ByNode.Find(Info.Node.Raw());
 		const FCirrovaModuleTypeDescriptor* TypeDescriptor = Binding ? Registered.Find(Binding->Type) : nullptr;
-		const FPlannedModuleBindings* PlannedBindings = NodeBindings.Find(Info.Node.Raw());
+		const FPlannedModuleBindings* PlannedBindings = nullptr;
+		if (Binding && Candidate.IsValidIndex(Binding->ConfigIndex))
+		{
+			PlannedBindings = BindingsByStableId.Find(Candidate[Binding->ConfigIndex].StableId);
+		}
 		if (!Binding || !TypeDescriptor || !PlannedBindings
 			|| Info.Metadata.ModuleType != Binding->Type
 			|| Info.Metadata.StableId != static_cast<uint64>(Candidate[Binding->ConfigIndex].StableId)
@@ -583,20 +703,6 @@ bool FCirrovaModuleAssembly::CompileAndPublish(
 			}
 		}
 
-		const FCirrovaBoundModulePort* LegacyTrigger =
-			FindPreferredConnectedBinding(Effector.TriggerBindings, CirrovaModuleGraph::SinkPort);
-		if (LegacyTrigger)
-		{
-			Effector.TriggerPort = LegacyTrigger->Port;
-			Effector.bTriggerConnected = true;
-		}
-		const FCirrovaBoundModulePort* LegacyShaft =
-			FindPreferredConnectedBinding(Effector.ShaftBindings, CirrovaModuleGraph::ShaftPort);
-		if (LegacyShaft)
-		{
-			Effector.ShaftPort = LegacyShaft->Port;
-			Effector.bShaftConnected = true;
-		}
 		Next->Effectors.Add(MoveTemp(Effector));
 	}
 	if (Next->Effectors.Num() != ByNode.Num()) { return Fail(TEXT("候选计划缺少效应器。")); }
@@ -604,12 +710,13 @@ bool FCirrovaModuleAssembly::CompileAndPublish(
 	FCirrovaPlanRevisionLayout RevisionLayout;
 	RevisionLayout.Revision = Next->Revision;
 	RevisionLayout.LayoutId = BaseGtPlan.LayoutId;
-	RevisionLayout.Modules.Reserve(Next->Effectors.Num());
-	for (const FCirrovaBoundEffector& Effector : Next->Effectors)
+	RevisionLayout.Modules.Reserve(Candidate.Num());
+	for (int32 Index = 0; Index < Candidate.Num(); ++Index)
 	{
+		if (!Candidate[Index].bEnabled) { continue; }
 		FCirrovaPlanModuleRef ModuleRef;
-		ModuleRef.TypeId = Effector.TypeId;
-		ModuleRef.StableId = Effector.StableId;
+		ModuleRef.TypeId = Candidate[Index].TypeId;
+		ModuleRef.StableId = Candidate[Index].StableId;
 		RevisionLayout.Modules.Add(ModuleRef);
 	}
 	RevisionLayout.GtPlan = BaseGtPlan;
@@ -632,8 +739,12 @@ bool FCirrovaModuleAssembly::CompileAndPublish(
 	}
 	for (const FCirrovaBoundEffector& Effector : Next->Effectors)
 	{
-		const uint64 Type = Registry.GetGraphTypeId(Effector.TypeId);
-		const FCirrovaModuleTypeDescriptor* TypeDescriptor = Registered.Find(Type);
+		const FCirrovaResolvedModuleDefinition* const* FoundDefinition =
+			DefinitionByStableId.Find(Effector.StableId);
+		const uint64 Type = FoundDefinition && *FoundDefinition
+			? (*FoundDefinition)->GraphTypeId
+			: 0;
+		const FCirrovaModuleTypeDescriptor* TypeDescriptor = Type ? Registered.Find(Type) : nullptr;
 		if (!TypeDescriptor) { continue; }
 		for (const FCirrovaModuleOutputSchema& Schema : TypeDescriptor->Outputs)
 		{
@@ -721,11 +832,6 @@ bool FCirrovaModuleAssembly::SetTriggerLevel(const FName Name, const float Level
 void FCirrovaModuleAssembly::ResetLevels()
 {
 	for (float& Level : Inputs.Levels) { Level = 0.0f; }
-}
-
-void FCirrovaModuleAssembly::SetAnchorPort(const FName Name, const CirrovaContainer::FPortId Port)
-{
-	AnchorPorts.Add(Name, Port.Raw());
 }
 
 bool FCirrovaModuleAssembly::GetResolvedMode(

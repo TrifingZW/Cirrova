@@ -313,11 +313,7 @@ void FCirrovaDrivetrainRuntime::UpdateState(
 	{
 		InitializeState(In);
 	}
-	if (State.ShiftTimer > 0.0f && State.ShiftPhase == CirrovaEngine::ECirrovaShiftPhase::Idle)
-	{
-		// 兼容旧恢复状态：旧字段仅存在 ShiftTimer，补全阶段诊断。
-		State.ShiftPhase = CirrovaEngine::ECirrovaShiftPhase::Shifting;
-	}
+
 	if (DeltaTime <= 0.0f)
 	{
 		const float PhaseRamp = ComputeDrivetrainPhaseRamp(Config, State);

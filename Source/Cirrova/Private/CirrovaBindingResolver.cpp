@@ -65,7 +65,13 @@ namespace
 
 	bool IsSupportedProviderKind(const ECirrovaRoleProviderKind Kind)
 	{
-		return Kind == ECirrovaRoleProviderKind::Wheel;
+		return Kind == ECirrovaRoleProviderKind::Wheel
+			|| Kind == ECirrovaRoleProviderKind::Module;
+	}
+
+	bool IsValidModuleStableId(const int64 StableId)
+	{
+		return StableId > 0;
 	}
 }
 
@@ -122,7 +128,9 @@ ECirrovaRoleQueryResult FCirrovaRoleBindingResolver::ResolveWheelRole(
 			return Candidate.RoleName == RoleName;
 		}
 	);
-	if (!Binding || !IsSupportedProviderKind(Binding->ProviderKind))
+	if (!Binding
+		|| Binding->ProviderKind != ECirrovaRoleProviderKind::Wheel
+		|| !CirrovaRoleContract::IsProviderKindAllowed(Declaration.Type, Binding->ProviderKind))
 	{
 		return ECirrovaRoleQueryResult::RoleInvalid;
 	}
@@ -152,6 +160,158 @@ ECirrovaRoleQueryResult FCirrovaRoleBindingResolver::ResolveWheelRole(
 	return ECirrovaRoleQueryResult::HandleResolved;
 }
 
+ECirrovaRoleQueryResult FCirrovaRoleBindingResolver::ResolveRoleHandle(
+	const TArray<FCirrovaRoleDeclaration>& Declarations,
+	const TArray<FCirrovaRoleProviderBinding>& Bindings,
+	const FName RoleName,
+	const FCirrovaRoleLayoutContext& Layout,
+	FCirrovaRoleHandle& OutHandle
+)
+{
+	OutHandle = FCirrovaRoleHandle();
+	if (RoleName.IsNone()) { return ECirrovaRoleQueryResult::RoleInvalid; }
+
+	const int32 DeclarationCount = CountDeclarations(Declarations, RoleName);
+	if (DeclarationCount == 0) { return ECirrovaRoleQueryResult::RoleNotDeclared; }
+	if (DeclarationCount > 1) { return ECirrovaRoleQueryResult::RoleInvalid; }
+
+	const int32 DeclarationIndex = FindUniqueDeclaration(Declarations, RoleName);
+	if (DeclarationIndex == INDEX_NONE) { return ECirrovaRoleQueryResult::RoleInvalid; }
+	const FCirrovaRoleDeclaration& Declaration = Declarations[DeclarationIndex];
+	if (!CirrovaRoleContract::IsRoleTypeSupported(Declaration.Type))
+	{
+		return ECirrovaRoleQueryResult::RoleInvalid;
+	}
+
+	const int32 BindingCount = CountBindings(Bindings, RoleName);
+	if (BindingCount == 0) { return ECirrovaRoleQueryResult::Unbound; }
+	if (BindingCount > 1) { return ECirrovaRoleQueryResult::RoleInvalid; }
+
+	const FCirrovaRoleProviderBinding* Binding = Bindings.FindByPredicate(
+		[RoleName](const FCirrovaRoleProviderBinding& Candidate)
+		{
+			return Candidate.RoleName == RoleName;
+		}
+	);
+	if (!Binding
+		|| !IsSupportedProviderKind(Binding->ProviderKind)
+		|| !CirrovaRoleContract::IsProviderKindAllowed(Declaration.Type, Binding->ProviderKind))
+	{
+		return ECirrovaRoleQueryResult::RoleInvalid;
+	}
+
+	switch (Binding->ProviderKind)
+	{
+	case ECirrovaRoleProviderKind::Wheel:
+	{
+		if (Declaration.Type != ECirrovaRoleType::Wheel) { return ECirrovaRoleQueryResult::RoleInvalid; }
+		if (!IsValidWheelStableId(Binding->StableId)) { return ECirrovaRoleQueryResult::RoleInvalid; }
+		if (!Layout.bPhysicsActive || !Layout.WheelStableIds)
+		{
+			return ECirrovaRoleQueryResult::Unavailable;
+		}
+		const int32 Slot = Layout.WheelStableIds->IndexOfByKey(static_cast<int32>(Binding->StableId));
+		if (Slot == INDEX_NONE) { return ECirrovaRoleQueryResult::ProviderUnavailable; }
+
+		OutHandle.RoleName = RoleName;
+		OutHandle.RoleType = Declaration.Type;
+		OutHandle.ProviderKind = Binding->ProviderKind;
+		OutHandle.ProviderStableId = Binding->StableId;
+		OutHandle.ComponentInstanceId = Layout.ComponentInstanceId;
+		OutHandle.VehicleGeneration = Layout.VehicleGeneration;
+		OutHandle.LayoutId = Layout.LayoutId;
+		OutHandle.WheelSlot = Slot;
+		return ECirrovaRoleQueryResult::HandleResolved;
+	}
+	case ECirrovaRoleProviderKind::Module:
+	{
+		if (!IsValidModuleStableId(Binding->StableId)) { return ECirrovaRoleQueryResult::RoleInvalid; }
+		if (!Layout.ModuleStableIds) { return ECirrovaRoleQueryResult::Unavailable; }
+		if (!Layout.ModuleStableIds->Contains(Binding->StableId))
+		{
+			return ECirrovaRoleQueryResult::ProviderUnavailable;
+		}
+
+		OutHandle.RoleName = RoleName;
+		OutHandle.RoleType = Declaration.Type;
+		OutHandle.ProviderKind = Binding->ProviderKind;
+		OutHandle.ProviderStableId = Binding->StableId;
+		OutHandle.ComponentInstanceId = Layout.ComponentInstanceId;
+		OutHandle.VehicleGeneration = Layout.VehicleGeneration;
+		OutHandle.LayoutId = Layout.LayoutId;
+		OutHandle.WheelSlot = INDEX_NONE;
+		return ECirrovaRoleQueryResult::HandleResolved;
+	}
+	default:
+		return ECirrovaRoleQueryResult::RoleInvalid;
+	}
+}
+
+ECirrovaRoleQueryResult FCirrovaRoleBindingResolver::ValidateRoleHandle(
+	const TArray<FCirrovaRoleDeclaration>& Declarations,
+	const TArray<FCirrovaRoleProviderBinding>& Bindings,
+	const FCirrovaRoleHandle& Handle,
+	const FCirrovaRoleLayoutContext& Layout,
+	int32& OutSlot
+)
+{
+	OutSlot = INDEX_NONE;
+	if (!Handle.IsSet()) { return ECirrovaRoleQueryResult::InvalidHandle; }
+	if (Handle.ProviderKind == ECirrovaRoleProviderKind::Wheel)
+	{
+		return ValidateWheelHandle(Declarations, Bindings, Handle, Layout, OutSlot);
+	}
+	if (Handle.ProviderKind != ECirrovaRoleProviderKind::Module)
+	{
+		return ECirrovaRoleQueryResult::StaleHandle;
+	}
+	if (Handle.ComponentInstanceId != Layout.ComponentInstanceId)
+	{
+		return ECirrovaRoleQueryResult::StaleHandle;
+	}
+	if (Handle.VehicleGeneration != Layout.VehicleGeneration
+		|| Handle.LayoutId != Layout.LayoutId
+		|| !Layout.ModuleStableIds)
+	{
+		return ECirrovaRoleQueryResult::StaleHandle;
+	}
+
+	const int32 DeclarationCount = CountDeclarations(Declarations, Handle.RoleName);
+	if (DeclarationCount != 1) { return ECirrovaRoleQueryResult::StaleHandle; }
+	const int32 DeclarationIndex = FindUniqueDeclaration(Declarations, Handle.RoleName);
+	if (DeclarationIndex == INDEX_NONE) { return ECirrovaRoleQueryResult::StaleHandle; }
+	const FCirrovaRoleDeclaration& Declaration = Declarations[DeclarationIndex];
+	if (Declaration.Type != Handle.RoleType
+		|| !CirrovaRoleContract::IsRoleTypeSupported(Declaration.Type)
+		|| !CirrovaRoleContract::IsProviderKindAllowed(Declaration.Type, Handle.ProviderKind))
+	{
+		return ECirrovaRoleQueryResult::StaleHandle;
+	}
+
+	const int32 BindingCount = CountBindings(Bindings, Handle.RoleName);
+	if (BindingCount != 1) { return ECirrovaRoleQueryResult::StaleHandle; }
+	const FCirrovaRoleProviderBinding* Binding = Bindings.FindByPredicate(
+		[&Handle](const FCirrovaRoleProviderBinding& Candidate)
+		{
+			return Candidate.RoleName == Handle.RoleName;
+		}
+	);
+	if (!Binding
+		|| Binding->ProviderKind != Handle.ProviderKind
+		|| Binding->StableId != Handle.ProviderStableId
+		|| !IsValidModuleStableId(Handle.ProviderStableId))
+	{
+		return ECirrovaRoleQueryResult::StaleHandle;
+	}
+	if (!Layout.ModuleStableIds->Contains(Handle.ProviderStableId))
+	{
+		return ECirrovaRoleQueryResult::StaleHandle;
+	}
+
+	OutSlot = INDEX_NONE;
+	return ECirrovaRoleQueryResult::HandleResolved;
+}
+
 ECirrovaRoleQueryResult FCirrovaRoleBindingResolver::ValidateWheelHandle(
 	const TArray<FCirrovaRoleDeclaration>& Declarations,
 	const TArray<FCirrovaRoleProviderBinding>& Bindings,
@@ -162,6 +322,11 @@ ECirrovaRoleQueryResult FCirrovaRoleBindingResolver::ValidateWheelHandle(
 {
 	OutSlot = INDEX_NONE;
 	if (!Handle.IsSet()) { return ECirrovaRoleQueryResult::InvalidHandle; }
+	if (Handle.RoleType != ECirrovaRoleType::Wheel
+		|| Handle.ProviderKind != ECirrovaRoleProviderKind::Wheel)
+	{
+		return ECirrovaRoleQueryResult::StaleHandle;
+	}
 	if (Handle.ComponentInstanceId != Layout.ComponentInstanceId)
 	{
 		return ECirrovaRoleQueryResult::StaleHandle;
@@ -212,6 +377,7 @@ void FCirrovaRoleBindingResolver::CollectDiagnostics(
 )
 {
 	TSet<FName> DeclaredNames;
+	TMap<FName, ECirrovaRoleType> DeclaredTypes;
 	TSet<FName> SeenDeclarationNames;
 	for (const FCirrovaRoleDeclaration& Declaration : Declarations)
 	{
@@ -243,7 +409,8 @@ void FCirrovaRoleBindingResolver::CollectDiagnostics(
 		}
 		SeenDeclarationNames.Add(Declaration.RoleName);
 		DeclaredNames.Add(Declaration.RoleName);
-		if (Declaration.Type != ECirrovaRoleType::Wheel)
+		DeclaredTypes.Add(Declaration.RoleName, Declaration.Type);
+		if (!CirrovaRoleContract::IsRoleTypeSupported(Declaration.Type))
 		{
 			OutDiagnostics.Add(MakeDiagnostic(
 				ECirrovaRoleDiagnosticSeverity::Error,
@@ -274,6 +441,11 @@ void FCirrovaRoleBindingResolver::CollectDiagnostics(
 			continue;
 		}
 
+		const ECirrovaRoleType* DeclaredType = DeclaredTypes.Find(Binding.RoleName);
+		const ECirrovaRoleType DiagnosticRoleType = DeclaredType
+			? *DeclaredType
+			: ECirrovaRoleType::Wheel;
+
 		int32& Count = BindingCounts.FindOrAdd(Binding.RoleName);
 		++Count;
 		if (Count > 1)
@@ -282,7 +454,7 @@ void FCirrovaRoleBindingResolver::CollectDiagnostics(
 				ECirrovaRoleDiagnosticSeverity::Error,
 				DuplicateBindingCode(),
 				Binding.RoleName,
-				ECirrovaRoleType::Wheel,
+				DiagnosticRoleType,
 				Binding.ProviderKind,
 				Binding.StableId,
 				FString::Printf(TEXT("角色 %s 存在多个提供者映射，无法唯一解析。"), *Binding.RoleName.ToString())
@@ -296,60 +468,120 @@ void FCirrovaRoleBindingResolver::CollectDiagnostics(
 				ECirrovaRoleDiagnosticSeverity::Error,
 				BindingWithoutDeclarationCode(),
 				Binding.RoleName,
-				ECirrovaRoleType::Wheel,
+				DiagnosticRoleType,
 				Binding.ProviderKind,
 				Binding.StableId,
 				FString::Printf(TEXT("角色 %s 的提供者映射没有对应声明。"), *Binding.RoleName.ToString())
 			));
 			continue;
 		}
-		if (!IsSupportedProviderKind(Binding.ProviderKind))
+
+		const bool bDeclaredTypeSupported = DeclaredType
+			&& CirrovaRoleContract::IsRoleTypeSupported(*DeclaredType);
+		const bool bProviderKindAllowed = bDeclaredTypeSupported
+			? CirrovaRoleContract::IsProviderKindAllowed(*DeclaredType, Binding.ProviderKind)
+			: IsSupportedProviderKind(Binding.ProviderKind);
+		if (!bProviderKindAllowed)
 		{
+			const FString Message = bDeclaredTypeSupported
+				? FString::Printf(
+					TEXT("角色 %s 的提供者种类 %s 不被角色类型 %s 允许。"),
+					*Binding.RoleName.ToString(),
+					*CirrovaRoleContract::GetProviderKindName(Binding.ProviderKind).ToString(),
+					*CirrovaRoleContract::GetRoleTypeName(*DeclaredType).ToString()
+				)
+				: FString::Printf(
+					TEXT("角色 %s 的提供者种类不受支持。"),
+					*Binding.RoleName.ToString()
+				);
 			OutDiagnostics.Add(MakeDiagnostic(
 				ECirrovaRoleDiagnosticSeverity::Error,
 				UnsupportedProviderCode(),
 				Binding.RoleName,
-				ECirrovaRoleType::Wheel,
+				DiagnosticRoleType,
 				Binding.ProviderKind,
 				Binding.StableId,
-				FString::Printf(TEXT("角色 %s 的提供者种类不受支持。"), *Binding.RoleName.ToString())
-			));
-			continue;
-		}
-		if (!IsValidWheelStableId(Binding.StableId))
-		{
-			OutDiagnostics.Add(MakeDiagnostic(
-				ECirrovaRoleDiagnosticSeverity::Error,
-				InvalidStableIdCode(),
-				Binding.RoleName,
-				ECirrovaRoleType::Wheel,
-				Binding.ProviderKind,
-				Binding.StableId,
-				FString::Printf(
-					TEXT("角色 %s 的车轮稳定标识 %lld 超出有效范围。"),
-					*Binding.RoleName.ToString(),
-					Binding.StableId
-				)
+				Message
 			));
 			continue;
 		}
 
-		if (Layout.bPhysicsActive && Layout.WheelStableIds
-			&& Layout.WheelStableIds->IndexOfByKey(static_cast<int32>(Binding.StableId)) == INDEX_NONE)
+		if (Binding.ProviderKind == ECirrovaRoleProviderKind::Wheel)
 		{
-			OutDiagnostics.Add(MakeDiagnostic(
-				ECirrovaRoleDiagnosticSeverity::Error,
-				ProviderUnavailableCode(),
-				Binding.RoleName,
-				ECirrovaRoleType::Wheel,
-				Binding.ProviderKind,
-				Binding.StableId,
-				FString::Printf(
-					TEXT("角色 %s 映射的车轮稳定标识 %lld 不在当前活动轮布局中。"),
-					*Binding.RoleName.ToString(),
-					Binding.StableId
-				)
-			));
+			if (!IsValidWheelStableId(Binding.StableId))
+			{
+				OutDiagnostics.Add(MakeDiagnostic(
+					ECirrovaRoleDiagnosticSeverity::Error,
+					InvalidStableIdCode(),
+					Binding.RoleName,
+					DiagnosticRoleType,
+					Binding.ProviderKind,
+					Binding.StableId,
+					FString::Printf(
+						TEXT("角色 %s 的车轮稳定标识 %lld 超出有效范围。"),
+						*Binding.RoleName.ToString(),
+						Binding.StableId
+					)
+				));
+				continue;
+			}
+
+			if (Layout.bPhysicsActive && Layout.WheelStableIds
+				&& Layout.WheelStableIds->IndexOfByKey(static_cast<int32>(Binding.StableId)) == INDEX_NONE)
+			{
+				OutDiagnostics.Add(MakeDiagnostic(
+					ECirrovaRoleDiagnosticSeverity::Error,
+					ProviderUnavailableCode(),
+					Binding.RoleName,
+					DiagnosticRoleType,
+					Binding.ProviderKind,
+					Binding.StableId,
+					FString::Printf(
+						TEXT("角色 %s 映射的车轮稳定标识 %lld 不在当前活动轮布局中。"),
+						*Binding.RoleName.ToString(),
+						Binding.StableId
+					)
+				));
+			}
+			continue;
+		}
+
+		if (Binding.ProviderKind == ECirrovaRoleProviderKind::Module)
+		{
+			if (!IsValidModuleStableId(Binding.StableId))
+			{
+				OutDiagnostics.Add(MakeDiagnostic(
+					ECirrovaRoleDiagnosticSeverity::Error,
+					InvalidStableIdCode(),
+					Binding.RoleName,
+					DiagnosticRoleType,
+					Binding.ProviderKind,
+					Binding.StableId,
+					FString::Printf(
+						TEXT("角色 %s 的模块稳定标识 %lld 必须为正整数。"),
+						*Binding.RoleName.ToString(),
+						Binding.StableId
+					)
+				));
+				continue;
+			}
+
+			if (Layout.ModuleStableIds && !Layout.ModuleStableIds->Contains(Binding.StableId))
+			{
+				OutDiagnostics.Add(MakeDiagnostic(
+					ECirrovaRoleDiagnosticSeverity::Error,
+					ProviderUnavailableCode(),
+					Binding.RoleName,
+					DiagnosticRoleType,
+					Binding.ProviderKind,
+					Binding.StableId,
+					FString::Printf(
+						TEXT("角色 %s 映射的模块稳定标识 %lld 不在当前活动模块布局中。"),
+						*Binding.RoleName.ToString(),
+						Binding.StableId
+					)
+				));
+			}
 		}
 	}
 
@@ -357,11 +589,12 @@ void FCirrovaRoleBindingResolver::CollectDiagnostics(
 	{
 		if (!BindingCounts.Contains(RoleName))
 		{
+			const ECirrovaRoleType* DeclaredType = DeclaredTypes.Find(RoleName);
 			OutDiagnostics.Add(MakeDiagnostic(
 				ECirrovaRoleDiagnosticSeverity::Error,
 				UnboundRoleCode(),
 				RoleName,
-				ECirrovaRoleType::Wheel,
+				DeclaredType ? *DeclaredType : ECirrovaRoleType::Wheel,
 				ECirrovaRoleProviderKind::Wheel,
 				-1,
 				FString::Printf(TEXT("角色 %s 已声明但没有提供者映射。"), *RoleName.ToString())

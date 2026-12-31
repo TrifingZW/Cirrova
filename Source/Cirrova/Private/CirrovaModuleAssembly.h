@@ -8,6 +8,7 @@
 #include <memory>
 
 struct FCirrovaModuleGraphDocument;
+struct FCirrovaResolvedModuleDefinition;
 
 /** GT 的模块编辑会话。模板只含固定车体拓扑；发布后不再访问任何 PT 仿真器或执行器状态。 */
 class FCirrovaModuleAssembly final
@@ -23,10 +24,13 @@ public:
 	/** 最近一次接受的计划；PT 可以在多个 GT 修订之后才采用它。 */
 	const TSharedPtr<FCirrovaModulePlan, ESPMode::ThreadSafe>& GetPlan() const { return Plan; }
 
-	/** 从模板编译完整候选；失败不发布，不改通道。初装延续未知类型跳过策略，运行时严格拒绝。 */
-	bool Submit(const TArray<FCirrovaModuleConfig>& Candidate, bool bStartup, FString& OutError);
 	/** 显式图始终严格校验；仅在同一文档身份内迁移输入和执行器。 */
-	bool Submit(const FCirrovaModuleGraphDocument& Document, bool bStartup, FString& OutError);
+	bool Submit(
+		const FCirrovaModuleGraphDocument& Document,
+		const TArray<FCirrovaResolvedModuleDefinition>& ResolvedDefinitions,
+		bool bStartup,
+		FString& OutError
+	);
 	/** 把修订与对应的电平一起拷入 Chaos 输入快照。 */
 	void Snapshot(FCirrovaVehicleAsyncInput& Out) const;
 	/** 写入配置槽对应的通道（bool 兼容：写入 1/0 浮点电平）；禁用或不存在的槽返回 false。 */
@@ -41,8 +45,6 @@ public:
 	void ResetLevels();
 	/** 查询效果器上次编译解析出的执行模式与类别掩码；无匹配效应器返回 false。 */
 	bool GetResolvedMode(int64 StableId, uint32& OutModeId, uint32& OutClassMask) const;
-	/** 注册车体拓扑的轴锚点端口；在游戏线程 Submit 前调用。 */
-	void SetAnchorPort(FName Name, CirrovaContainer::FPortId Port);
 	/** 首个编译计划的修订号基值（用于重建后修订号连续递增）；0 表示按旧默认 1。 */
 	void SetInitialRevision(uint64 InRevision) { InitialRevision = InRevision; }
 	/** 注入基础 GT 计划与 PT 采样描述；后续每个修订继承并补充模块输出声明。 */
@@ -64,8 +66,12 @@ public:
 	}
 
 private:
-	bool CompileAndPublish(const TArray<FCirrovaModuleConfig>& Candidate,
-		const FCirrovaModuleGraphDocument* Document, bool bStartup, FString& OutError);
+	bool CompileAndPublish(
+		const FCirrovaModuleGraphDocument& Document,
+		const TArray<FCirrovaResolvedModuleDefinition>& ResolvedDefinitions,
+		bool bStartup,
+		FString& OutError
+	);
 
 	struct FInputs
 	{
@@ -85,7 +91,7 @@ private:
 
 	std::unique_ptr<CirrovaContainer::FSimulator> Base = std::make_unique<CirrovaContainer::FSimulator>();
 	TSharedPtr<FCirrovaModulePlan, ESPMode::ThreadSafe> Plan;
-	// 0 仅标识旧列表模式；文档身份由 Validate 保证为正。
+	// 文档身份；仅在同一身份内迁移输入与执行器。
 	int64 AssemblyId = 0;
 	TArray<FCirrovaModuleConfig> Configs;
 	TMap<int64, FInstance> Instances;
@@ -93,8 +99,6 @@ private:
 	FCirrovaGtPlan BaseGtPlan;
 	TArray<FCirrovaPtSampleBinding> BaseSampleBindings;
 	TArray<FCirrovaPlanRevisionLayout> RevisionLayouts;
-	// 锚点端口以原始 ID 保存，避免 TMap 依赖核心 ID 的哈希特化。
-	TMap<FName, uint64> AnchorPorts;
 	// 首个计划修订号基值（拓扑重建时由组件设定）。
 	uint64 InitialRevision = 0;
 	// 1D 岛隐式求解开关；模块重编译/分叉后仍需生效。

@@ -588,7 +588,7 @@ namespace
 		return FMath::IsFinite(Cos) && Cos >= SafeMinCos;
 	}
 
-	/** 显式车轮基：将底盘本地上方向/前向变换到世界并重新正交化；失败时由调用方回退旧轴基。 */
+	/** 显式车轮基：将底盘本地上方向/前向变换到世界并重新正交化；失败时由调用方回退默认轴基。 */
 	bool BuildExplicitWheelBasisWorld(
 		const FTransform& ChassisToWorld,
 		const FCirrovaWheelRuntime& Wheel,
@@ -1003,10 +1003,8 @@ namespace
 			SteeringAxis,
 			Wheel.bSteerable ? Wheel.SteeringAngleRad : 0.0f
 		);
-		const EAxis::Type ForwardAxis = Wheel.AxisType == ECirrovaWheelAxisType::Y ? EAxis::Y : EAxis::X;
-		const EAxis::Type SpinAxis = Wheel.AxisType == ECirrovaWheelAxisType::Y ? EAxis::X : EAxis::Y;
 		FVector ExplicitUp0 = ChassisToWorld.GetUnitAxis(EAxis::Z);
-		FVector ExplicitForward0 = ChassisToWorld.GetUnitAxis(ForwardAxis);
+		FVector ExplicitForward0 = ChassisToWorld.GetUnitAxis(EAxis::X);
 		FVector ExplicitRight0 = ChassisToWorld.GetUnitAxis(EAxis::Y);
 		const bool bExplicitBasis = BuildExplicitWheelBasisWorld(
 			ChassisToWorld,
@@ -1020,14 +1018,14 @@ namespace
 		const FVector SteeredExplicitUp = SteeringRotation.RotateVector(ExplicitUp0).GetSafeNormal();
 		const FVector WheelSpinAxis = bExplicitBasis
 			? SteeredExplicitRight
-			: SteeringRotation.RotateVector(ChassisToWorld.GetUnitAxis(SpinAxis)).GetSafeNormal();
+			: SteeringRotation.RotateVector(ChassisToWorld.GetUnitAxis(EAxis::Y)).GetSafeNormal();
 		Wheel.WheelSpinAxisWorld = WheelSpinAxis;
 		Wheel.WheelUpWorld = bExplicitBasis
 			? SteeredExplicitUp
 			: SteeringRotation.RotateVector(ChassisToWorld.GetUnitAxis(EAxis::Z)).GetSafeNormal();
 		Wheel.WheelForwardWorld = bExplicitBasis
 			? SteeredExplicitForward
-			: SteeringRotation.RotateVector(ChassisToWorld.GetUnitAxis(ForwardAxis)).GetSafeNormal();
+			: SteeringRotation.RotateVector(ChassisToWorld.GetUnitAxis(EAxis::X)).GetSafeNormal();
 
 		Wheel.bInContact = false;
 		Wheel.GroundProxy = nullptr;
@@ -1468,12 +1466,12 @@ namespace
 
 		const FVector ForwardBase = bExplicitBasis
 			? SteeredExplicitForward
-			: SteeringRotation.RotateVector(ChassisToWorld.GetUnitAxis(ForwardAxis));
+			: SteeringRotation.RotateVector(ChassisToWorld.GetUnitAxis(EAxis::X));
 		FVector Forward = (ForwardBase - Wheel.ContactNormal * FVector::DotProduct(ForwardBase, Wheel.ContactNormal))
 			.GetSafeNormal();
 		if (Forward.IsNearlyZero())
 		{
-			Forward = bExplicitBasis ? SteeredExplicitForward : ChassisToWorld.GetUnitAxis(ForwardAxis);
+			Forward = bExplicitBasis ? SteeredExplicitForward : ChassisToWorld.GetUnitAxis(EAxis::X);
 			if (Forward.IsNearlyZero()) { Forward = ForwardBase; }
 		}
 		if (Wheel.bReverseDirection) { Forward = -Forward; }
@@ -1888,6 +1886,22 @@ namespace
 		Wheel.SupportForce = Axis * (AppliedSuspension + Wheel.AntiRollForce);
 	}
 
+	/** 轮胎约束的轮端转动惯量：取轮轴所在刚体在容器中的有效惯量，包含同轴刚性耦合的发动机与其余车轮。 */
+	float ResolveWheelTireInertia(const FCirrovaVehicleRuntime& Runtime, const FCirrovaWheelRuntime& Wheel)
+	{
+		float Inertia = Wheel.EffectiveInertia > KINDA_SMALL_NUMBER ? Wheel.EffectiveInertia : Runtime.WheelInertia;
+		if (Runtime.Graph && Runtime.Graph->Simulator && Wheel.ShaftPort.IsValid())
+		{
+			float PortInertia = 0.0f;
+			if (Runtime.Graph->Simulator->EffectiveInertia(Wheel.ShaftPort, PortInertia)
+				&& FMath::IsFinite(PortInertia) && PortInertia > KINDA_SMALL_NUMBER)
+			{
+				Inertia = PortInertia;
+			}
+		}
+		return Inertia;
+	}
+
 	/** 外力回退的单轮轮胎冲量解与车轮反作用力矩回注。 */
 	void SolveTire(
 		FCirrovaVehicleRuntime& Runtime,
@@ -1931,9 +1945,7 @@ namespace
 
 		const CirrovaEngine::FTireModel Model = MakeTireModel(Runtime, Wheel);
 		const float EffectiveNormalLoad = EffectiveTireNormalLoad(Wheel);
-		const float EffectiveInertia = Wheel.EffectiveInertia > 0.0f
-			                               ? Wheel.EffectiveInertia
-			                               : Runtime.WheelInertia;
+		const float EffectiveInertia = ResolveWheelTireInertia(Runtime, Wheel);
 		const float RelaxedOmega = Wheel.Radius > KINDA_SMALL_NUMBER
 			? Wheel.RelaxedSurfaceSpeed / Wheel.Radius
 			: Wheel.Omega;
@@ -2212,9 +2224,7 @@ namespace
 
 			const CirrovaEngine::FTireModel Model = MakeTireModel(Runtime, Wheel);
 			const float EffectiveNormalLoad = EffectiveTireNormalLoad(Wheel);
-			const float EffectiveInertia = Wheel.EffectiveInertia > KINDA_SMALL_NUMBER
-				? Wheel.EffectiveInertia
-				: Runtime.WheelInertia;
+			const float EffectiveInertia = ResolveWheelTireInertia(Runtime, Wheel);
 			const float RelaxedOmega = Wheel.Radius > KINDA_SMALL_NUMBER
 				? Wheel.RelaxedSurfaceSpeed / Wheel.Radius
 				: Wheel.Omega;
@@ -2301,10 +2311,7 @@ namespace
 				Settings.RelaxedWheelSurfaceSpeed = WheelRelaxedSurfaceSpeed;
 				Settings.WheelAngularVelocity = FMath::IsFinite(Wheel.Omega) ? Wheel.Omega : 0.0f;
 				Settings.WheelRadiusCm = Wheel.Radius * MeterToCentimeter;
-				const float ConstraintInertia = Wheel.EffectiveInertia > KINDA_SMALL_NUMBER
-					? Wheel.EffectiveInertia
-					: Runtime.WheelInertia;
-				Settings.WheelInertiaKgCm2 = FMath::Max(ConstraintInertia, 0.0f)
+				Settings.WheelInertiaKgCm2 = FMath::Max(EffectiveInertia, 0.0f)
 				 * MeterToCentimeter * MeterToCentimeter;
 				// 制动扭矩容量作为轮端 DOF 的速度约束行界进入求解器；锁止由制动行与
 				// 轮胎行的容量竞争涌现，不再预先判定。
@@ -2402,11 +2409,30 @@ namespace
 		return Omega;
 	}
 
-	/** 写入全部油门信号端口：ThrottleSignalPorts 非空时逐端口去重写入，否则回退旧单端口。 */
+	/** 写入全部油门信号端口：模块化拓扑按动力源独立写入；否则逐端口去重写入或回退旧单端口。 */
 	void WriteThrottleSignals(FCirrovaVehicleRuntime& Runtime, const float Throttle)
 	{
 		if (!Runtime.Graph || !Runtime.Graph->Simulator) { return; }
 		CirrovaContainer::FSimulator* Simulator = Runtime.Graph->Simulator.Get();
+		if (Runtime.bPerPowerSourceThrottle
+			&& Runtime.PowerSources.Num() > 0
+			&& Runtime.PowerSourceThrottleValues.Num() == Runtime.PowerSources.Num())
+		{
+			const float Modulation = FMath::IsFinite(Runtime.TCSModulation)
+				? FMath::Clamp(Runtime.TCSModulation, 0.0f, 1.0f)
+				: 1.0f;
+			for (int32 SourceIndex = 0; SourceIndex < Runtime.PowerSources.Num(); ++SourceIndex)
+			{
+				const CirrovaContainer::FPortId Port = Runtime.PowerSources[SourceIndex].ThrottlePort;
+				if (!Port.IsValid()) { continue; }
+				const float SourceThrottle = Runtime.PowerSourceThrottleValues[SourceIndex];
+				const float Value = FMath::IsFinite(SourceThrottle)
+					? FMath::Clamp(FMath::Clamp(SourceThrottle, 0.0f, 1.0f) * Modulation, 0.0f, 1.0f)
+					: 0.0f;
+				Simulator->WriteSignal(Port, Value);
+			}
+			return;
+		}
 		const float SafeThrottle = FMath::IsFinite(Throttle) ? Throttle : 0.0f;
 		TArray<CirrovaContainer::FPortId> Written;
 		const auto WritePort = [Simulator, &Written, SafeThrottle](const CirrovaContainer::FPortId Port)
@@ -2467,15 +2493,6 @@ namespace
 					Context.ShaftOmegaRad = Omega;
 				}
 			}
-			else if (Binding.bShaftConnected && Binding.ShaftPort.IsValid())
-			{
-				float Omega = 0.0f;
-				if (Graph.Simulator->ReadOmega(Binding.ShaftPort, Omega) && FMath::IsFinite(Omega))
-				{
-					Context.bShaftConnected = true;
-					Context.ShaftOmegaRad = Omega;
-				}
-			}
 			Binding.Executor->OnPhysicsSubstep(Context);
 		}
 	}
@@ -2492,7 +2509,7 @@ namespace
 		if (!Graph.Simulator) { return; }
 		const TArray<FCirrovaShaftTorqueCommand>& ShaftTorques = Commands.GetShaftTorques();
 
-		// 先收集全部已连接绑定端口（含旧单轴别名端口），全局去重后只清零一次。
+		// 先收集全部已连接绑定端口，全局去重后只清零一次。
 		TArray<CirrovaContainer::FPortId> ConnectedPorts;
 		const auto AddConnectedPort = [&ConnectedPorts](const CirrovaContainer::FPortId Port)
 		{
@@ -2511,10 +2528,6 @@ namespace
 				{
 					AddConnectedPort(PortBinding.Port);
 				}
-			}
-			if (Binding.bShaftConnected && Binding.ShaftPort.IsValid())
-			{
-				AddConnectedPort(Binding.ShaftPort);
 			}
 		}
 		for (const CirrovaContainer::FPortId& Port : ConnectedPorts)
@@ -2543,37 +2556,14 @@ namespace
 			for (const FCirrovaShaftTorqueCommand& Command : ShaftTorques)
 			{
 				if (Command.SourceModule != Binding.ConfigIndex || !FMath::IsFinite(Command.TorqueNm)) { continue; }
+				// 按声明槽位精确寻址，不跨轴回退。
 				CirrovaContainer::FPortId TargetPort{};
-				if (Command.TargetShaftSlot == INDEX_NONE)
+				for (const FCirrovaBoundModulePort& PortBinding : Binding.ShaftBindings)
 				{
-					// 旧单轴语义：优先旧别名端口，否则首个已连接命名轴。
-					if (Binding.bShaftConnected && Binding.ShaftPort.IsValid())
+					if (PortBinding.Slot == Command.TargetShaftSlot && PortBinding.bConnected && PortBinding.Port.IsValid())
 					{
-						TargetPort = Binding.ShaftPort;
-					}
-					else
-					{
-						for (const FCirrovaBoundModulePort& PortBinding : Binding.ShaftBindings)
-						{
-							if (PortBinding.bConnected && PortBinding.Port.IsValid())
-							{
-								TargetPort = PortBinding.Port;
-								break;
-							}
-						}
-					}
-				}
-				else
-				{
-					// 多轴语义按声明槽位精确寻址，不跨轴回退。
-					for (const FCirrovaBoundModulePort& PortBinding : Binding.ShaftBindings)
-					{
-						if (PortBinding.Slot == Command.TargetShaftSlot
-							&& PortBinding.bConnected && PortBinding.Port.IsValid())
-						{
-							TargetPort = PortBinding.Port;
-							break;
-						}
+						TargetPort = PortBinding.Port;
+						break;
 					}
 				}
 				if (!TargetPort.IsValid()) { continue; }
@@ -2705,41 +2695,8 @@ namespace
 				Context.SignalInputs.Add(Sample);
 			}
 
-			// 旧单触发别名：优先 TriggerPort，否则首个已连接的命名触发输入。
-			CirrovaContainer::FPortId LegacyTriggerPort{};
-			bool bLegacyTriggerConnected = false;
-			if (Binding.bTriggerConnected)
-			{
-				LegacyTriggerPort = Binding.TriggerPort;
-				bLegacyTriggerConnected = true;
-			}
-			else
-			{
-				for (const FCirrovaBoundModulePort& TriggerBinding : Binding.TriggerBindings)
-				{
-					if (TriggerBinding.bConnected && TriggerBinding.Port.IsValid())
-					{
-						LegacyTriggerPort = TriggerBinding.Port;
-						bLegacyTriggerConnected = true;
-						break;
-					}
-				}
-			}
 			Context.ModuleIndex = Binding.ConfigIndex;
 			Context.ResolvedModeId = Binding.ResolvedModeId;
-			if (bLegacyTriggerConnected)
-			{
-				float Signal = 0.0f;
-				if (!Graph.Simulator->ReadSignal(LegacyTriggerPort, Signal)) { continue; }
-				if (!FMath::IsFinite(Signal)) { Signal = 0.0f; }
-				Context.TriggerLevel = FMath::Clamp(Signal, 0.0f, 1.0f);
-				Context.bTriggered = Context.TriggerLevel > 0.5f;
-			}
-			else
-			{
-				Context.TriggerLevel = 0.0f;
-				Context.bTriggered = false;
-			}
 
 			Context.Shafts.Reset();
 			for (const FCirrovaBoundModulePort& ShaftBinding : Binding.ShaftBindings)
@@ -2755,54 +2712,20 @@ namespace
 				Sample.bConnected = bReadOk && bFinite;
 				Context.Shafts.Add(Sample);
 			}
-			Context.bShaftConnected = false;
-			Context.ShaftOmegaRad = 0.0f;
-			{
-				const FCirrovaModuleShaftSample* LegacySample = nullptr;
-				for (const FCirrovaModuleShaftSample& Sample : Context.Shafts)
-				{
-					if (Sample.bConnected && Sample.Name == FName(TEXT("Shaft")))
-					{
-						LegacySample = &Sample;
-						break;
-					}
-				}
-				if (!LegacySample)
-				{
-					for (const FCirrovaModuleShaftSample& Sample : Context.Shafts)
-					{
-						if (Sample.bConnected)
-						{
-							LegacySample = &Sample;
-							break;
-						}
-					}
-				}
-				if (LegacySample)
-				{
-					Context.bShaftConnected = true;
-					Context.ShaftOmegaRad = LegacySample->OmegaRad;
-				}
-				else if (Binding.ShaftBindings.IsEmpty()
-					&& Binding.bShaftConnected && Binding.ShaftPort.IsValid())
-				{
-					// 旧计划可能只填旧别名字段；无命名轴绑定时保持兼容读取。
-					float Omega = 0.0f;
-					if (Graph.Simulator->ReadOmega(Binding.ShaftPort, Omega) && FMath::IsFinite(Omega))
-					{
-						Context.bShaftConnected = true;
-						Context.ShaftOmegaRad = Omega;
-					}
-				}
-			}
 			Binding.Executor->PreSolve(Context, Runtime.CommandBuffer);
 
 			FCirrovaModuleOutput ModuleOutput;
 			ModuleOutput.StableId = Binding.StableId;
 			ModuleOutput.ConfigIndex = Binding.ConfigIndex;
 			ModuleOutput.TypeId = Binding.TypeId;
-			ModuleOutput.bTriggered = Context.bTriggered;
-			ModuleOutput.TriggerLevel = Context.TriggerLevel;
+			if (const FCirrovaModulePortSample* TriggerSample = Context.FindSignalInput(FName(TEXT("Trigger"))))
+			{
+				if (TriggerSample->bValid && FMath::IsFinite(TriggerSample->Value))
+				{
+					ModuleOutput.TriggerLevel = FMath::Clamp(TriggerSample->Value, 0.0f, 1.0f);
+					ModuleOutput.bTriggered = ModuleOutput.TriggerLevel > 0.5f;
+				}
+			}
 			Binding.Executor->GetAnimationState(ModuleOutput.AnimationState);
 			// 输出值统一在求解后由 SamplePostSolveModuleOutputs 按真实步后轴速采样。
 			ModuleOutput.bOutputsValid = true;
@@ -2881,8 +2804,6 @@ namespace
 			FCirrovaModuleContext Context = BaseContext;
 			Context.ModuleIndex = Binding.ConfigIndex;
 			Context.ResolvedModeId = Binding.ResolvedModeId;
-			Context.TriggerLevel = TargetOutput->TriggerLevel;
-			Context.bTriggered = TargetOutput->bTriggered;
 			Context.SignalInputs.Reset();
 			for (const FCirrovaBoundModulePort& TriggerBinding : Binding.TriggerBindings)
 			{
@@ -2910,29 +2831,6 @@ namespace
 				Sample.OmegaRad = (bReadOk && bFinite) ? Omega : 0.0f;
 				Sample.bConnected = bReadOk && bFinite;
 				Context.Shafts.Add(Sample);
-			}
-			Context.bShaftConnected = false;
-			Context.ShaftOmegaRad = 0.0f;
-			const FCirrovaModuleShaftSample* LegacySample = nullptr;
-			for (const FCirrovaModuleShaftSample& Sample : Context.Shafts)
-			{
-				if (!Sample.bConnected) { continue; }
-				if (Sample.Name == FName(TEXT("Shaft"))) { LegacySample = &Sample; break; }
-				if (!LegacySample) { LegacySample = &Sample; }
-			}
-			if (LegacySample)
-			{
-				Context.bShaftConnected = true;
-				Context.ShaftOmegaRad = LegacySample->OmegaRad;
-			}
-			else if (Binding.ShaftBindings.IsEmpty() && Binding.bShaftConnected && Binding.ShaftPort.IsValid())
-			{
-				float Omega = 0.0f;
-				if (Graph.Simulator->ReadOmega(Binding.ShaftPort, Omega) && FMath::IsFinite(Omega))
-				{
-					Context.bShaftConnected = true;
-					Context.ShaftOmegaRad = Omega;
-				}
 			}
 
 			TArray<FCirrovaModuleOutputValue> Outputs;
@@ -3500,9 +3398,11 @@ namespace
 			float LeanSteerLimitRad = static_cast<float>(PI) * 0.5f;
 			if (bLeanLimitEnabled && Wheel.bSteerable && LeanWheelBaseM > 0.0f)
 			{
-				FVector LocalUp = Wheel.WheelUpLocal;
+				FVector LocalUp = Wheel.bOverrideWheelBasis ? Wheel.WheelUpLocal : FVector::UpVector;
 				if (LocalUp.IsNearlyZero() || !IsFiniteVector3(LocalUp)) { LocalUp = FVector::UpVector; }
-				FVector SteeringAxisLocal = Wheel.SteeringAxisLocal;
+				FVector SteeringAxisLocal = Wheel.bOverrideWheelBasis
+					? Wheel.SteeringAxisLocal
+					: FVector::UpVector;
 				if (SteeringAxisLocal.IsNearlyZero() || !IsFiniteVector3(SteeringAxisLocal))
 				{
 					SteeringAxisLocal = FVector::UpVector;
@@ -3735,10 +3635,9 @@ namespace
 		);
 	}
 
-	/** 将车轮接触缓存的轮基编码为右手正交旋转四元数（列为 (Forward或Spin, Spin或Forward, Up)）。 */
+	/** 将车轮接触缓存的轮基编码为右手正交旋转四元数（列为 (Forward, Spin, Up)）。 */
 	FQuat CirrovaLodBuildBasisQuat(const FCirrovaWheelRuntime& Wheel)
 	{
-		const bool bLegacyY = !Wheel.bOverrideWheelBasis && Wheel.AxisType == ECirrovaWheelAxisType::Y;
 		FVector Up = FVector::UpVector;
 		if (IsFiniteVector3(Wheel.CachedWheelUpWorld) && !Wheel.CachedWheelUpWorld.IsNearlyZero())
 		{
@@ -3749,16 +3648,11 @@ namespace
 		{
 			ForwardCandidate = Wheel.CachedWheelForwardWorld.GetSafeNormal();
 		}
-		FVector SpinCandidate = FVector::RightVector;
-		if (IsFiniteVector3(Wheel.CachedWheelSpinAxisWorld) && !Wheel.CachedWheelSpinAxisWorld.IsNearlyZero())
-		{
-			SpinCandidate = Wheel.CachedWheelSpinAxisWorld.GetSafeNormal();
-		}
-		FVector Col0 = bLegacyY ? SpinCandidate : ForwardCandidate;
+		FVector Col0 = ForwardCandidate;
 		Col0 = (Col0 - Up * FVector::DotProduct(Col0, Up)).GetSafeNormal();
 		if (Col0.IsNearlyZero() || !IsFiniteVector3(Col0))
 		{
-			Col0 = bLegacyY ? FVector::RightVector : FVector::ForwardVector;
+			Col0 = FVector::ForwardVector;
 			Col0 = (Col0 - Up * FVector::DotProduct(Col0, Up)).GetSafeNormal();
 		}
 		if (Col0.IsNearlyZero() || !IsFiniteVector3(Col0)) { return FQuat::Identity; }
@@ -3825,19 +3719,9 @@ namespace
 		const FVector Col0 = Normalized.RotateVector(FVector::ForwardVector);
 		const FVector Col1 = Normalized.RotateVector(FVector::RightVector);
 		const FVector Col2 = Normalized.RotateVector(FVector::UpVector);
-		const bool bLegacyY = !Wheel.bOverrideWheelBasis && Wheel.AxisType == ECirrovaWheelAxisType::Y;
-		if (bLegacyY)
-		{
-			Wheel.CachedWheelSpinAxisWorld = Col0;
-			Wheel.CachedWheelForwardWorld = Col1;
-			Wheel.CachedWheelUpWorld = Col2;
-		}
-		else
-		{
-			Wheel.CachedWheelForwardWorld = Col0;
-			Wheel.CachedWheelSpinAxisWorld = Col1;
-			Wheel.CachedWheelUpWorld = Col2;
-		}
+		Wheel.CachedWheelForwardWorld = Col0;
+		Wheel.CachedWheelSpinAxisWorld = Col1;
+		Wheel.CachedWheelUpWorld = Col2;
 	}
 
 	/** 构造单轮接触/LOD 状态记录（15 字段，<= MaxValuesPerUnit）。 */
@@ -6089,6 +5973,21 @@ namespace
 
 		// 输入清洗与状态缓存（物理线程不直接读 UObject）。
 		Runtime.LastThrottleInput = CleanRange(Input.Throttle, 0.0f, 1.0f);
+		Runtime.PowerSourceThrottleValues.Reset();
+		if (Runtime.bPerPowerSourceThrottle
+			&& Runtime.PowerSources.Num() > 0
+			&& Input.PowerSourceThrottles.Num() == Runtime.PowerSources.Num())
+		{
+			Runtime.PowerSourceThrottleValues.SetNumUninitialized(Input.PowerSourceThrottles.Num());
+			for (int32 SourceIndex = 0; SourceIndex < Input.PowerSourceThrottles.Num(); ++SourceIndex)
+			{
+				Runtime.PowerSourceThrottleValues[SourceIndex] = CleanRange(
+					Input.PowerSourceThrottles[SourceIndex],
+					0.0f,
+					1.0f
+				);
+			}
+		}
 		Runtime.LastSteeringInput = CleanRange(Input.Steering, -1.0f, 1.0f);
 		Runtime.LastBrakeInput = CleanRange(Input.Brake, 0.0f, 1.0f);
 		Runtime.LastHandbrakeInput = CleanRange(Input.Handbrake, 0.0f, 1.0f);
@@ -7369,6 +7268,8 @@ void CirrovaApplyPreparedNetworkControl(
 		: 1.0f;
 	InOutInput.Channels = Prepared.Channels;
 	InOutInput.States = Prepared.States;
+	// 网络/重演控制覆盖后不再沿用 GT 本地独立油门，回退到权威全局油门。
+	InOutInput.PowerSourceThrottles.Reset();
 }
 
 void FCirrovaAsyncCallback::OnInjectInputs_External(int32 PhysicsStep, int32 NumSteps)

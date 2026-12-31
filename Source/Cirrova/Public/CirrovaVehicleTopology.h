@@ -4,6 +4,7 @@
 #include "CirrovaContainerCompiler.h"
 #include "CirrovaContainerGraph.h"
 #include "CirrovaModuleGraphDocument.h"
+#include "CirrovaObservation.h"
 #include "CirrovaOutputContract.h"
 
 /**
@@ -131,6 +132,10 @@ namespace CirrovaTopology
 
 		// 信号分发。
 		int32 SignalOutputCount = 0;
+
+		/** GT 控制路由元数据（不进入 PT 仿真）：动力源独立油门/启停通道名。 */
+		FName ControlChannel;
+		FName EnableChannel;
 	};
 
 	/** 具名端口边：按稳定节点 ID 与端口名连接。 */
@@ -371,16 +376,6 @@ namespace CirrovaTopology
 		TArray<FName> CapabilityDependencies;
 	};
 
-	/** GT 消费的观测样本：带有效位、采样阶段与单位；缺失不等于零。 */
-	struct FCirrovaObservationSample
-	{
-		FName StableKey;
-		float Value = 0.0f;
-		bool bValid = false;
-		ECirrovaSamplePhase Phase = ECirrovaSamplePhase::PostSolveResult;
-		ECirrovaOutputUnit Unit = ECirrovaOutputUnit::None;
-	};
-
 	/** PT 采样描述：仅含数值端口与单位/阶段，不含 UObject 或字段路径。 */
 	struct FCirrovaPtSampleBinding
 	{
@@ -458,7 +453,6 @@ using FCirrovaGtModuleOutput = CirrovaTopology::FCirrovaGtModuleOutput;
 using FCirrovaGtPresentationEntry = CirrovaTopology::FCirrovaGtPresentationEntry;
 using FCirrovaGtBehaviorSlot = CirrovaTopology::FCirrovaGtBehaviorSlot;
 using FCirrovaGtPlan = CirrovaTopology::FCirrovaGtPlan;
-using FCirrovaObservationSample = CirrovaTopology::FCirrovaObservationSample;
 using FCirrovaPtSampleBinding = CirrovaTopology::FCirrovaPtSampleBinding;
 using FCirrovaOutputSpec = CirrovaTopology::FCirrovaOutputSpec;
 using FCirrovaNodeSpec = CirrovaTopology::FCirrovaNodeSpec;

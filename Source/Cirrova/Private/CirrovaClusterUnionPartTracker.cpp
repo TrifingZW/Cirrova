@@ -24,9 +24,10 @@ void UCirrovaClusterUnionPartTracker::SetClusterUnion(UClusterUnionComponent* In
 void UCirrovaClusterUnionPartTracker::SetTargetVehicle(UCirrovaVehicleComponent* InVehicle)
 {
 	TargetVehicle = InVehicle;
-	if (TargetVehicle && bUseVehicleWheelTemplate && TargetVehicle->WheelConfigs.Num() > 0)
+	if (TargetVehicle && bUseVehicleWheelTemplate)
 	{
-		WheelTemplate = TargetVehicle->WheelConfigs[0];
+		const TArray<FCirrovaWheelConfig>& ActiveConfigs = TargetVehicle->GetActiveWheelConfigs();
+		if (ActiveConfigs.Num() > 0) { WheelTemplate = ActiveConfigs[0]; }
 	}
 	MarkPartsDirty();
 }
@@ -60,9 +61,10 @@ void UCirrovaClusterUnionPartTracker::ResolveDefaultTargets()
 			TargetVehicle = Owner->FindComponentByClass<UCirrovaVehicleComponent>();
 		}
 	}
-	if (TargetVehicle && bUseVehicleWheelTemplate && TargetVehicle->WheelConfigs.Num() > 0)
+	if (TargetVehicle && bUseVehicleWheelTemplate)
 	{
-		WheelTemplate = TargetVehicle->WheelConfigs[0];
+		const TArray<FCirrovaWheelConfig>& ActiveConfigs = TargetVehicle->GetActiveWheelConfigs();
+		if (ActiveConfigs.Num() > 0) { WheelTemplate = ActiveConfigs[0]; }
 	}
 }
 

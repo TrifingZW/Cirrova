@@ -34,23 +34,6 @@ enum class ECirrovaSteeringGeometryType : uint8
 };
 
 
-/** 车轮滚动轴：X 表示轮前向沿底盘 X（旧行为），Y 表示沿底盘 Y（轴向交换）。 */
-UENUM(BlueprintType)
-enum class ECirrovaWheelAxisType : uint8
-{
-	X UMETA(DisplayName = "X 轴"),
-	Y UMETA(DisplayName = "Y 轴")
-};
-
-/** 视觉绑定碰撞处理：Auto 对轮目标抑制、模块目标不处理；Suppress 强制抑制；None 不处理。 */
-UENUM(BlueprintType)
-enum class ECirrovaBindingCollisionMode : uint8
-{
-	Auto UMETA(DisplayName = "自动"),
-	Suppress UMETA(DisplayName = "抑制碰撞"),
-	None UMETA(DisplayName = "不处理")
-};
-
 /** 悬挂弹簧参数化模式（与 CirrovaEngine::ECirrovaSpringMode 一一对应）。 */
 UENUM(BlueprintType)
 enum class ECirrovaSuspensionSpringMode : uint8
@@ -480,15 +463,6 @@ struct CIRROVA_API FCirrovaWheelSlotConfig
 
 #pragma region 槽位
 
-	// 滚动轴：X = 轮前向沿底盘 X（旧行为），Y = 沿底盘 Y。
-	UPROPERTY(
-		EditAnywhere,
-		BlueprintReadOnly,
-		Category = "Cirrova载具配置|槽位",
-		meta = (DisplayName = "滚动轴")
-	)
-	ECirrovaWheelAxisType AxisType = ECirrovaWheelAxisType::X;
-
 	// 反转滚动与纵向力方向。
 	UPROPERTY(
 		EditAnywhere,
@@ -664,7 +638,7 @@ struct CIRROVA_API FCirrovaWheelSlotConfig
 
 #pragma region 车轮朝向与探针扩展
 
-	// 是否启用显式车轮基向量；关闭时保持 AxisType/bReverseDirection 旧推导。
+	// 是否启用显式车轮基向量；关闭时使用统一默认基（上 (0,0,1)、前 (1,0,0)、转向轴 (0,0,1)；自转轴默认右向 (0,1,0)）。
 	UPROPERTY(
 		EditAnywhere,
 		BlueprintReadOnly,
@@ -782,126 +756,4 @@ struct CIRROVA_API FCirrovaSpeedSteeringPoint
 	float Scale = 1.0f;
 };
 
-/** 视觉绑定：组件变换/骨骼动画与轮碰撞抑制的唯一配置来源。 */
-USTRUCT(BlueprintType)
-struct CIRROVA_API FCirrovaVisualBinding
-{
-	GENERATED_BODY()
 
-	FCirrovaVisualBinding()
-	{
-		SuppressedCollisionResponses.SetAllChannels(ECR_Ignore);
-	}
-
-#pragma region 绑定
-
-	// 目标键：Wheel.<StableId> 或 Module.<StableId>。
-	UPROPERTY(
-		EditAnywhere,
-		BlueprintReadOnly,
-		Category = "Cirrova载具配置|视觉",
-		meta = (DisplayName = "目标键")
-	)
-	FName TargetKey = NAME_None;
-
-	// 目标视觉组件引用。
-	UPROPERTY(
-		EditAnywhere,
-		BlueprintReadOnly,
-		Category = "Cirrova载具配置|视觉",
-		meta = (DisplayName = "视觉组件")
-	)
-	FComponentReference Component{};
-
-	// 非空时用于骨骼动画；空时驱动组件相对变换。
-	UPROPERTY(
-		EditAnywhere,
-		BlueprintReadOnly,
-		Category = "Cirrova载具配置|视觉",
-		meta = (DisplayName = "骨骼名称")
-	)
-	FName BoneName = NAME_None;
-
-	// 动画基准位置偏移（cm，视觉组件/骨骼局部）。
-	UPROPERTY(
-		EditAnywhere,
-		BlueprintReadOnly,
-		Category = "Cirrova载具配置|视觉",
-		meta = (DisplayName = "动画偏移 (cm)")
-	)
-	FVector AnimationOffset = FVector::ZeroVector;
-
-	// 静止基准变换偏移（叠加在首次捕获的基准变换上）。
-	UPROPERTY(
-		EditAnywhere,
-		BlueprintReadOnly,
-		Category = "Cirrova载具配置|视觉",
-		meta = (DisplayName = "组件偏移")
-	)
-	FTransform ComponentOffset = FTransform::Identity;
-
-	// 是否驱动旋转。
-	UPROPERTY(
-		EditAnywhere,
-		BlueprintReadOnly,
-		Category = "Cirrova载具配置|视觉",
-		meta = (DisplayName = "驱动旋转")
-	)
-	bool bAnimateRotation = true;
-
-	// 是否驱动位移。
-	UPROPERTY(
-		EditAnywhere,
-		BlueprintReadOnly,
-		Category = "Cirrova载具配置|视觉",
-		meta = (DisplayName = "驱动位移")
-	)
-	bool bAnimateTranslation = true;
-
-	// 绑定总开关。
-	UPROPERTY(
-		EditAnywhere,
-		BlueprintReadOnly,
-		Category = "Cirrova载具配置|视觉",
-		meta = (DisplayName = "启用")
-	)
-	bool bEnabled = true;
-
-	// 碰撞处理：Auto 对轮目标抑制、模块目标不处理。
-	UPROPERTY(
-		EditAnywhere,
-		BlueprintReadOnly,
-		Category = "Cirrova载具配置|视觉",
-		meta = (DisplayName = "碰撞处理")
-	)
-	ECirrovaBindingCollisionMode CollisionMode = ECirrovaBindingCollisionMode::Auto;
-
-	// 抑制时设置的碰撞启用模式，默认 QueryOnly。
-	UPROPERTY(
-		EditAnywhere,
-		BlueprintReadOnly,
-		Category = "Cirrova载具配置|视觉",
-		meta = (DisplayName = "抑制碰撞模式")
-	)
-	TEnumAsByte<ECollisionEnabled::Type> SuppressedCollisionMode = ECollisionEnabled::QueryOnly;
-
-	// 抑制时设置的碰撞响应，默认全忽略。
-	UPROPERTY(
-		EditAnywhere,
-		BlueprintReadOnly,
-		Category = "Cirrova载具配置|视觉",
-		meta = (DisplayName = "抑制碰撞响应")
-	)
-	FCollisionResponseContainer SuppressedCollisionResponses{};
-
-	// 自定义旋转轴（组件本地）；零向量时按轮槽位/模块动画自动决定。
-	UPROPERTY(
-		EditAnywhere,
-		BlueprintReadOnly,
-		Category = "Cirrova载具配置|视觉",
-		meta = (DisplayName = "自定义旋转轴")
-	)
-	FVector CustomRotationAxis = FVector::ZeroVector;
-
-#pragma endregion
-};

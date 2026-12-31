@@ -43,6 +43,9 @@ struct FCirrovaPowerSourceRuntime
 	bool bMotor = false;
 	CirrovaContainer::FPortId ShaftPort;
 	CirrovaContainer::FPortId ThrottlePort;
+	// 独立油门/启停通道名；None 或 "Throttle" 沿用全局油门，其余通道缺失时按 0 处理。
+	FName ThrottleChannel;
+	FName EnableChannel;
 };
 
 /** 模块命名端口绑定：声明顺序槽位与连接状态。 */
@@ -269,7 +272,6 @@ struct FCirrovaWheelRuntime
 	int32 ConfigIndex = -1;
 
 	// 槽位配置镜像。
-	ECirrovaWheelAxisType AxisType = ECirrovaWheelAxisType::X;
 	bool bReverseDirection = false;
 	FVector ForceOffsetCm = FVector::ZeroVector;
 	FVector ForceApplicationPoint = FVector::ZeroVector;
@@ -595,17 +597,11 @@ struct FCirrovaAntiRollBarRuntime
 /** 已编译效应器的端口与宿主行为，按容器编译顺序保存。 */
 struct FCirrovaBoundEffector
 {
-	CirrovaContainer::FPortId TriggerPort;
 	int32 ConfigIndex = INDEX_NONE;
 	TSharedPtr<FCirrovaModuleExecutor, ESPMode::ThreadSafe> Executor;
-	// 断线只将输入置零；正在自主运行的执行器仍须 PreSolve。
-	bool bTriggerConnected = false;
 	// 编译计划解析出的模式与类别掩码；未声明显式模式时均为 0。
 	uint32 ResolvedModeId = 0;
 	uint32 ResolvedClassMask = 0;
-	// 旧单轴别名：指向首个已连接的旋转端口；多轴模块用 ShaftBindings。
-	CirrovaContainer::FPortId ShaftPort;
-	bool bShaftConnected = false;
 	// 按声明顺序保存的旋转端口绑定；槽位即模块端口声明索引。
 	TArray<FCirrovaBoundModulePort> ShaftBindings;
 	// 全部命名输出/输入标量端口绑定；按端口声明顺序。
@@ -917,6 +913,10 @@ struct FCirrovaVehicleRuntime
 	// 全部动力源及其端口；ThrottleSignalPorts 向所有动力源油门口写输入。
 	TArray<FCirrovaPowerSourceRuntime> PowerSources;
 	TArray<CirrovaContainer::FPortId> ThrottleSignalPorts;
+	// 逐动力源独立油门路由开关；输入契约为全局通道时为 false，统一走全局油门路径。
+	bool bPerPowerSourceThrottle = false;
+	// 每步缓存的各动力源油门（与 PowerSources 同序；由异步输入发布并清理）。
+	TArray<float> PowerSourceThrottleValues;
 	// 无变速箱时由容器单元直接响应油门，不叠加传动模型注入扭矩。
 	bool bDrivetrainTorqueInjectionEnabled = true;
 	// 每步/每子步宿主实际施加到各效应器轴的非零负载标记（与 Graph->Effectors 同序）。
@@ -1025,6 +1025,8 @@ struct FCirrovaVehicleAsyncInput
 	TSharedPtr<FCirrovaModulePlan, ESPMode::ThreadSafe> ModulePlan;
 	TArray<float> TriggerLevels;
 	float Throttle = 0.0f;
+	// 各动力源独立油门（与 Runtime.PowerSources 对齐；为空时回退全局 Throttle）。
+	TArray<float> PowerSourceThrottles;
 	float Steering = 0.0f;
 	float Brake = 0.0f;
 	float Handbrake = 0.0f;
