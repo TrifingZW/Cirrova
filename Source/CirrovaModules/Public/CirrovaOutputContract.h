@@ -2,7 +2,10 @@
 
 #include "CoreMinimal.h"
 
+#include "CirrovaOutputContract.generated.h"
+
 /** 采样阶段：区分步前输入、步后结果与 GT 表现插值。 */
+UENUM(BlueprintType)
 enum class ECirrovaSamplePhase : uint8
 {
 	PreSolveInput UMETA(DisplayName = "步前输入"),
@@ -11,6 +14,7 @@ enum class ECirrovaSamplePhase : uint8
 };
 
 /** 公开输出的数值单位；相同浮点类型不表示语义可互换。 */
+UENUM(BlueprintType)
 enum class ECirrovaOutputUnit : uint8
 {
 	None UMETA(DisplayName = "无"),
@@ -43,11 +47,23 @@ struct CIRROVAMODULES_API FCirrovaModuleOutputSchema
 };
 
 /** 模块输出值：与 schema 键对应，带有效位；无效值不伪装为零。 */
+USTRUCT(BlueprintType)
 struct CIRROVAMODULES_API FCirrovaModuleOutputValue
 {
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova|ModuleOutput")
 	FName Key;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova|ModuleOutput")
 	float Value = 0.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova|ModuleOutput")
 	ECirrovaOutputUnit Unit = ECirrovaOutputUnit::None;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova|ModuleOutput")
 	ECirrovaSamplePhase Phase = ECirrovaSamplePhase::PostSolveResult;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Cirrova|ModuleOutput")
 	bool bValid = false;
 };

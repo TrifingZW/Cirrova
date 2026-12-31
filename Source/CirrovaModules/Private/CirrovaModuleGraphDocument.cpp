@@ -7,13 +7,12 @@
 
 namespace CirrovaGraphFormat
 {
-	constexpr TCHAR LevelKey[] = TEXT("Level");
-	constexpr TCHAR TriggerKey[] = TEXT("Trigger");
-	constexpr TCHAR ShaftKey[] = TEXT("Shaft");
+	constexpr TCHAR ValueKey[] = TEXT("Value");
 	constexpr int32 MaxSources = 256;
 	constexpr int32 MaxModules = 1024;
 	constexpr int32 MaxEdges = MaxModules * 4; // 每个模块可有多个命名输入端口（如 Trigger + Shaft）。
 	constexpr int32 MaxParameters = 64;
+	constexpr int32 MaxCurvePoints = 1024;
 	constexpr int32 MaxNameChars = 128;
 	constexpr int32 MaxJsonChars = 4 * 1024 * 1024;
 
@@ -42,27 +41,30 @@ namespace CirrovaGraphFormat
 		return false;
 	}
 
-	bool HasPort(
+	const FCirrovaPortSchema* FindNamedPort(
 		const FCirrovaModuleTypeDescriptor& Descriptor,
-		const FName Name,
-		const CirrovaContainer::EDomain Domain
+		const FName Name
 	)
 	{
 		return Descriptor.Ports.FindByPredicate(
-			[Name, Domain](const FCirrovaPortSchema& Port)
-			{
-				return Port.Name == Name
-					&& Port.Domain == Domain
-					&& (Port.Direction == CirrovaContainer::EDirection::Input
-						|| Port.Direction == CirrovaContainer::EDirection::Bidirectional);
-			}
-		) != nullptr;
+			[Name](const FCirrovaPortSchema& Port) { return Port.Name == Name; }
+		);
+	}
+
+	bool HasInputDirection(const FCirrovaPortSchema& Port)
+	{
+		return Port.Direction == CirrovaContainer::EDirection::Input
+			|| Port.Direction == CirrovaContainer::EDirection::Bidirectional;
+	}
+
+	bool HasOutputDirection(const FCirrovaPortSchema& Port)
+	{
+		return Port.Direction == CirrovaContainer::EDirection::Output
+			|| Port.Direction == CirrovaContainer::EDirection::Bidirectional;
 	}
 }
 
-const FName CirrovaModuleGraph::SourcePort(CirrovaGraphFormat::LevelKey);
-const FName CirrovaModuleGraph::SinkPort(CirrovaGraphFormat::TriggerKey);
-const FName CirrovaModuleGraph::ShaftPort(CirrovaGraphFormat::ShaftKey);
+const FName CirrovaModuleGraph::SourcePort(CirrovaGraphFormat::ValueKey);
 
 FCirrovaModuleConfig FCirrovaGraphModule::ToConfig() const
 {
@@ -88,6 +90,31 @@ bool FCirrovaModuleGraphDocument::ValidateWithDiagnostic(
 	int64* OutEdgeId
 ) const
 {
+	CirrovaModuleGraph::FCirrovaModuleValidationResolver Resolver;
+	Resolver.ResolveDescriptor = [](const FName TypeId, FCirrovaModuleTypeDescriptor& OutDescriptor)
+	{
+		return FCirrovaModuleRegistry::Get().GetDescriptor(TypeId, OutDescriptor);
+	};
+	Resolver.ValidateParameters = [](
+		const FName TypeId,
+		const TMap<FName, FCirrovaParameterValue>& Parameters,
+		FString& InOutError
+	)
+	{
+		return FCirrovaModuleRegistry::Get().ValidateParameters(TypeId, Parameters, InOutError);
+	};
+	return ValidateWithDiagnostic(OutError, OutCode, OutNodeId, OutPort, OutEdgeId, Resolver);
+}
+
+bool FCirrovaModuleGraphDocument::ValidateWithDiagnostic(
+	FString& OutError,
+	FName* OutCode,
+	int64* OutNodeId,
+	FName* OutPort,
+	int64* OutEdgeId,
+	const CirrovaModuleGraph::FCirrovaModuleValidationResolver& Resolver
+) const
+{
 	using namespace CirrovaGraphFormat;
 	const auto FailAt = [&](const TCHAR* Code, const FString& Message, const int64 NodeId, const FName Port, const int64 EdgeId)
 	{
@@ -98,45 +125,21 @@ bool FCirrovaModuleGraphDocument::ValidateWithDiagnostic(
 		if (OutEdgeId) { *OutEdgeId = EdgeId; }
 		return false;
 	};
-	if (SchemaVersion != CirrovaModuleGraph::SchemaVersion || AssemblyId <= 0)
+	if (AssemblyId <= 0)
 	{
 		return FailAt(TEXT("Graph.SchemaInvalid"),
-			TEXT("Expected schema_version 0 and a positive assembly_id."), 0, NAME_None, 0);
+			TEXT("Expected a positive assembly_id."), 0, NAME_None, 0);
 	}
 	if (Sources.Num() > MaxSources || Modules.Num() > MaxModules || Edges.Num() > MaxEdges)
 	{
 		return FailAt(TEXT("Graph.Limit"), TEXT("Graph exceeds the source, module or edge limit."), 0, NAME_None, 0);
 	}
-	if (Anchors.Num() > CirrovaModuleGraph::MaxAnchors)
-	{
-		return FailAt(TEXT("Graph.Limit"), TEXT("Graph exceeds the anchor limit."), 0, NAME_None, 0);
-	}
 
-	TSet<int64> AnchorIds;
-	TSet<FName> AnchorNames;
-	for (const FCirrovaGraphAnchor& Anchor : Anchors)
-	{
-		if (Anchor.StableId <= 0 || AnchorIds.Contains(Anchor.StableId))
-		{
-			return FailAt(TEXT("Graph.AnchorInvalid"),
-				FString::Printf(TEXT("Invalid or duplicate anchor ID %lld."), Anchor.StableId),
-				Anchor.StableId, NAME_None, 0);
-		}
-		if (!IsNameText(Anchor.Anchor.ToString()) || AnchorNames.Contains(Anchor.Anchor))
-		{
-			return FailAt(TEXT("Graph.AnchorInvalid"),
-				FString::Printf(TEXT("Anchor %lld needs a valid, unique name."), Anchor.StableId),
-				Anchor.StableId, NAME_None, 0);
-		}
-		AnchorIds.Add(Anchor.StableId);
-		AnchorNames.Add(Anchor.Anchor);
-	}
-
-	TMap<int64, int32> Fanout;
+	TSet<int64> SourceIds;
 	TSet<FName> Channels;
 	for (const FCirrovaGraphSource& Source : Sources)
 	{
-		if (Source.StableId <= 0 || Fanout.Contains(Source.StableId) || AnchorIds.Contains(Source.StableId))
+		if (Source.StableId <= 0 || SourceIds.Contains(Source.StableId))
 		{
 			return FailAt(TEXT("Graph.SourceInvalid"),
 				FString::Printf(TEXT("Invalid or duplicate source ID %lld."), Source.StableId),
@@ -148,29 +151,28 @@ bool FCirrovaModuleGraphDocument::ValidateWithDiagnostic(
 				FString::Printf(TEXT("Source %lld needs a valid, unique channel."), Source.StableId),
 				Source.StableId, NAME_None, 0);
 		}
+		SourceIds.Add(Source.StableId);
 		Channels.Add(Source.Channel);
-		Fanout.Add(Source.StableId, 0);
 	}
 
-	const FCirrovaModuleRegistry& Registry = FCirrovaModuleRegistry::Get();
 	TSet<int64> ModuleIds;
 	TMap<int64, FCirrovaModuleTypeDescriptor> ModuleDescriptors;
 	for (const FCirrovaGraphModule& Module : Modules)
 	{
-		if (Module.StableId <= 0 || Fanout.Contains(Module.StableId) || ModuleIds.Contains(Module.StableId)
-			|| AnchorIds.Contains(Module.StableId))
+		if (Module.StableId <= 0 || SourceIds.Contains(Module.StableId) || ModuleIds.Contains(Module.StableId))
 		{
 			return FailAt(TEXT("Graph.ModuleInvalid"),
 				FString::Printf(TEXT("Invalid or duplicate module ID %lld."), Module.StableId),
 				Module.StableId, NAME_None, 0);
 		}
 		FCirrovaModuleTypeDescriptor TypeDescriptor;
-		if (Module.TypeVersion != CirrovaModuleGraph::EffectorTypeVersion || !IsNameText(Module.TypeId.ToString()) ||
-			!Registry.GetDescriptor(Module.TypeId, TypeDescriptor))
+		const bool bResolved = IsNameText(Module.TypeId.ToString())
+			&& Resolver.ResolveDescriptor.IsSet()
+			&& Resolver.ResolveDescriptor(Module.TypeId, TypeDescriptor);
+		if (!bResolved)
 		{
 			return FailAt(TEXT("Graph.ModuleInvalid"),
-				FString::Printf(TEXT("Module %lld: unsupported type '%s' version %d."),
-					Module.StableId, *Module.TypeId.ToString(), Module.TypeVersion),
+				FString::Printf(TEXT("Module %lld: unsupported type '%s'."), Module.StableId, *Module.TypeId.ToString()),
 				Module.StableId, NAME_None, 0);
 		}
 		if (!Module.LocalTransform.IsValid() || Module.Parameters.Num() > MaxParameters)
@@ -181,27 +183,44 @@ bool FCirrovaModuleGraphDocument::ValidateWithDiagnostic(
 		}
 		for (const auto& Pair : Module.Parameters)
 		{
-			if (!IsNameText(Pair.Key.ToString()) || !FMath::IsFinite(Pair.Value))
+			if (!IsNameText(Pair.Key.ToString()) || !Pair.Value.IsFinite())
 			{
 				return FailAt(TEXT("Graph.ParameterInvalid"),
 					FString::Printf(TEXT("Module %lld: invalid parameter name or non-finite value."), Module.StableId),
 					Module.StableId, Pair.Key, 0);
 			}
 		}
-		FString ParameterError;
-		if (!Registry.ValidateParameters(Module.TypeId, Module.Parameters, ParameterError))
+		if (Resolver.ValidateParameters.IsSet())
 		{
-			return FailAt(TEXT("Graph.ParameterInvalid"),
-				FString::Printf(TEXT("Module %lld: %s"), Module.StableId, *ParameterError),
-				Module.StableId, NAME_None, 0);
+			FString ParameterError;
+			if (!Resolver.ValidateParameters(Module.TypeId, Module.Parameters, ParameterError))
+			{
+				return FailAt(TEXT("Graph.ParameterInvalid"),
+					FString::Printf(TEXT("Module %lld: %s"), Module.StableId, *ParameterError),
+					Module.StableId, NAME_None, 0);
+			}
+		}
+		TSet<FName> BoundSlots;
+		for (const FCirrovaModuleRoleBinding& Binding : Module.RoleBindings)
+		{
+			if (!IsNameText(Binding.SlotName.ToString()) || BoundSlots.Contains(Binding.SlotName)
+				|| (!Binding.RoleName.IsNone() && !IsNameText(Binding.RoleName.ToString())))
+			{
+				return FailAt(TEXT("Graph.RoleBindingInvalid"),
+					FString::Printf(TEXT("Module %lld needs valid, unique role slot bindings with valid role names."), Module.StableId),
+					Module.StableId, Binding.SlotName, 0);
+			}
+			BoundSlots.Add(Binding.SlotName);
 		}
 		ModuleIds.Add(Module.StableId);
 		ModuleDescriptors.Add(Module.StableId, MoveTemp(TypeDescriptor));
 	}
 
 	TSet<int64> EdgeIds;
-	TMap<int64, TSet<FName>> BoundInputs;
-	TSet<int64> UsedAnchors;
+	TMap<int64, int32> SourceFanout;
+	TMap<int64, TMap<FName, int32>> OutputFanout;
+	TMap<int64, TMap<FName, int32>> InputOccupancy;
+	TSet<FString> EndpointPairs;
 	for (const FCirrovaGraphEdge& Edge : Edges)
 	{
 		if (Edge.StableId <= 0 || EdgeIds.Contains(Edge.StableId))
@@ -210,55 +229,101 @@ bool FCirrovaModuleGraphDocument::ValidateWithDiagnostic(
 				FString::Printf(TEXT("Invalid or duplicate edge ID %lld."), Edge.StableId),
 				Edge.Target.NodeId, Edge.Target.Port, Edge.StableId);
 		}
-		int32* Count = Fanout.Find(Edge.Source.NodeId);
-		if (Count)
+		const FString PairKey = FString::Printf(
+			TEXT("%lld|%s|%lld|%s"),
+			Edge.Source.NodeId,
+			*Edge.Source.Port.ToString(),
+			Edge.Target.NodeId,
+			*Edge.Target.Port.ToString());
+		if (EndpointPairs.Contains(PairKey))
 		{
-			const FCirrovaModuleTypeDescriptor* TypeDescriptor = ModuleDescriptors.Find(Edge.Target.NodeId);
-			if (Edge.Source.Port != CirrovaModuleGraph::SourcePort || !TypeDescriptor
-				|| !HasPort(*TypeDescriptor, Edge.Target.Port, CirrovaContainer::EDomain::SignalScalar))
+			return FailAt(TEXT("Graph.EdgeConflict"),
+				FString::Printf(TEXT("Edge %lld duplicates an existing endpoint pair."), Edge.StableId),
+				Edge.Target.NodeId, Edge.Target.Port, Edge.StableId);
+		}
+		if (SourceIds.Contains(Edge.Source.NodeId))
+		{
+			const FCirrovaModuleTypeDescriptor* TargetDescriptor = ModuleDescriptors.Find(Edge.Target.NodeId);
+			if (Edge.Source.Port != CirrovaModuleGraph::SourcePort || !TargetDescriptor)
 			{
 				return FailAt(TEXT("Graph.EdgeInvalid"),
 					FString::Printf(TEXT("Edge %lld must bind an existing source output to an existing module input."), Edge.StableId),
 					Edge.Target.NodeId, Edge.Target.Port, Edge.StableId);
 			}
-			if (*Count >= CirrovaModuleGraph::MaxFanout
-				|| BoundInputs.FindOrAdd(Edge.Target.NodeId).Contains(Edge.Target.Port))
+			const FCirrovaPortSchema* TargetPort = FindNamedPort(*TargetDescriptor, Edge.Target.Port);
+			if (!TargetPort || !HasInputDirection(*TargetPort)
+				|| TargetPort->Domain != CirrovaContainer::EDomain::SignalScalar)
+			{
+				return FailAt(TEXT("Graph.EdgeInvalid"),
+					FString::Printf(TEXT("Edge %lld must bind an existing source output to a scalar module input."), Edge.StableId),
+					Edge.Target.NodeId, Edge.Target.Port, Edge.StableId);
+			}
+			const int32 TargetCapacity = FMath::Max(1, TargetPort->MaxConnections);
+			int32& SourceCount = SourceFanout.FindOrAdd(Edge.Source.NodeId);
+			int32& Occupancy = InputOccupancy.FindOrAdd(Edge.Target.NodeId).FindOrAdd(Edge.Target.Port);
+			if (SourceCount >= CirrovaModuleGraph::MaxFanout || Occupancy >= TargetCapacity)
 			{
 				return FailAt(TEXT("Graph.EdgeConflict"),
 					FString::Printf(TEXT("Edge %lld exceeds source fanout or binds an occupied input."), Edge.StableId),
 					Edge.Target.NodeId, Edge.Target.Port, Edge.StableId);
 			}
-			++*Count;
-			BoundInputs.FindOrAdd(Edge.Target.NodeId).Add(Edge.Target.Port);
+			++SourceCount;
+			++Occupancy;
 			EdgeIds.Add(Edge.StableId);
+			EndpointPairs.Add(PairKey);
+			continue;
 		}
-		else if (AnchorIds.Contains(Edge.Source.NodeId))
-		{
-			const FCirrovaModuleTypeDescriptor* TypeDescriptor = ModuleDescriptors.Find(Edge.Target.NodeId);
-			if (Edge.Source.Port != CirrovaModuleGraph::ShaftPort || !TypeDescriptor
-				|| !HasPort(*TypeDescriptor, Edge.Target.Port, CirrovaContainer::EDomain::Rotational1D))
-			{
-				return FailAt(TEXT("Graph.EdgeInvalid"),
-					FString::Printf(TEXT("Edge %lld must bind an existing anchor shaft to an existing module shaft input."), Edge.StableId),
-					Edge.Target.NodeId, Edge.Target.Port, Edge.StableId);
-			}
-			if (UsedAnchors.Contains(Edge.Source.NodeId)
-				|| BoundInputs.FindOrAdd(Edge.Target.NodeId).Contains(Edge.Target.Port))
-			{
-				return FailAt(TEXT("Graph.EdgeConflict"),
-					FString::Printf(TEXT("Edge %lld reuses an anchor shaft or binds an occupied input."), Edge.StableId),
-					Edge.Target.NodeId, Edge.Target.Port, Edge.StableId);
-			}
-			UsedAnchors.Add(Edge.Source.NodeId);
-			BoundInputs.FindOrAdd(Edge.Target.NodeId).Add(Edge.Target.Port);
-			EdgeIds.Add(Edge.StableId);
-		}
-		else
+		const FCirrovaModuleTypeDescriptor* SourceDescriptor = ModuleDescriptors.Find(Edge.Source.NodeId);
+		if (!SourceDescriptor)
 		{
 			return FailAt(TEXT("Graph.EdgeInvalid"),
-				FString::Printf(TEXT("Edge %lld must bind an existing source output or anchor to an existing module input."), Edge.StableId),
+				FString::Printf(TEXT("Edge %lld must bind an existing source output or module output to an existing module input."), Edge.StableId),
 				Edge.Target.NodeId, Edge.Target.Port, Edge.StableId);
 		}
+		if (Edge.Source.NodeId == Edge.Target.NodeId)
+		{
+			return FailAt(TEXT("Graph.EdgeInvalid"),
+				FString::Printf(TEXT("Edge %lld cannot connect a module to itself."), Edge.StableId),
+				Edge.Target.NodeId, Edge.Target.Port, Edge.StableId);
+		}
+		const FCirrovaModuleTypeDescriptor* TargetDescriptor = ModuleDescriptors.Find(Edge.Target.NodeId);
+		if (!TargetDescriptor)
+		{
+			return FailAt(TEXT("Graph.EdgeInvalid"),
+				FString::Printf(TEXT("Edge %lld must bind an existing module output to an existing module input."), Edge.StableId),
+				Edge.Target.NodeId, Edge.Target.Port, Edge.StableId);
+		}
+		const FCirrovaPortSchema* SourcePort = FindNamedPort(*SourceDescriptor, Edge.Source.Port);
+		const FCirrovaPortSchema* TargetPort = FindNamedPort(*TargetDescriptor, Edge.Target.Port);
+		if (!SourcePort || !HasOutputDirection(*SourcePort)
+			|| !TargetPort || !HasInputDirection(*TargetPort))
+		{
+			return FailAt(TEXT("Graph.EdgeInvalid"),
+				FString::Printf(TEXT("Edge %lld must bind an existing module output to an existing module input."), Edge.StableId),
+				Edge.Target.NodeId, Edge.Target.Port, Edge.StableId);
+		}
+		if (SourcePort->Domain != TargetPort->Domain)
+		{
+			return FailAt(TEXT("Graph.EdgeDomainMismatch"),
+				FString::Printf(TEXT("Edge %lld connects module ports with mismatched domains."), Edge.StableId),
+				Edge.Target.NodeId, Edge.Target.Port, Edge.StableId);
+		}
+		const int32 SourceLimit = FMath::Min(
+			FMath::Max(1, SourcePort->MaxConnections),
+			CirrovaModuleGraph::MaxFanout);
+		const int32 TargetLimit = FMath::Max(1, TargetPort->MaxConnections);
+		int32& OutputCount = OutputFanout.FindOrAdd(Edge.Source.NodeId).FindOrAdd(Edge.Source.Port);
+		int32& Occupancy = InputOccupancy.FindOrAdd(Edge.Target.NodeId).FindOrAdd(Edge.Target.Port);
+		if (OutputCount >= SourceLimit || Occupancy >= TargetLimit)
+		{
+			return FailAt(TEXT("Graph.EdgeConflict"),
+				FString::Printf(TEXT("Edge %lld exceeds module output fanout or input capacity."), Edge.StableId),
+				Edge.Target.NodeId, Edge.Target.Port, Edge.StableId);
+		}
+		++OutputCount;
+		++Occupancy;
+		EdgeIds.Add(Edge.StableId);
+		EndpointPairs.Add(PairKey);
 	}
 	OutError.Reset();
 	if (OutCode) { *OutCode = NAME_None; }
@@ -310,17 +375,73 @@ namespace CirrovaGraphFormat
 		Writer.WriteValue(TEXT("port"), Port.ToString());
 		Writer.WriteObjectEnd();
 	}
+
+	void WriteParameterObject(FWriter& Writer, const FString& Identifier, const FCirrovaParameterValue& Value)
+	{
+		Writer.WriteObjectStart(Identifier);
+		const TCHAR* TypeName = TEXT("float");
+		switch (Value.Type)
+		{
+		case ECirrovaParameterValueType::Bool: TypeName = TEXT("bool"); break;
+		case ECirrovaParameterValueType::Int32: TypeName = TEXT("int"); break;
+		case ECirrovaParameterValueType::Float: TypeName = TEXT("float"); break;
+		case ECirrovaParameterValueType::Enum: TypeName = TEXT("enum"); break;
+		case ECirrovaParameterValueType::Vector: TypeName = TEXT("vector"); break;
+		case ECirrovaParameterValueType::Curve: TypeName = TEXT("curve"); break;
+		}
+		Writer.WriteValue(TEXT("type"), FString(TypeName));
+		switch (Value.Type)
+		{
+		case ECirrovaParameterValueType::Bool:
+			Writer.WriteValue(TEXT("value"), Value.BoolValue);
+			break;
+		case ECirrovaParameterValueType::Int32:
+			Writer.WriteValue(TEXT("value"), Value.IntValue);
+			break;
+		case ECirrovaParameterValueType::Float:
+			Writer.WriteValue(TEXT("value"), static_cast<double>(Value.FloatValue));
+			break;
+		case ECirrovaParameterValueType::Enum:
+			Writer.WriteValue(TEXT("value"), Value.EnumValue.ToString());
+			break;
+		case ECirrovaParameterValueType::Vector:
+			Writer.WriteObjectStart(TEXT("value"));
+			Writer.WriteValue(TEXT("x"), Value.VectorValue.X);
+			Writer.WriteValue(TEXT("y"), Value.VectorValue.Y);
+			Writer.WriteValue(TEXT("z"), Value.VectorValue.Z);
+			Writer.WriteObjectEnd();
+			break;
+		case ECirrovaParameterValueType::Curve:
+			Writer.WriteArrayStart(TEXT("value"));
+			for (const FVector2D& Point : Value.CurvePoints)
+			{
+				Writer.WriteObjectStart();
+				Writer.WriteValue(TEXT("x"), Point.X);
+				Writer.WriteValue(TEXT("y"), Point.Y);
+				Writer.WriteObjectEnd();
+			}
+			Writer.WriteArrayEnd();
+			break;
+		}
+		Writer.WriteObjectEnd();
+	}
 }
 
-bool FCirrovaModuleGraphDocument::ToJson(FString& OutJson, FString& OutError) const
+bool FCirrovaModuleGraphDocument::ToJson(
+	FString& OutJson,
+	FString& OutError,
+	const CirrovaModuleGraph::FCirrovaModuleValidationResolver* Resolver
+) const
 {
 	using namespace CirrovaGraphFormat;
-	if (!Validate(OutError)) { return false; }
+	const bool bValid = Resolver
+		? ValidateWithDiagnostic(OutError, nullptr, nullptr, nullptr, nullptr, *Resolver)
+		: Validate(OutError);
+	if (!bValid) { return false; }
 
 	FString Json;
 	const auto Writer = TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Json);
 	Writer->WriteObjectStart();
-	Writer->WriteValue(TEXT("schema_version"), SchemaVersion);
 	Writer->WriteValue(TEXT("assembly_id"), LexToString(AssemblyId));
 	Writer->WriteArrayStart(TEXT("sources"));
 	for (const int32 I : StableOrder(Sources))
@@ -338,16 +459,39 @@ bool FCirrovaModuleGraphDocument::ToJson(FString& OutJson, FString& OutError) co
 		Writer->WriteObjectStart();
 		Writer->WriteValue(TEXT("stable_id"), LexToString(Module.StableId));
 		Writer->WriteValue(TEXT("type_id"), Module.TypeId.ToString());
-		Writer->WriteValue(TEXT("type_version"), Module.TypeVersion);
 		Writer->WriteValue(TEXT("enabled"), Module.bEnabled);
 		WriteTransform(*Writer, Module.LocalTransform);
 		Writer->WriteObjectStart(TEXT("parameters"));
-		TArray<TPair<FString, float>> Parameters;
+		TArray<TPair<FString, const FCirrovaParameterValue*>> Parameters;
 		Parameters.Reserve(Module.Parameters.Num());
-		for (const auto& Pair : Module.Parameters) { Parameters.Emplace(Pair.Key.ToString(), Pair.Value); }
+		for (const auto& Pair : Module.Parameters) { Parameters.Emplace(Pair.Key.ToString(), &Pair.Value); }
 		Parameters.Sort([](const auto& A, const auto& B) { return A.Key.Compare(B.Key, ESearchCase::CaseSensitive) < 0; });
-		for (const auto& Pair : Parameters) { Writer->WriteValue(Pair.Key, static_cast<double>(Pair.Value)); }
+		for (const auto& Pair : Parameters) { WriteParameterObject(*Writer, Pair.Key, *Pair.Value); }
 		Writer->WriteObjectEnd();
+		Writer->WriteArrayStart(TEXT("role_bindings"));
+		TArray<int32> RoleOrder;
+		RoleOrder.Reserve(Module.RoleBindings.Num());
+		for (int32 BindingIndex = 0; BindingIndex < Module.RoleBindings.Num(); ++BindingIndex)
+		{
+			RoleOrder.Add(BindingIndex);
+		}
+		RoleOrder.Sort([&Module](const int32 A, const int32 B)
+		{
+			const FString& SlotA = Module.RoleBindings[A].SlotName.ToString();
+			const FString& SlotB = Module.RoleBindings[B].SlotName.ToString();
+			return SlotA == SlotB
+				? Module.RoleBindings[A].RoleName.ToString() < Module.RoleBindings[B].RoleName.ToString()
+				: SlotA < SlotB;
+		});
+		for (const int32 BindingIndex : RoleOrder)
+		{
+			const FCirrovaModuleRoleBinding& Binding = Module.RoleBindings[BindingIndex];
+			Writer->WriteObjectStart();
+			Writer->WriteValue(TEXT("slot_name"), Binding.SlotName.ToString());
+			Writer->WriteValue(TEXT("role_name"), Binding.RoleName.IsNone() ? FString() : Binding.RoleName.ToString());
+			Writer->WriteObjectEnd();
+		}
+		Writer->WriteArrayEnd();
 		Writer->WriteObjectEnd();
 	}
 	Writer->WriteArrayEnd();
@@ -362,18 +506,6 @@ bool FCirrovaModuleGraphDocument::ToJson(FString& OutJson, FString& OutError) co
 		Writer->WriteObjectEnd();
 	}
 	Writer->WriteArrayEnd();
-	if (Anchors.Num() > 0)
-	{
-		Writer->WriteArrayStart(TEXT("anchors"));
-		for (const int32 I : StableOrder(Anchors))
-		{
-			Writer->WriteObjectStart();
-			Writer->WriteValue(TEXT("stable_id"), LexToString(Anchors[I].StableId));
-			Writer->WriteValue(TEXT("anchor"), Anchors[I].Anchor.ToString());
-			Writer->WriteObjectEnd();
-		}
-		Writer->WriteArrayEnd();
-	}
 	Writer->WriteObjectEnd();
 	if (!Writer->Close() || Json.Len() > MaxJsonChars) { return Fail(OutError, TEXT("Cannot encode graph within JSON size limit.")); }
 	OutJson = MoveTemp(Json);
@@ -391,19 +523,17 @@ namespace CirrovaGraphFormat
 
 		bool Read(FCirrovaModuleGraphDocument& Doc)
 		{
-			static constexpr const TCHAR* Fields[] = {TEXT("schema_version"), TEXT("assembly_id"), TEXT("sources"), TEXT("modules"), TEXT("edges"), TEXT("anchors")};
+			static constexpr const TCHAR* Fields[] = {TEXT("assembly_id"), TEXT("sources"), TEXT("modules"), TEXT("edges")};
 			if (!Next() || !Object(Fields, [&](int32 Field)
 			{
 				switch (Field)
 				{
-				case 0: return Version(CirrovaModuleGraph::SchemaVersion, Doc.SchemaVersion);
-				case 1: return Id(Doc.AssemblyId);
-				case 2: return Array(Doc.Sources, MaxSources, [&](auto& S) { return Source(S); });
-				case 3: return Array(Doc.Modules, MaxModules, [&](auto& M) { return Module(M); });
-				case 4: return Array(Doc.Edges, MaxEdges, [&](auto& E) { return Edge(E); });
-				default: return Array(Doc.Anchors, CirrovaModuleGraph::MaxAnchors, [&](auto& A) { return Anchor(A); });
+				case 0: return Id(Doc.AssemblyId);
+				case 1: return Array(Doc.Sources, MaxSources, [&](auto& S) { return Source(S); });
+				case 2: return Array(Doc.Modules, MaxModules, [&](auto& M) { return Module(M); });
+				default: return Array(Doc.Edges, MaxEdges, [&](auto& E) { return Edge(E); });
 				}
-			}, 1u << 5)) { return false; }
+			})) { return false; }
 			return (!Reader->ReadNext(Token) && Reader->GetErrorMessage().IsEmpty()) || Bad(TEXT("Trailing JSON input."));
 		}
 
@@ -481,13 +611,6 @@ namespace CirrovaGraphFormat
 			return true;
 		}
 
-		bool Version(int32 Expected, int32& Out)
-		{
-			if (Token != EJsonNotation::Number || Reader->GetValueAsNumber() != Expected) { return Bad(TEXT("Unsupported version.")); }
-			Out = Expected;
-			return true;
-		}
-
 		bool Name(FName& Out)
 		{
 			if (Token != EJsonNotation::String || !IsNameText(Reader->GetValueAsString())) { return Bad(TEXT("Invalid or overlong name.")); }
@@ -521,20 +644,178 @@ namespace CirrovaGraphFormat
 			return true;
 		}
 
-		bool Parameters(TMap<FName, float>& Out)
+		bool ReadIntValue(int32& Out)
+		{
+			double NumberValue = 0.0;
+			if (!Number(NumberValue)) { return false; }
+			if (NumberValue < static_cast<double>(MIN_int32) || NumberValue > static_cast<double>(MAX_int32))
+			{
+				return Bad(TEXT("Parameter integer is out of range."));
+			}
+			const int32 Parsed = static_cast<int32>(NumberValue);
+			if (static_cast<double>(Parsed) != NumberValue)
+			{
+				return Bad(TEXT("Expected an integer parameter value."));
+			}
+			Out = Parsed;
+			return true;
+		}
+
+		bool ReadFloatValue(float& Out)
+		{
+			double NumberValue = 0.0;
+			if (!Number(NumberValue)) { return false; }
+			if (FMath::Abs(NumberValue) > TNumericLimits<float>::Max())
+			{
+				return Bad(TEXT("Parameter exceeds float range."));
+			}
+			Out = static_cast<float>(NumberValue);
+			return true;
+		}
+
+		bool ReadVectorValue(FVector& Out)
+		{
+			static constexpr const TCHAR* Fields[] = {TEXT("x"), TEXT("y"), TEXT("z")};
+			double X = 0.0;
+			double Y = 0.0;
+			double Z = 0.0;
+			if (!Object(Fields, [&](int32 I) { return I == 0 ? Number(X) : I == 1 ? Number(Y) : Number(Z); }))
+			{
+				return false;
+			}
+			Out = FVector(X, Y, Z);
+			return true;
+		}
+
+		bool ReadCurveValue(TArray<FVector2D>& Out)
+		{
+			if (Token != EJsonNotation::ArrayStart) { return Bad(TEXT("Expected a curve point array.")); }
+			while (Next())
+			{
+				if (Token == EJsonNotation::ArrayEnd) { return true; }
+				if (Out.Num() >= MaxCurvePoints) { return Bad(TEXT("Curve point count exceeds limit.")); }
+				static constexpr const TCHAR* Fields[] = {TEXT("x"), TEXT("y")};
+				double X = 0.0;
+				double Y = 0.0;
+				if (!Object(Fields, [&](int32 I) { return I == 0 ? Number(X) : Number(Y); }))
+				{
+					return false;
+				}
+				Out.Add(FVector2D(X, Y));
+			}
+			return false;
+		}
+
+		bool ParameterValue(FCirrovaParameterValue& Out)
+		{
+			if (Token == EJsonNotation::Number)
+			{
+				double NumberValue = 0.0;
+				if (!Number(NumberValue)) { return false; }
+				if (FMath::Abs(NumberValue) > TNumericLimits<float>::Max())
+				{
+					return Bad(TEXT("Parameter exceeds float range."));
+				}
+				Out = FCirrovaParameterValue::MakeFloat(static_cast<float>(NumberValue));
+				return true;
+			}
+			if (Token != EJsonNotation::ObjectStart)
+			{
+				return Bad(TEXT("Expected a parameter value object."));
+			}
+			FCirrovaParameterValue Value;
+			ECirrovaParameterValueType ValueType = ECirrovaParameterValueType::Float;
+			bool bHasType = false;
+			static constexpr const TCHAR* Fields[] = {TEXT("type"), TEXT("value")};
+			const bool bParsed = Object(Fields, [&](int32 Field) -> bool
+			{
+				if (Field == 0)
+				{
+					if (Token != EJsonNotation::String)
+					{
+						return Bad(TEXT("Expected a parameter type name."));
+					}
+					const FString& TypeName = Reader->GetValueAsString();
+					if (TypeName.Equals(TEXT("bool"), ESearchCase::CaseSensitive))
+					{
+						ValueType = ECirrovaParameterValueType::Bool;
+					}
+					else if (TypeName.Equals(TEXT("int"), ESearchCase::CaseSensitive))
+					{
+						ValueType = ECirrovaParameterValueType::Int32;
+					}
+					else if (TypeName.Equals(TEXT("float"), ESearchCase::CaseSensitive))
+					{
+						ValueType = ECirrovaParameterValueType::Float;
+					}
+					else if (TypeName.Equals(TEXT("enum"), ESearchCase::CaseSensitive))
+					{
+						ValueType = ECirrovaParameterValueType::Enum;
+					}
+					else if (TypeName.Equals(TEXT("vector"), ESearchCase::CaseSensitive))
+					{
+						ValueType = ECirrovaParameterValueType::Vector;
+					}
+					else if (TypeName.Equals(TEXT("curve"), ESearchCase::CaseSensitive))
+					{
+						ValueType = ECirrovaParameterValueType::Curve;
+					}
+					else
+					{
+						return Bad(TEXT("Unknown parameter value type."));
+					}
+					Value.Type = ValueType;
+					bHasType = true;
+					return true;
+				}
+				if (!bHasType)
+				{
+					return Bad(TEXT("Parameter type must precede value."));
+				}
+				switch (ValueType)
+				{
+				case ECirrovaParameterValueType::Bool:
+					if (Token != EJsonNotation::Boolean)
+					{
+						return Bad(TEXT("Expected a boolean parameter value."));
+					}
+					Value.BoolValue = Reader->GetValueAsBoolean();
+					return true;
+				case ECirrovaParameterValueType::Int32:
+					return ReadIntValue(Value.IntValue);
+				case ECirrovaParameterValueType::Float:
+					return ReadFloatValue(Value.FloatValue);
+				case ECirrovaParameterValueType::Enum:
+					return Name(Value.EnumValue);
+				case ECirrovaParameterValueType::Vector:
+					return ReadVectorValue(Value.VectorValue);
+				case ECirrovaParameterValueType::Curve:
+					return ReadCurveValue(Value.CurvePoints);
+				default:
+					return Bad(TEXT("Unknown parameter value type."));
+				}
+			});
+			if (!bParsed)
+			{
+				return false;
+			}
+			Out = MoveTemp(Value);
+			return true;
+		}
+
+		bool Parameters(TMap<FName, FCirrovaParameterValue>& Out)
 		{
 			if (Token != EJsonNotation::ObjectStart) { return Bad(TEXT("Expected parameters object.")); }
 			while (Next())
 			{
 				if (Token == EJsonNotation::ObjectEnd) { return true; }
-				const FString& Key = Reader->GetIdentifier();
+				const FString Key = Reader->GetIdentifier();
 				if (Out.Num() >= MaxParameters || !IsNameText(Key)) { return Bad(TEXT("Invalid parameter name or count.")); }
-				double Value;
-				if (!Number(Value)) { return false; }
-				if (FMath::Abs(Value) > TNumericLimits<float>::Max()) { return Bad(TEXT("Parameter exceeds float range.")); }
+				FCirrovaParameterValue Value;
+				if (!ParameterValue(Value)) { return false; }
 				const FName NameKey(*Key);
 				if (Out.Contains(NameKey)) { return Bad(TEXT("Duplicate parameter name.")); }
-				Out.Add(NameKey, static_cast<float>(Value));
+				Out.Add(NameKey, MoveTemp(Value));
 			}
 			return false;
 		}
@@ -545,22 +826,56 @@ namespace CirrovaGraphFormat
 			return Object(Fields, [&](int32 I) { return I == 0 ? Id(Out.StableId) : Name(Out.Channel); });
 		}
 
+		bool OptionalName(FName& Out)
+		{
+			if (Token != EJsonNotation::String) { return Bad(TEXT("Expected a name string.")); }
+			const FString& Text = Reader->GetValueAsString();
+			if (Text.IsEmpty())
+			{
+				Out = NAME_None;
+				return true;
+			}
+			if (!IsNameText(Text)) { return Bad(TEXT("Invalid or overlong name.")); }
+			Out = FName(*Text);
+			return true;
+		}
+
+		bool RoleBinding(FCirrovaModuleRoleBinding& Out)
+		{
+			static constexpr const TCHAR* Fields[] = {TEXT("slot_name"), TEXT("role_name")};
+			return Object(Fields, [&](int32 I) { return I == 0 ? Name(Out.SlotName) : OptionalName(Out.RoleName); });
+		}
+
+		bool RoleBindings(TArray<FCirrovaModuleRoleBinding>& Out)
+		{
+			if (Token != EJsonNotation::ArrayStart) { return Bad(TEXT("Expected role bindings array.")); }
+			while (Next())
+			{
+				if (Token == EJsonNotation::ArrayEnd) { return true; }
+				if (Out.Num() >= MaxModules) { return Bad(TEXT("Role binding count exceeds limit.")); }
+				FCirrovaModuleRoleBinding Binding;
+				if (!RoleBinding(Binding)) { return false; }
+				Out.Add(MoveTemp(Binding));
+			}
+			return false;
+		}
+
 		bool Module(FCirrovaGraphModule& Out)
 		{
-			static constexpr const TCHAR* Fields[] = {TEXT("stable_id"), TEXT("type_id"), TEXT("type_version"), TEXT("enabled"), TEXT("local_transform"), TEXT("parameters")};
+			static constexpr const TCHAR* Fields[] = {TEXT("stable_id"), TEXT("type_id"), TEXT("enabled"), TEXT("local_transform"), TEXT("parameters"), TEXT("role_bindings")};
 			return Object(Fields, [&](int32 I)
 			{
 				switch (I)
 				{
 				case 0: return Id(Out.StableId);
 				case 1: return Name(Out.TypeId);
-				case 2: return Version(CirrovaModuleGraph::EffectorTypeVersion, Out.TypeVersion);
-				case 3:
+				case 2:
 					if (Token != EJsonNotation::Boolean) { return Bad(TEXT("Expected boolean enabled flag.")); }
 					Out.bEnabled = Reader->GetValueAsBoolean();
 					return true;
-				case 4: return Transform(Out.LocalTransform);
-				default: return Parameters(Out.Parameters);
+				case 3: return Transform(Out.LocalTransform);
+				case 4: return Parameters(Out.Parameters);
+				default: return RoleBindings(Out.RoleBindings);
 				}
 			});
 		}
@@ -576,16 +891,15 @@ namespace CirrovaGraphFormat
 			static constexpr const TCHAR* Fields[] = {TEXT("stable_id"), TEXT("source"), TEXT("target")};
 			return Object(Fields, [&](int32 I) { return I == 0 ? Id(Out.StableId) : I == 1 ? Endpoint(Out.Source) : Endpoint(Out.Target); });
 		}
-
-		bool Anchor(FCirrovaGraphAnchor& Out)
-		{
-			static constexpr const TCHAR* Fields[] = {TEXT("stable_id"), TEXT("anchor")};
-			return Object(Fields, [&](int32 I) { return I == 0 ? Id(Out.StableId) : Name(Out.Anchor); });
-		}
 	};
 }
 
-bool FCirrovaModuleGraphDocument::FromJson(const FString& Json, FCirrovaModuleGraphDocument& Out, FString& OutError)
+bool FCirrovaModuleGraphDocument::FromJson(
+	const FString& Json,
+	FCirrovaModuleGraphDocument& Out,
+	FString& OutError,
+	const CirrovaModuleGraph::FCirrovaModuleValidationResolver* Resolver
+)
 {
 	using namespace CirrovaGraphFormat;
 	if (Json.IsEmpty() || Json.Len() > MaxJsonChars || FCString::Strlen(*Json) != Json.Len())
@@ -594,7 +908,11 @@ bool FCirrovaModuleGraphDocument::FromJson(const FString& Json, FCirrovaModuleGr
 	}
 	FCirrovaModuleGraphDocument Candidate;
 	FGraphReader Parser(Json, OutError);
-	if (!Parser.Read(Candidate) || !Candidate.Validate(OutError)) { return false; }
+	if (!Parser.Read(Candidate)) { return false; }
+	const bool bValid = Resolver
+		? Candidate.ValidateWithDiagnostic(OutError, nullptr, nullptr, nullptr, nullptr, *Resolver)
+		: Candidate.Validate(OutError);
+	if (!bValid) { return false; }
 	Out = MoveTemp(Candidate);
 	return true;
 }

@@ -15,14 +15,11 @@ struct FCirrovaShaftTorqueCommand
 {
 	float TorqueNm = 0.0f;
 	int32 SourceModule = INDEX_NONE;
-	/**
-	 * 目标轴槽位：对应模块声明的旋转端口顺序。
-	 * INDEX_NONE 表示旧单轴语义（提交模块唯一/首个已连接轴端口）。
-	 */
-	int32 TargetShaftSlot = INDEX_NONE;
+	/** 目标轴槽位：模块端口声明顺序中的轴端口槽位，必须 >= 0。 */
+	int32 TargetShaftSlot = 0;
 };
 
-/** 单条命令接纳结果：保留旧写入入口并显式报告是否被预算/输入校验接纳。 */
+/** 单条命令接纳结果：显式报告是否被预算/输入校验接纳。 */
 struct FCirrovaCommandReceipt
 {
 	bool bAccepted = false;
@@ -70,54 +67,35 @@ public:
 	const TArray<FCirrovaForceCommand>& GetForces() const { return Forces; }
 	const TArray<FCirrovaShaftTorqueCommand>& GetShaftTorques() const { return ShaftTorques; }
 
-	/** 提交一条作用力；非有限值或超预算时丢弃，不产生部分命令。 */
-	void AddForce(
+	/** 提交一条作用力并返回是否被接纳；非有限值或超预算时丢弃，不产生部分命令。 */
+	bool AddForce(
 		const FVector& ForceN,
 		const FVector& PositionCm,
 		const int32 SourceModule = INDEX_NONE
 	)
 	{
-		if (!IsFiniteVector(ForceN) || !IsFiniteVector(PositionCm) || ForceN.IsNearlyZero())
-		{
-			return;
-		}
-		if (Forces.Num() + ShaftTorques.Num() >= Budget)
-		{
-			bOverBudget = true;
-			return;
-		}
-
-		FCirrovaForceCommand& Command = Forces.AddDefaulted_GetRef();
-		Command.ForceN = ForceN;
-		Command.PositionCm = PositionCm;
-		Command.SourceModule = SourceModule;
+		return AddForceChecked(ForceN, PositionCm, SourceModule).bAccepted;
 	}
 
-	/** 提交一条旧单轴语义轴扭矩；非有限值或近零值丢弃，与作用力共享命令预算。 */
-	bool AddShaftTorque(const float TorqueNm, const int32 SourceModule = INDEX_NONE)
-	{
-		return AddShaftTorqueAt(TorqueNm, SourceModule, INDEX_NONE);
-	}
-
-	/** 提交一条指定轴槽位的扭矩；TargetShaftSlot 为模块旋转端口声明顺序。 */
+	/** 提交一条指定轴槽位的扭矩；TargetShaftSlot 为模块旋转端口声明顺序，必须 >= 0。 */
 	bool AddShaftTorqueAt(
 		const float TorqueNm,
-		const int32 SourceModule = INDEX_NONE,
-		const int32 TargetShaftSlot = INDEX_NONE
+		const int32 SourceModule,
+		const int32 TargetShaftSlot
 	)
 	{
 		return AddShaftTorqueChecked(TorqueNm, SourceModule, TargetShaftSlot).bAccepted;
 	}
 
-	/** 提交轴扭矩并返回可核验接纳结果；旧入口保留相同语义。 */
+	/** 提交轴扭矩并返回可核验接纳结果；TargetShaftSlot 必须由调用方显式传入。 */
 	FCirrovaCommandReceipt AddShaftTorqueChecked(
 		const float TorqueNm,
-		const int32 SourceModule = INDEX_NONE,
-		const int32 TargetShaftSlot = INDEX_NONE
+		const int32 SourceModule,
+		const int32 TargetShaftSlot
 	)
 	{
 		FCirrovaCommandReceipt Receipt;
-		if (!FMath::IsFinite(TorqueNm) || FMath::IsNearlyZero(TorqueNm) || TargetShaftSlot < INDEX_NONE)
+		if (!FMath::IsFinite(TorqueNm) || FMath::IsNearlyZero(TorqueNm) || TargetShaftSlot < 0)
 		{
 			Receipt.bRejectedInvalidInput = true;
 			return Receipt;
@@ -138,7 +116,7 @@ public:
 		return Receipt;
 	}
 
-	/** 提交一条作用力并返回可核验接纳结果；旧 AddForce 保留原语义。 */
+	/** 提交一条作用力并返回可核验接纳结果。 */
 	FCirrovaCommandReceipt AddForceChecked(
 		const FVector& ForceN,
 		const FVector& PositionCm,

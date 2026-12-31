@@ -29,12 +29,19 @@ namespace
 	constexpr float DefaultAnimationMultiplier = 1.0f;
 	constexpr float MaxAnimationMultiplier = 100.0f;
 
+	float ReadThrusterTriggerLevel(const FCirrovaModuleContext& Context)
+	{
+		const FCirrovaModulePortSample* Sample = Context.FindSignalInput(FName(TEXT("Trigger")));
+		if (!Sample || !Sample->bValid || !FMath::IsFinite(Sample->Value)) { return 0.0f; }
+		return FMath::Clamp(Sample->Value, 0.0f, 1.0f);
+	}
+
 	/** 构建模拟输入；字段原样映射，钳制与有限性由纯模型处理。 */
 	CirrovaEngine::FThrusterInput MakeThrusterInput(const FCirrovaModuleContext& Context)
 	{
 		CirrovaEngine::FThrusterInput Input;
-		Input.TriggerLevel = Context.TriggerLevel;
-		Input.bTriggered = Context.bTriggered;
+		Input.TriggerLevel = ReadThrusterTriggerLevel(Context);
+		Input.bTriggered = Input.TriggerLevel > 0.5f;
 		Input.Throttle = Context.Throttle;
 		Input.Boost = Context.Boost;
 		Input.Steering = Context.Steering;

@@ -43,6 +43,13 @@ namespace
 		return FMath::IsFinite(Value.X) && FMath::IsFinite(Value.Y) && FMath::IsFinite(Value.Z);
 	}
 
+	float ReadAerofoilTriggerLevel(const FCirrovaModuleContext& Context)
+	{
+		const FCirrovaModulePortSample* Sample = Context.FindSignalInput(FName(TEXT("Trigger")));
+		if (!Sample || !Sample->bValid || !FMath::IsFinite(Sample->Value)) { return 0.0f; }
+		return FMath::Clamp(Sample->Value, 0.0f, 1.0f);
+	}
+
 	/** 翼面效应器：按翼型/弯度/控制偏转与相对气流计算升阻力并提交到作用点。 */
 	class FAerofoilModule final : public FCirrovaModuleExecutor
 	{
@@ -109,11 +116,7 @@ namespace
 			Input.ForceAxisLocal[0] = static_cast<float>(ForceAxisLocal.X);
 			Input.ForceAxisLocal[1] = static_cast<float>(ForceAxisLocal.Y);
 			Input.ForceAxisLocal[2] = static_cast<float>(ForceAxisLocal.Z);
-			Input.TriggerLevel = Params.bAlwaysActive
-				? 1.0f
-				: (FMath::IsFinite(Context.TriggerLevel)
-					? FMath::Clamp(Context.TriggerLevel, 0.0f, 1.0f)
-					: 0.0f);
+			Input.TriggerLevel = Params.bAlwaysActive ? 1.0f : ReadAerofoilTriggerLevel(Context);
 			Input.ControlInput = ControlInput;
 
 			CirrovaEngine::FAerofoilParams StepParams = Params;

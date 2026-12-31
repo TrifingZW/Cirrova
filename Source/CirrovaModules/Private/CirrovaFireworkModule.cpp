@@ -11,6 +11,13 @@ namespace
 	const FName StartDelayParameter(TEXT("StartDelaySeconds"));
 	const FName AutoTriggerParameter(TEXT("AutoTrigger"));
 
+	bool IsFireworkTriggered(const FCirrovaModuleContext& Context)
+	{
+		const FCirrovaModulePortSample* Sample = Context.FindSignalInput(FName(TEXT("Trigger")));
+		if (!Sample || !Sample->bValid || !FMath::IsFinite(Sample->Value)) { return false; }
+		return FMath::Clamp(Sample->Value, 0.0f, 1.0f) > 0.5f;
+	}
+
 	/** 一次性推力效应器：沿本地 X 轴在持续时间内施加恒定力。 */
 	class FFireworkModule final : public FCirrovaModuleExecutor
 	{
@@ -40,7 +47,7 @@ namespace
 			double AvailableSeconds = Context.DeltaTime;
 			if (!bHasFired)
 			{
-				if (!bAutoTrigger && !Context.bTriggered)
+				if (!bAutoTrigger && !IsFireworkTriggered(Context))
 				{
 					return;
 				}

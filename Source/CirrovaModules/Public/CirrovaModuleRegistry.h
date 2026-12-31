@@ -130,28 +130,39 @@ class CIRROVAMODULES_API FCirrovaModuleRegistry
 public:
 	static FCirrovaModuleRegistry& Get();
 
-	/** 兼容旧入口：注册无显式模式与参数 schema 的单一标量触发效应器类型。 */
-	bool Register(FName TypeId, uint64 GraphTypeId, FCirrovaModuleFactory Factory);
 
 	/** 注册带端口、执行模式与参数 schema 的类型；非法或重复返回 false 且不破坏已有条目。 */
 	bool Register(const FCirrovaModuleTypeDescriptor& Descriptor, FCirrovaModuleFactory Factory);
 
 	/** 查询类型元数据副本；未注册返回 false。 */
 	bool GetDescriptor(FName TypeId, FCirrovaModuleTypeDescriptor& OutDescriptor) const;
+	/** 按原生执行器 ID 查询描述符副本；未注册返回 false。 */
+	bool GetNativeDescriptor(FName ExecutorId, FCirrovaModuleTypeDescriptor& OutDescriptor) const;
+	/** 是否存在以 ExecutorId 为键的注册条目。 */
+	bool HasExecutor(FName ExecutorId) const;
 	/** 查询单个参数 schema；类型或参数未注册返回 false。 */
 	bool GetParameterSchema(FName TypeId, FName Parameter, FCirrovaParameterSchema& OutSchema) const;
 
 	/** 按类型参数 schema 校验参数；未知键、非有限值或越界返回 false，缺失键采用默认值。 */
 	bool ValidateParameters(FName TypeId, const TMap<FName, float>& Parameters, FString& OutError) const;
+	/** 类型化参数校验；仅 Float/Int32/Bool 可转数值，其余类型、未知键或越界返回 false。 */
+	bool ValidateParameters(FName TypeId, const TMap<FName, FCirrovaParameterValue>& Parameters, FString& OutError) const;
 	/** 校验完整模块配置；类型未注册或参数非法返回 false。 */
 	bool ValidateConfig(const FCirrovaModuleConfig& Config, FString& OutError) const;
 
 	/** 返回类型的图类型 ID；未注册时返回 0。 */
 	uint64 GetGraphTypeId(FName TypeId) const;
+	/** 查询 GraphTypeId 是否已被占用。 */
+	bool IsGraphTypeIdTaken(uint64 GraphTypeId) const;
+	/** 返回所有已注册的 GraphTypeId（升序）。 */
+	TArray<uint64> GetRegisteredGraphTypeIds() const;
 	bool IsRegistered(const FName TypeId) const;
 	/** 按参数 schema 校验并补齐缺失默认值后创建执行器；非法参数返回空且不调用工厂。 */
 	TUniquePtr<FCirrovaModuleExecutor> Create(const FCirrovaModuleConfig& Config) const;
+	/** 按原生执行器 ID 创建；空 ID、未注册、禁用或参数非法时返回空且不调用工厂。 */
+	TUniquePtr<FCirrovaModuleExecutor> CreateByExecutor(FName ExecutorId, const FCirrovaModuleConfig& Config) const;
 	void GetRegisteredTypes(TArray<FName>& OutTypes) const;
+	TArray<FName> GetRegisteredTypeIds() const;
 
 	/** 宿主能力位唯一来源；编译装配时同步给容器，不按模块各自声明推导。 */
 	uint64 GetHostCapabilities() const { return HostCapabilities; }
@@ -164,18 +175,21 @@ private:
 	{
 		FCirrovaModuleTypeDescriptor Descriptor;
 		FCirrovaModuleFactory Factory;
-		bool bStrictParameterSchema = false;
 	};
 
 	bool RegisterInternal(
 		FCirrovaModuleTypeDescriptor Descriptor,
-		FCirrovaModuleFactory Factory,
-		bool bStrictParameterSchema
+		FCirrovaModuleFactory Factory
 	);
 	bool ValidateDescriptor(const FCirrovaModuleTypeDescriptor& Descriptor, FString& OutError) const;
 	bool ValidateParametersAgainst(
 		const FEntry& Entry,
 		const TMap<FName, float>& Parameters,
+		FString& OutError
+	) const;
+	bool ValidateTypedParametersAgainst(
+		const FEntry& Entry,
+		const TMap<FName, FCirrovaParameterValue>& Parameters,
 		FString& OutError
 	) const;
 

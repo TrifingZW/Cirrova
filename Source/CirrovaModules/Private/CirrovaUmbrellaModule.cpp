@@ -15,6 +15,13 @@ namespace
 	constexpr float MaxAirDensityKgM3 = 100.0f;
 	constexpr float MinSpeedMps = 0.01f;
 
+	bool IsUmbrellaTriggered(const FCirrovaModuleContext& Context)
+	{
+		const FCirrovaModulePortSample* Sample = Context.FindSignalInput(FName(TEXT("Trigger")));
+		if (!Sample || !Sample->bValid || !FMath::IsFinite(Sample->Value)) { return false; }
+		return FMath::Clamp(Sample->Value, 0.0f, 1.0f) > 0.5f;
+	}
+
 	/** 触发时在安装点施加与底盘线速度反向的二次空气阻力。 */
 	class FUmbrellaModule final : public FCirrovaModuleExecutor
 	{
@@ -33,7 +40,7 @@ namespace
 			FCirrovaCommandBuffer& Commands
 		) override
 		{
-			if (!Context.bTriggered || DragAreaM2 <= 0.0f || AirDensityKgM3 <= 0.0f
+			if (!IsUmbrellaTriggered(Context) || DragAreaM2 <= 0.0f || AirDensityKgM3 <= 0.0f
 				|| !FCirrovaMountedForce::IsUsableStep(Context))
 			{
 				return;

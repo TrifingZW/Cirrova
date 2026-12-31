@@ -11,6 +11,13 @@ namespace
 	constexpr float DefaultLiftN = 0.0f;
 	constexpr float MaxLiftN = 1.0e7f;
 
+	bool IsBalloonTriggered(const FCirrovaModuleContext& Context)
+	{
+		const FCirrovaModulePortSample* Sample = Context.FindSignalInput(FName(TEXT("Trigger")));
+		if (!Sample || !Sample->bValid || !FMath::IsFinite(Sample->Value)) { return false; }
+		return FMath::Clamp(Sample->Value, 0.0f, 1.0f) > 0.5f;
+	}
+
 	/** 触发时在安装点沿世界 +Z 施加恒定升力。 */
 	class FBalloonModule final : public FCirrovaModuleExecutor
 	{
@@ -26,7 +33,7 @@ namespace
 			FCirrovaCommandBuffer& Commands
 		) override
 		{
-			if (!Context.bTriggered || LiftN <= 0.0f || !FCirrovaMountedForce::IsUsableStep(Context))
+			if (!IsBalloonTriggered(Context) || LiftN <= 0.0f || !FCirrovaMountedForce::IsUsableStep(Context))
 			{
 				return;
 			}

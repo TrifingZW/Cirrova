@@ -42,9 +42,6 @@ struct FCirrovaModuleContext
 	float DeltaTime = 0.0f;
 	int32 ModuleIndex = INDEX_NONE;
 	int32 VehicleId = INDEX_NONE;
-	bool bTriggered = false;
-	// 模拟触发电平 [0,1]；旧语义 bTriggered = TriggerLevel > 0.5 由宿主维护。
-	float TriggerLevel = 0.0f;
 
 	// 驾驶控制输入：Throttle/Brake/Handbrake/Clutch/Boost 为 [0,1]，Pitch/Roll/Yaw 为 [-1,1]。
 	float Throttle = 0.0f;
@@ -71,10 +68,7 @@ struct FCirrovaModuleContext
 	uint64 HostCapabilities = 0;
 	// 编译计划解析出的执行模式；未声明显式模式时为 0。
 	uint32 ResolvedModeId = 0;
-	// 旧单轴别名：首个已连接的旋转轴；多轴模块读取 Shafts 列表。
-	bool bShaftConnected = false;
-	float ShaftOmegaRad = 0.0f;
-	// 命名端口样本：标量输入与全部旋转轴（按模块声明名与槽位）。
+	// 命名端口样本：标量输入与旋转轴（按模块声明名与槽位）。
 	TArray<FCirrovaModulePortSample> SignalInputs;
 	TArray<FCirrovaModuleShaftSample> Shafts;
 

@@ -18,6 +18,22 @@ namespace
 	const FName ThrustOutput(TEXT("ThrustN"));
 	const FName LoadTorqueOutput(TEXT("LoadTorqueNm"));
 
+	bool IsPropellerTriggered(const FCirrovaModuleContext& Context)
+	{
+		const FCirrovaModulePortSample* Sample = Context.FindSignalInput(FName(TEXT("Trigger")));
+		if (!Sample || !Sample->bValid || !FMath::IsFinite(Sample->Value)) { return false; }
+		return FMath::Clamp(Sample->Value, 0.0f, 1.0f) > 0.5f;
+	}
+
+	const FCirrovaModuleShaftSample* FindPropellerShaft(const FCirrovaModuleContext& Context)
+	{
+		for (const FCirrovaModuleShaftSample& Sample : Context.Shafts)
+		{
+			if (Sample.Name == FName(TEXT("Shaft"))) { return &Sample; }
+		}
+		return Context.FindShaft(0);
+	}
+
 	void AddPropellerOutputSchemas(TArray<FCirrovaModuleOutputSchema>& Out)
 	{
 		FCirrovaModuleOutputSchema CumulativeAngle;
@@ -67,6 +83,8 @@ namespace
 	constexpr float LoadTorqueMax = 1.0e4f;
 	constexpr float MinShaftSpeedRadPerSec = 1.0e-3f;
 	constexpr float MinLoadTorqueNm = 1.0e-6f;
+	// 端口声明顺序：0 Trigger，1 Shaft。
+	constexpr int32 PropellerShaftPortSlot = 1;
 
 	/**
 	 * Dual-mode propeller.
@@ -105,14 +123,17 @@ namespace
 				return;
 			}
 
-			bLastShaftDrive = Context.bShaftConnected;
+			const FCirrovaModuleShaftSample* ShaftSample = FindPropellerShaft(Context);
+			const bool bShaftConnected = ShaftSample && ShaftSample->bConnected;
+			const float ShaftOmegaRad = bShaftConnected ? ShaftSample->OmegaRad : 0.0f;
+			bLastShaftDrive = bShaftConnected;
 			LastThrustN = 0.0f;
 			LastLoadTorqueNm = 0.0f;
-			LastOmegaRad = Context.bShaftConnected ? Context.ShaftOmegaRad : 0.0f;
+			LastOmegaRad = ShaftOmegaRad;
 
-			if (Context.bShaftConnected)
+			if (bShaftConnected)
 			{
-				const float Omega = Context.ShaftOmegaRad;
+				const float Omega = ShaftOmegaRad;
 				if (!FMath::IsFinite(Omega))
 				{
 					return;
@@ -142,7 +163,7 @@ namespace
 				const float LoadTorque = -LoadTorqueCoefficient * Omega;
 				if (FMath::IsFinite(LoadTorque) && FMath::Abs(LoadTorque) > MinLoadTorqueNm)
 				{
-					if (Commands.AddShaftTorqueChecked(LoadTorque, Context.ModuleIndex).bAccepted)
+					if (Commands.AddShaftTorqueChecked(LoadTorque, Context.ModuleIndex, PropellerShaftPortSlot).bAccepted)
 					{
 						LastLoadTorqueNm = LoadTorque;
 					}
@@ -150,7 +171,7 @@ namespace
 				return;
 			}
 
-			if (Context.bTriggered && ThrustN > 0.0f && FMath::IsFinite(ThrustN))
+			if (IsPropellerTriggered(Context) && ThrustN > 0.0f && FMath::IsFinite(ThrustN))
 			{
 				const FVector WorldAxis =
 					Context.ChassisToWorld.TransformVectorNoScale(Axis).GetSafeNormal();
@@ -227,22 +248,10 @@ namespace
 		{
 			bool bConnected = false;
 			float Omega = 0.0f;
-			const FCirrovaModuleShaftSample* LegacySample = nullptr;
-			for (const FCirrovaModuleShaftSample& Sample : Context.Shafts)
+			if (const FCirrovaModuleShaftSample* ShaftSample = FindPropellerShaft(Context))
 			{
-				if (!Sample.bConnected) { continue; }
-				if (Sample.Name == FName(TEXT("Shaft"))) { LegacySample = &Sample; break; }
-				if (!LegacySample) { LegacySample = &Sample; }
-			}
-			if (LegacySample)
-			{
-				bConnected = true;
-				Omega = LegacySample->OmegaRad;
-			}
-			else if (Context.bShaftConnected)
-			{
-				bConnected = true;
-				Omega = Context.ShaftOmegaRad;
+				bConnected = ShaftSample->bConnected;
+				Omega = bConnected ? ShaftSample->OmegaRad : 0.0f;
 			}
 			bConnected = bConnected && FMath::IsFinite(Omega);
 			bLastPostShaftConnected = bConnected;

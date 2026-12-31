@@ -75,38 +75,16 @@ FCirrovaModuleRegistry& FCirrovaModuleRegistry::Get()
 }
 
 bool FCirrovaModuleRegistry::Register(
-	const FName TypeId,
-	const uint64 GraphTypeId,
-	FCirrovaModuleFactory Factory
-)
-{
-	FCirrovaModuleTypeDescriptor Descriptor;
-	Descriptor.TypeId = TypeId;
-	Descriptor.GraphTypeId = GraphTypeId;
-	Descriptor.ExecutionClass = CirrovaContainer::EExecutionClass::Effector;
-
-	FCirrovaPortSchema Port;
-	Port.Domain = CirrovaContainer::EDomain::SignalScalar;
-	Port.Direction = CirrovaContainer::EDirection::Input;
-	Port.MaxConnections = 1;
-	Port.Name = FName(TEXT("Trigger"));
-	Descriptor.Ports.Add(Port);
-
-	return RegisterInternal(MoveTemp(Descriptor), MoveTemp(Factory), false);
-}
-
-bool FCirrovaModuleRegistry::Register(
 	const FCirrovaModuleTypeDescriptor& Descriptor,
 	FCirrovaModuleFactory Factory
 )
 {
-	return RegisterInternal(Descriptor, MoveTemp(Factory), true);
+	return RegisterInternal(Descriptor, MoveTemp(Factory));
 }
 
 bool FCirrovaModuleRegistry::RegisterInternal(
 	FCirrovaModuleTypeDescriptor Descriptor,
-	FCirrovaModuleFactory Factory,
-	const bool bStrictParameterSchema
+	FCirrovaModuleFactory Factory
 )
 {
 	FString Error;
@@ -127,7 +105,7 @@ bool FCirrovaModuleRegistry::RegisterInternal(
 	}
 
 	const FName TypeId = Descriptor.TypeId;
-	Entries.Add(TypeId, FEntry{MoveTemp(Descriptor), MoveTemp(Factory), bStrictParameterSchema});
+	Entries.Add(TypeId, FEntry{MoveTemp(Descriptor), MoveTemp(Factory)});
 	return true;
 }
 
@@ -386,6 +364,25 @@ bool FCirrovaModuleRegistry::GetDescriptor(
 	return true;
 }
 
+bool FCirrovaModuleRegistry::GetNativeDescriptor(
+	const FName ExecutorId,
+	FCirrovaModuleTypeDescriptor& OutDescriptor
+) const
+{
+	const FEntry* Entry = Entries.Find(ExecutorId);
+	if (!Entry)
+	{
+		return false;
+	}
+	OutDescriptor = Entry->Descriptor;
+	return true;
+}
+
+bool FCirrovaModuleRegistry::HasExecutor(const FName ExecutorId) const
+{
+	return Entries.Contains(ExecutorId);
+}
+
 bool FCirrovaModuleRegistry::GetParameterSchema(
 	const FName TypeId,
 	const FName Parameter,
@@ -421,6 +418,21 @@ bool FCirrovaModuleRegistry::ValidateParameters(
 	return ValidateParametersAgainst(*Entry, Parameters, OutError);
 }
 
+bool FCirrovaModuleRegistry::ValidateParameters(
+	const FName TypeId,
+	const TMap<FName, FCirrovaParameterValue>& Parameters,
+	FString& OutError
+) const
+{
+	const FEntry* Entry = Entries.Find(TypeId);
+	if (!Entry)
+	{
+		OutError = FString::Printf(TEXT("模块类型 %s 未注册。"), *TypeId.ToString());
+		return false;
+	}
+	return ValidateTypedParametersAgainst(*Entry, Parameters, OutError);
+}
+
 bool FCirrovaModuleRegistry::ValidateConfig(
 	const FCirrovaModuleConfig& Config,
 	FString& OutError
@@ -447,10 +459,6 @@ bool FCirrovaModuleRegistry::ValidateParametersAgainst(
 		{
 			OutError = FString::Printf(TEXT("模块类型 %s 的参数 %s 无效。"), *TypeName, *Pair.Key.ToString());
 			return false;
-		}
-		if (!Entry.bStrictParameterSchema)
-		{
-			continue;
 		}
 		const FCirrovaParameterSchema* Schema = FindParameterSchema(Entry.Descriptor, Pair.Key);
 		if (!Schema)
@@ -487,10 +495,108 @@ bool FCirrovaModuleRegistry::ValidateParametersAgainst(
 	return true;
 }
 
+bool FCirrovaModuleRegistry::ValidateTypedParametersAgainst(
+	const FEntry& Entry,
+	const TMap<FName, FCirrovaParameterValue>& Parameters,
+	FString& OutError
+) const
+{
+	const FString TypeName = Entry.Descriptor.TypeId.ToString();
+	for (const auto& Pair : Parameters)
+	{
+		if (Pair.Key.IsNone() || !Pair.Value.IsFinite())
+		{
+			OutError = FString::Printf(TEXT("模块类型 %s 的参数 %s 无效。"), *TypeName, *Pair.Key.ToString());
+			return false;
+		}
+		const FCirrovaParameterSchema* Schema = FindParameterSchema(Entry.Descriptor, Pair.Key);
+		if (!Schema)
+		{
+			OutError = FString::Printf(
+				TEXT("模块类型 %s 不支持参数 %s。"),
+				*TypeName,
+				*Pair.Key.ToString()
+			);
+			return false;
+		}
+		float Value = 0.0f;
+		switch (Pair.Value.Type)
+		{
+		case ECirrovaParameterValueType::Float:
+			Value = Pair.Value.FloatValue;
+			break;
+		case ECirrovaParameterValueType::Int32:
+			Value = static_cast<float>(Pair.Value.IntValue);
+			break;
+		case ECirrovaParameterValueType::Bool:
+			Value = Pair.Value.BoolValue ? 1.0f : 0.0f;
+			break;
+		default:
+			OutError = FString::Printf(
+				TEXT("模块类型 %s 的参数 %s 类型不受支持。"),
+				*TypeName,
+				*Pair.Key.ToString()
+			);
+			return false;
+		}
+		if (!FMath::IsFinite(Value))
+		{
+			OutError = FString::Printf(TEXT("模块类型 %s 的参数 %s 无效。"), *TypeName, *Pair.Key.ToString());
+			return false;
+		}
+		const bool bBelowMin = Schema->bExclusiveMin
+			? Value <= Schema->MinValue : Value < Schema->MinValue;
+		const bool bAboveMax = Schema->bExclusiveMax
+			? Value >= Schema->MaxValue : Value > Schema->MaxValue;
+		if (bBelowMin || bAboveMax)
+		{
+			const TCHAR* LeftBracket = Schema->bExclusiveMin ? TEXT("(") : TEXT("[");
+			const TCHAR* RightBracket = Schema->bExclusiveMax ? TEXT(")") : TEXT("]");
+			OutError = FString::Printf(
+				TEXT("模块类型 %s 的参数 %s = %g 超出范围 %s%g, %g%s。"),
+				*TypeName,
+				*Pair.Key.ToString(),
+				Value,
+				LeftBracket,
+				Schema->MinValue,
+				Schema->MaxValue,
+				RightBracket
+			);
+			return false;
+		}
+	}
+	OutError.Reset();
+	return true;
+}
+
 uint64 FCirrovaModuleRegistry::GetGraphTypeId(const FName TypeId) const
 {
 	const FEntry* Entry = Entries.Find(TypeId);
 	return Entry ? Entry->Descriptor.GraphTypeId : 0;
+}
+
+bool FCirrovaModuleRegistry::IsGraphTypeIdTaken(const uint64 GraphTypeId) const
+{
+	for (const auto& Pair : Entries)
+	{
+		if (Pair.Value.Descriptor.GraphTypeId == GraphTypeId)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+TArray<uint64> FCirrovaModuleRegistry::GetRegisteredGraphTypeIds() const
+{
+	TArray<uint64> Ids;
+	Ids.Reserve(Entries.Num());
+	for (const auto& Pair : Entries)
+	{
+		Ids.Add(Pair.Value.Descriptor.GraphTypeId);
+	}
+	Ids.Sort();
+	return Ids;
 }
 
 bool FCirrovaModuleRegistry::IsRegistered(const FName TypeId) const
@@ -502,30 +608,36 @@ TUniquePtr<FCirrovaModuleExecutor> FCirrovaModuleRegistry::Create(
 	const FCirrovaModuleConfig& Config
 ) const
 {
-	if (!Config.bEnabled || Config.TypeId.IsNone())
+	const FName ExecutorId = Config.ExecutorId.IsNone() ? Config.TypeId : Config.ExecutorId;
+	return CreateByExecutor(ExecutorId, Config);
+}
+
+TUniquePtr<FCirrovaModuleExecutor> FCirrovaModuleRegistry::CreateByExecutor(
+	const FName ExecutorId,
+	const FCirrovaModuleConfig& Config
+) const
+{
+	if (ExecutorId.IsNone() || !Config.bEnabled)
 	{
 		return nullptr;
 	}
 
-	const FEntry* Entry = Entries.Find(Config.TypeId);
+	const FEntry* Entry = Entries.Find(ExecutorId);
 	if (!Entry)
 	{
 		return nullptr;
 	}
 	FString Error;
-	if (!ValidateParametersAgainst(*Entry, Config.Parameters, Error))
+	if (!ValidateTypedParametersAgainst(*Entry, Config.Parameters, Error))
 	{
 		return nullptr;
 	}
 	FCirrovaModuleConfig Resolved = Config;
-	if (Entry->bStrictParameterSchema)
+	for (const FCirrovaParameterSchema& Schema : Entry->Descriptor.Parameters)
 	{
-		for (const FCirrovaParameterSchema& Schema : Entry->Descriptor.Parameters)
+		if (!Resolved.Parameters.Contains(Schema.Name))
 		{
-			if (!Resolved.Parameters.Contains(Schema.Name))
-			{
-				Resolved.Parameters.Add(Schema.Name, Schema.DefaultValue);
-			}
+			Resolved.Parameters.Add(Schema.Name, FCirrovaParameterValue(Schema.DefaultValue));
 		}
 	}
 	return Entry->Factory(Resolved);
@@ -534,6 +646,13 @@ TUniquePtr<FCirrovaModuleExecutor> FCirrovaModuleRegistry::Create(
 void FCirrovaModuleRegistry::GetRegisteredTypes(TArray<FName>& OutTypes) const
 {
 	Entries.GenerateKeyArray(OutTypes);
+}
+
+TArray<FName> FCirrovaModuleRegistry::GetRegisteredTypeIds() const
+{
+	TArray<FName> Ids;
+	Entries.GenerateKeyArray(Ids);
+	return Ids;
 }
 
 void FCirrovaModuleRegistry::Reset()

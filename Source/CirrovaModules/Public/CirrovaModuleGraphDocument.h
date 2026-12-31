@@ -2,21 +2,25 @@
 
 #include "CoreMinimal.h"
 #include "CirrovaModuleConfig.h"
+#include "CirrovaModuleParameterValue.h"
+#include "CirrovaModuleRegistry.h"
 #include "CirrovaModuleGraphDocument.generated.h"
 
 /**
- * Persisted wiring. Control edges carry SignalScalar (each effector has one Trigger input);
- * mechanical edges bind a host anchor's Shaft to a module's Rotational1D Shaft input.
+ * Persisted wiring. Sources are input-contract driven graph inputs with a single `Value` scalar output;
+ * module edges connect output ports to input ports under port-schema domain and capacity rules.
  */
 namespace CirrovaModuleGraph
 {
-	extern CIRROVAMODULES_API const FName SourcePort; // Level
-	extern CIRROVAMODULES_API const FName SinkPort;   // Trigger
-	extern CIRROVAMODULES_API const FName ShaftPort;  // Shaft
+	extern CIRROVAMODULES_API const FName SourcePort; // Value
 	inline constexpr int32 MaxFanout = 64;
-	inline constexpr int32 MaxAnchors = 8;
-	inline constexpr int32 SchemaVersion = 0;
-	inline constexpr int32 EffectorTypeVersion = 1;
+
+	/** 图校验解析回调：由上层提供模块描述符解析与类型化参数校验，不依赖 UObject。 */
+	struct CIRROVAMODULES_API FCirrovaModuleValidationResolver
+	{
+		TFunction<bool(FName TypeId, FCirrovaModuleTypeDescriptor& OutDescriptor)> ResolveDescriptor;
+		TFunction<bool(FName TypeId, const TMap<FName, FCirrovaParameterValue>& Parameters, FString& OutError)> ValidateParameters;
+	};
 }
 
 USTRUCT(BlueprintType)
@@ -27,8 +31,22 @@ struct CIRROVAMODULES_API FCirrovaGraphSource
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cirrova|Graph")
 	int64 StableId = 0;
 
+	/** 引用输入契约条目名称。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cirrova|Graph")
 	FName Channel = NAME_None;
+};
+
+/** 模块实例的角色槽命名绑定；RoleName 非空时覆盖派生角色默认名。 */
+USTRUCT(BlueprintType)
+struct CIRROVAMODULES_API FCirrovaModuleRoleBinding
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cirrova|Graph")
+	FName SlotName = NAME_None;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cirrova|Graph")
+	FName RoleName = NAME_None;
 };
 
 USTRUCT(BlueprintType)
@@ -43,18 +61,19 @@ struct CIRROVAMODULES_API FCirrovaGraphModule
 	FName TypeId = NAME_None;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cirrova|Graph")
-	int32 TypeVersion = 1;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cirrova|Graph")
 	bool bEnabled = true;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cirrova|Graph")
 	FTransform LocalTransform = FTransform::Identity;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cirrova|Graph")
-	TMap<FName, float> Parameters;
+	TMap<FName, FCirrovaParameterValue> Parameters;
 
-	/** Wiring lives in Edges, not in the legacy TriggerChannel shorthand. */
+	/** 模块实例的角色名绑定；槽名必须存在于解析后的模块定义角色槽中。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cirrova|Graph")
+	TArray<FCirrovaModuleRoleBinding> RoleBindings;
+
+	/** 转换为运行配置；ExecutorId 留空由上层按定义填充，连线保存在 Edges。 */
 	FCirrovaModuleConfig ToConfig() const;
 };
 
@@ -85,31 +104,11 @@ struct CIRROVAMODULES_API FCirrovaGraphEdge
 	FCirrovaGraphEndpoint Target;
 };
 
-/**
- * Optional host-mechanical anchor. `StableId` is a positive node id unique within the document
- * and disjoint from source/module node ids; `Anchor` names a host-mechanical anchor (e.g. `Pto1`).
- * The host resolves anchor names against its anchor map at compile time.
- */
-USTRUCT(BlueprintType)
-struct CIRROVAMODULES_API FCirrovaGraphAnchor
-{
-	GENERATED_BODY()
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cirrova|Graph")
-	int64 StableId = 0;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cirrova|Graph")
-	FName Anchor = NAME_None;
-};
-
 /** Authoring data only. Validate/load on the game thread after module registration. */
 USTRUCT(BlueprintType)
 struct CIRROVAMODULES_API FCirrovaModuleGraphDocument
 {
 	GENERATED_BODY()
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cirrova|Graph")
-	int32 SchemaVersion = 0;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cirrova|Graph")
 	int64 AssemblyId = 0;
@@ -124,10 +123,6 @@ struct CIRROVAMODULES_API FCirrovaModuleGraphDocument
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cirrova|Graph")
 	TArray<FCirrovaGraphEdge> Edges;
 
-	/** Optional host-mechanical anchor wiring; empty in documents authored before anchors existed. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cirrova|Graph")
-	TArray<FCirrovaGraphAnchor> Anchors;
-
 	bool Validate(FString& OutError) const;
 	/** 与 Validate 相同的校验实现，并返回首个错误的机器码与定位目标。 */
 	bool ValidateWithDiagnostic(
@@ -137,6 +132,24 @@ struct CIRROVAMODULES_API FCirrovaModuleGraphDocument
 		FName* OutPort = nullptr,
 		int64* OutEdgeId = nullptr
 	) const;
-	bool ToJson(FString& OutJson, FString& OutError) const;
-	static bool FromJson(const FString& Json, FCirrovaModuleGraphDocument& Out, FString& OutError);
+	/** 使用调用方提供的描述符解析与参数校验回调执行校验。 */
+	bool ValidateWithDiagnostic(
+		FString& OutError,
+		FName* OutCode,
+		int64* OutNodeId,
+		FName* OutPort,
+		int64* OutEdgeId,
+		const CirrovaModuleGraph::FCirrovaModuleValidationResolver& Resolver
+	) const;
+	bool ToJson(
+		FString& OutJson,
+		FString& OutError,
+		const CirrovaModuleGraph::FCirrovaModuleValidationResolver* Resolver = nullptr
+	) const;
+	static bool FromJson(
+		const FString& Json,
+		FCirrovaModuleGraphDocument& Out,
+		FString& OutError,
+		const CirrovaModuleGraph::FCirrovaModuleValidationResolver* Resolver = nullptr
+	);
 };
