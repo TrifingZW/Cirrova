@@ -155,7 +155,8 @@ namespace CirrovaContainer
 	{
 		std::vector<FPortDescriptor> Descriptors;
 		Descriptors.reserve(OutputCount + 1);
-		Descriptors.push_back(Detail::MakePortDescriptor("in", EDomain::Rotational1D, EDirection::Input));
+		// 允许两个动力源并入同一刚性输入轴，例如双引擎共享传动轴。
+		Descriptors.push_back(Detail::MakePortDescriptor("in", EDomain::Rotational1D, EDirection::Input, 2));
 		for (size_t Index = 0; Index < OutputCount; ++Index)
 		{
 			Descriptors.push_back(Detail::MakePortDescriptor(

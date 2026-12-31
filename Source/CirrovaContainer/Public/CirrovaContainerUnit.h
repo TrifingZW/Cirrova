@@ -98,11 +98,6 @@ namespace CirrovaContainer
 		/** 速度比限滑比（>1）；仅在 bSpeedRatioWeights 为真且合法时参与混合。 */
 		float LimitedSlipRatio = 1.4f;
 
-		static FRotationalConstraint OpenDifferential(const size_t InInputPort, std::vector<size_t> InOutputPorts)
-		{
-			return OpenDifferential(InInputPort, std::move(InOutputPorts), std::vector<float>{});
-		}
-
 		static FRotationalConstraint OpenDifferential(
 			const size_t InInputPort,
 			std::vector<size_t> InOutputPorts,
@@ -117,7 +112,7 @@ namespace CirrovaContainer
 			return Constraint;
 		}
 
-		/** 开式差速 + 速度比动态权重（Jolt 风格限滑）；旧 OpenDifferential 签名保持不变。 */
+		/** 开式差速 + 速度比动态权重（Jolt 风格限滑）。 */
 		static FRotationalConstraint OpenDifferentialWithSpeedBias(
 			const size_t InInputPort,
 			std::vector<size_t> InOutputPorts,

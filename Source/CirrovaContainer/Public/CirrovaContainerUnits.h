@@ -221,8 +221,6 @@ namespace CirrovaContainer
 		static constexpr size_t INPUT_PORT = 1;
 		static constexpr size_t OUTPUT_PORT = 2;
 
-		/** 旧构造：齿比视为前进齿比，主减速比 1，无倒挡。 */
-		FGearbox(std::vector<float> Ratios, float Inertia);
 		FGearbox(
 			std::vector<float> InForwardRatios,
 			std::vector<float> InReverseRatios,

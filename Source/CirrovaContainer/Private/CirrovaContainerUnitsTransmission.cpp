@@ -7,11 +7,6 @@
 
 namespace CirrovaContainer
 {
-	FGearbox::FGearbox(std::vector<float> InRatios, const float InInertia)
-		: FGearbox(std::move(InRatios), std::vector<float>{}, 1.0f, InInertia)
-	{
-	}
-
 	FGearbox::FGearbox(
 		std::vector<float> InForwardRatios,
 		std::vector<float> InReverseRatios,
