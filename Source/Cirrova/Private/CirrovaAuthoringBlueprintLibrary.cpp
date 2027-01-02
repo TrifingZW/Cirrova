@@ -2,8 +2,10 @@
 
 #include "CirrovaAuthoring.h"
 #include "CirrovaAuthoringSessionBlueprint.h"
+#include "CirrovaModuleGraphDocument.h"
 #include "CirrovaVehicleDefinition.h"
 #include "UObject/Package.h"
+#include "UObject/StrongObjectPtr.h"
 
 FString UCirrovaAuthoringLibrary::DescribeModuleLibrary()
 {
@@ -21,17 +23,16 @@ bool UCirrovaAuthoringLibrary::ValidateModuleGraphJson(
 	FString& OutReport
 )
 {
-	FCirrovaModuleGraphDocument Document;
+	UCirrovaModuleGraph* Graph = nullptr;
 	FString Error;
-	const CirrovaModuleGraph::FCirrovaModuleValidationResolver Resolver =
-		FCirrovaModuleCatalog::Get().MakeValidationResolver();
-	if (!FCirrovaModuleGraphDocument::FromJson(ModuleGraphJson, Document, Error, &Resolver))
+	if (!DeserializeModuleGraphJson(ModuleGraphJson, GetTransientPackage(), Graph, Error) || !Graph)
 	{
 		OutReport = TEXT("[错误] Graph.JsonInvalid: ") + Error;
 		return false;
 	}
+	TStrongObjectPtr<UCirrovaModuleGraph> GraphGuard(Graph);
 	const CirrovaAuthoring::FCirrovaModuleGraphValidationResult Validation =
-		CirrovaAuthoring::ValidateModuleGraphForHost(Document);
+		CirrovaAuthoring::ValidateModuleGraphForHost(Graph);
 	OutReport = Validation.Describe();
 	return Validation.bValid;
 }

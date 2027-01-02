@@ -146,7 +146,7 @@ struct FCirrovaDrivetrainTorques
  * 1D 传动运行态：齿轮箱/原动机/离合状态机与运行时扭矩注入。
  *
  * 状态机在物理线程每物理步推进一次；扭矩在每个一维求解步前按当前角速度计算。
- * 所有注入扭矩由调用方经 FSimulator::AddTorque 叠加，不覆盖容器单元扭矩。
+ * 所有注入扭矩由调用方经 FSimulator::AddTorque 叠加，不覆盖内核单元扭矩。
  */
 class FCirrovaDrivetrainRuntime final
 {
@@ -165,7 +165,7 @@ public:
 		FCirrovaDrivetrainTorques& Out
 	) const;
 
-	/** 镜像容器原动机单元扭矩（仅用于诊断/注入计算）。 */
+	/** 镜像原动机内核扭矩（仅用于诊断/注入计算）。 */
 	float EvaluateUnitTorque(const float ThrottleSignal, const float Omega) const;
 
 	/** 写入原动机的油门信号（含断开/软限速）。 */

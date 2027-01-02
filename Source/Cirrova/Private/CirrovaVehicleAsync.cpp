@@ -6,7 +6,7 @@
 #include "CirrovaEngineTracked.h"
 #include "CirrovaEngineSuspension.h"
 #include "CirrovaLog.h"
-#include "CirrovaModuleRegistry.h"
+#include "CirrovaModuleRuntime.h"
 #include "CirrovaNetworkPhysics.h"
 #include "CirrovaPhysicsAdapter.h"
 #include "CirrovaVehicleStabilityConstraints.h"
@@ -558,7 +558,7 @@ namespace
 		for (int32 Index = 0; Index < Runtime.Wheels.Num(); ++Index)
 		{
 			const FCirrovaWheelRuntime& Wheel = Runtime.Wheels[Index];
-			const CirrovaContainer::FPortId Port = Runtime.BrakeSignalPorts[Index];
+			const CirrovaSimulation::FPortId Port = Runtime.BrakeSignalPorts[Index];
 			if (!Port.IsValid()) { continue; }
 
 			// 求解器制动行承担的轮写 0，其余（离地、载荷为零、外力回退）
@@ -2364,14 +2364,14 @@ namespace
 		if (Candidate->Revision > Runtime.Graph->Revision)
 		{
 			if (!Candidate->Simulator || !Runtime.Graph->Simulator) { return; }
-			const CirrovaContainer::EInheritResult Status = Candidate->Simulator->InheritPayloads(*Runtime.Graph->Simulator);
-			if (Status != CirrovaContainer::EInheritResult::Ok)
+			const CirrovaSimulation::EInheritResult Status = Candidate->Simulator->InheritPayloads(*Runtime.Graph->Simulator);
+			if (Status != CirrovaSimulation::EInheritResult::Ok && Status != CirrovaSimulation::EInheritResult::Unrelated)
 			{
 				if (!Runtime.bReportedInheritFailure)
 				{
 					Runtime.bReportedInheritFailure = true;
 					UE_LOG(LogCirrova, Warning,
-						TEXT("载具 %d：模块图 %llu 无法继承修订 %llu 的载荷（容器状态 %d），继续使用旧图。"),
+						TEXT("载具 %d：模块图 %llu 无法继承修订 %llu 的载荷（结果 %d），继续使用旧图。"),
 						Input.VehicleId, Candidate->Revision, Runtime.Graph->Revision, static_cast<int32>(Status));
 				}
 				return;
@@ -2394,11 +2394,11 @@ namespace
 	/** 读取主仪表轴角速度：优先 EngineShaftPort，仅单动力源时回退其轴端口（不取首个匹配）。 */
 	float ReadPrimaryEngineOmega(
 		const FCirrovaVehicleRuntime& Runtime,
-		const CirrovaContainer::FSimulator* Simulator
+		const CirrovaSimulation::FSimulator* Simulator
 	)
 	{
 		if (!Simulator) { return 0.0f; }
-		CirrovaContainer::FPortId Port = Runtime.EngineShaftPort;
+		CirrovaSimulation::FPortId Port = Runtime.EngineShaftPort;
 		if (!Port.IsValid() && Runtime.PowerSources.Num() == 1)
 		{
 			Port = Runtime.PowerSources[0].ShaftPort;
@@ -2413,7 +2413,7 @@ namespace
 	void WriteThrottleSignals(FCirrovaVehicleRuntime& Runtime, const float Throttle)
 	{
 		if (!Runtime.Graph || !Runtime.Graph->Simulator) { return; }
-		CirrovaContainer::FSimulator* Simulator = Runtime.Graph->Simulator.Get();
+		CirrovaSimulation::FSimulator* Simulator = Runtime.Graph->Simulator.Get();
 		if (Runtime.bPerPowerSourceThrottle
 			&& Runtime.PowerSources.Num() > 0
 			&& Runtime.PowerSourceThrottleValues.Num() == Runtime.PowerSources.Num())
@@ -2423,7 +2423,7 @@ namespace
 				: 1.0f;
 			for (int32 SourceIndex = 0; SourceIndex < Runtime.PowerSources.Num(); ++SourceIndex)
 			{
-				const CirrovaContainer::FPortId Port = Runtime.PowerSources[SourceIndex].ThrottlePort;
+				const CirrovaSimulation::FPortId Port = Runtime.PowerSources[SourceIndex].ThrottlePort;
 				if (!Port.IsValid()) { continue; }
 				const float SourceThrottle = Runtime.PowerSourceThrottleValues[SourceIndex];
 				const float Value = FMath::IsFinite(SourceThrottle)
@@ -2434,11 +2434,11 @@ namespace
 			return;
 		}
 		const float SafeThrottle = FMath::IsFinite(Throttle) ? Throttle : 0.0f;
-		TArray<CirrovaContainer::FPortId> Written;
-		const auto WritePort = [Simulator, &Written, SafeThrottle](const CirrovaContainer::FPortId Port)
+		TArray<CirrovaSimulation::FPortId> Written;
+		const auto WritePort = [Simulator, &Written, SafeThrottle](const CirrovaSimulation::FPortId Port)
 		{
 			if (!Port.IsValid()) { return; }
-			for (const CirrovaContainer::FPortId& Existing : Written)
+			for (const CirrovaSimulation::FPortId& Existing : Written)
 			{
 				if (Existing == Port) { return; }
 			}
@@ -2447,7 +2447,7 @@ namespace
 		};
 		if (Runtime.ThrottleSignalPorts.Num() > 0)
 		{
-			for (const CirrovaContainer::FPortId& Port : Runtime.ThrottleSignalPorts)
+			for (const CirrovaSimulation::FPortId& Port : Runtime.ThrottleSignalPorts)
 			{
 				WritePort(Port);
 			}
@@ -2510,11 +2510,11 @@ namespace
 		const TArray<FCirrovaShaftTorqueCommand>& ShaftTorques = Commands.GetShaftTorques();
 
 		// 先收集全部已连接绑定端口，全局去重后只清零一次。
-		TArray<CirrovaContainer::FPortId> ConnectedPorts;
-		const auto AddConnectedPort = [&ConnectedPorts](const CirrovaContainer::FPortId Port)
+		TArray<CirrovaSimulation::FPortId> ConnectedPorts;
+		const auto AddConnectedPort = [&ConnectedPorts](const CirrovaSimulation::FPortId Port)
 		{
 			if (!Port.IsValid()) { return; }
-			for (const CirrovaContainer::FPortId& Existing : ConnectedPorts)
+			for (const CirrovaSimulation::FPortId& Existing : ConnectedPorts)
 			{
 				if (Existing == Port) { return; }
 			}
@@ -2522,6 +2522,7 @@ namespace
 		};
 		for (const FCirrovaBoundEffector& Binding : Graph.Effectors)
 		{
+			if (!Binding.Executor.IsValid()) { continue; }
 			for (const FCirrovaBoundModulePort& PortBinding : Binding.ShaftBindings)
 			{
 				if (PortBinding.bConnected && PortBinding.Port.IsValid())
@@ -2530,16 +2531,16 @@ namespace
 				}
 			}
 		}
-		for (const CirrovaContainer::FPortId& Port : ConnectedPorts)
+		for (const CirrovaSimulation::FPortId& Port : ConnectedPorts)
 		{
 			Graph.Simulator->WriteTorque(Port, 0.0f);
 		}
 
 		// 按目标端口全局聚合并施加，避免共享端口被逐个绑定的清零覆盖。
-		TArray<TPair<CirrovaContainer::FPortId, float>> Totals;
-		const auto AddTorqueToPort = [&Totals](const CirrovaContainer::FPortId Port, const float Torque)
+		TArray<TPair<CirrovaSimulation::FPortId, float>> Totals;
+		const auto AddTorqueToPort = [&Totals](const CirrovaSimulation::FPortId Port, const float Torque)
 		{
-			for (TPair<CirrovaContainer::FPortId, float>& Entry : Totals)
+			for (TPair<CirrovaSimulation::FPortId, float>& Entry : Totals)
 			{
 				if (Entry.Key == Port)
 				{
@@ -2547,17 +2548,18 @@ namespace
 					return;
 				}
 			}
-			Totals.Add(TPair<CirrovaContainer::FPortId, float>(Port, Torque));
+			Totals.Add(TPair<CirrovaSimulation::FPortId, float>(Port, Torque));
 		};
 
 		for (int32 BindingIndex = 0; BindingIndex < Graph.Effectors.Num(); ++BindingIndex)
 		{
 			const FCirrovaBoundEffector& Binding = Graph.Effectors[BindingIndex];
+			if (!Binding.Executor.IsValid()) { continue; }
 			for (const FCirrovaShaftTorqueCommand& Command : ShaftTorques)
 			{
 				if (Command.SourceModule != Binding.ConfigIndex || !FMath::IsFinite(Command.TorqueNm)) { continue; }
 				// 按声明槽位精确寻址，不跨轴回退。
-				CirrovaContainer::FPortId TargetPort{};
+				CirrovaSimulation::FPortId TargetPort{};
 				for (const FCirrovaBoundModulePort& PortBinding : Binding.ShaftBindings)
 				{
 					if (PortBinding.Slot == Command.TargetShaftSlot && PortBinding.bConnected && PortBinding.Port.IsValid())
@@ -2575,7 +2577,7 @@ namespace
 				}
 			}
 		}
-		for (const TPair<CirrovaContainer::FPortId, float>& Entry : Totals)
+		for (const TPair<CirrovaSimulation::FPortId, float>& Entry : Totals)
 		{
 			float TotalTorque = Entry.Value;
 			if (!FMath::IsFinite(TotalTorque)) { TotalTorque = 0.0f; }
@@ -2687,7 +2689,7 @@ namespace
 				FCirrovaModulePortSample Sample;
 				Sample.Name = TriggerBinding.Name;
 				float Value = 0.0f;
-				const bool bReadOk = TriggerBinding.Port.IsValid()
+				const bool bReadOk = TriggerBinding.bConnected && TriggerBinding.Port.IsValid()
 					&& Graph.Simulator->ReadSignal(TriggerBinding.Port, Value);
 				const bool bFinite = FMath::IsFinite(Value);
 				Sample.Value = bFinite ? Value : 0.0f;
@@ -2697,6 +2699,7 @@ namespace
 
 			Context.ModuleIndex = Binding.ConfigIndex;
 			Context.ResolvedModeId = Binding.ResolvedModeId;
+			Context.ChassisToWorld = Binding.ModuleLocalTransform * BaseContext.ChassisToWorld;
 
 			Context.Shafts.Reset();
 			for (const FCirrovaBoundModulePort& ShaftBinding : Binding.ShaftBindings)
@@ -2804,13 +2807,14 @@ namespace
 			FCirrovaModuleContext Context = BaseContext;
 			Context.ModuleIndex = Binding.ConfigIndex;
 			Context.ResolvedModeId = Binding.ResolvedModeId;
+			Context.ChassisToWorld = Binding.ModuleLocalTransform * BaseContext.ChassisToWorld;
 			Context.SignalInputs.Reset();
 			for (const FCirrovaBoundModulePort& TriggerBinding : Binding.TriggerBindings)
 			{
 				FCirrovaModulePortSample Sample;
 				Sample.Name = TriggerBinding.Name;
 				float Value = 0.0f;
-				const bool bReadOk = TriggerBinding.Port.IsValid()
+				const bool bReadOk = TriggerBinding.bConnected && TriggerBinding.Port.IsValid()
 					&& Graph.Simulator->ReadSignal(TriggerBinding.Port, Value);
 				const bool bFinite = FMath::IsFinite(Value);
 				Sample.Value = bFinite ? Value : 0.0f;
@@ -4036,7 +4040,7 @@ namespace
 	}
 
 	void CirrovaStateEncodeSolverRowsRecord(
-		const std::vector<CirrovaContainer::FCirrovaSolverPersistentRow>& Rows,
+		const std::vector<CirrovaSimulation::FCirrovaSolverPersistentRow>& Rows,
 		const int32 StartRow,
 		float OutValues[CirrovaStateSolverRecordFieldCount]
 	)
@@ -4053,7 +4057,7 @@ namespace
 				Base[3] = 0.0f;
 				continue;
 			}
-			const CirrovaContainer::FCirrovaSolverPersistentRow& Row = Rows[RowIndex];
+			const CirrovaSimulation::FCirrovaSolverPersistentRow& Row = Rows[RowIndex];
 			const uint32 Key = Row.Key;
 			Base[0] = static_cast<float>(Key & 0xFFFFu);
 			Base[1] = static_cast<float>((Key >> 16) & 0xFFFFu);
@@ -4061,7 +4065,7 @@ namespace
 			const int32 SafeFlags = FMath::Clamp(
 				Row.Flags,
 				0,
-				static_cast<int32>(CirrovaContainer::ECirrovaSolverRowFlags::ValidMask)
+				static_cast<int32>(CirrovaSimulation::ECirrovaSolverRowFlags::ValidMask)
 			);
 			// 0 表示空槽；有效行用 Flags+1 (1..8) 保证 Key==0 也无损。
 			Base[3] = static_cast<float>(SafeFlags + 1);
@@ -4071,13 +4075,13 @@ namespace
 	bool CirrovaStateDecodeSolverRowsRecord(
 		const FCirrovaNetworkStateRecord& Record,
 		const bool bLastRecord,
-		TArray<CirrovaContainer::FCirrovaSolverPersistentRow>& OutRows,
+		TArray<CirrovaSimulation::FCirrovaSolverPersistentRow>& OutRows,
 		int32& OutCountInRecord
 	)
 	{
 		if (Record.FieldCount != CirrovaStateSolverRecordFieldCount) { return false; }
 		const int32 MaxEncodedFlags = static_cast<int32>(
-			CirrovaContainer::ECirrovaSolverRowFlags::ValidMask) + 1;
+			CirrovaSimulation::ECirrovaSolverRowFlags::ValidMask) + 1;
 		int32 Count = 0;
 		bool bSawEmptySlot = false;
 		for (int32 SlotIndex = 0; SlotIndex < CirrovaStateSolverRowsPerRecord; ++SlotIndex)
@@ -4097,7 +4101,7 @@ namespace
 			if (!CirrovaStateDecodeIntField(Base[1], KeyHi, 0, 0xFFFF)) { return false; }
 			if (!FMath::IsFinite(Base[2])) { return false; }
 			if (!CirrovaStateDecodeIntField(Base[3], FlagsEncoded, 1, MaxEncodedFlags)) { return false; }
-			CirrovaContainer::FCirrovaSolverPersistentRow Row;
+			CirrovaSimulation::FCirrovaSolverPersistentRow Row;
 			Row.Key = (static_cast<uint32>(KeyHi) << 16) | static_cast<uint32>(KeyLo);
 			Row.AccumulatedImpulse = Base[2];
 			Row.Flags = FlagsEncoded - 1;
@@ -4120,10 +4124,10 @@ namespace
 	{
 		if (!Runtime.PendingConstraintState.bHasSolverRows) { return; }
 		Runtime.PendingConstraintState.bHasSolverRows = false;
-		CirrovaContainer::FCirrovaSolverPersistentState State = MoveTemp(
+		CirrovaSimulation::FCirrovaSolverPersistentState State = MoveTemp(
 			Runtime.PendingConstraintState.SolverState
 		);
-		Runtime.PendingConstraintState.SolverState = CirrovaContainer::FCirrovaSolverPersistentState();
+		Runtime.PendingConstraintState.SolverState = CirrovaSimulation::FCirrovaSolverPersistentState();
 		if (!Runtime.Graph.IsValid() || !Runtime.Graph->Simulator) { return; }
 		if (Runtime.Graph->Simulator->RestorePersistentState(State))
 		{
@@ -4249,7 +4253,7 @@ namespace
 			return;
 		}
 
-		const CirrovaContainer::FSimulator& Simulator = *Runtime.Graph->Simulator;
+		const CirrovaSimulation::FSimulator& Simulator = *Runtime.Graph->Simulator;
 		for (const FCirrovaRotationStatePort& Binding : Runtime.RotationStatePorts)
 		{
 			if (!Binding.Port.IsValid()) { continue; }
@@ -4533,7 +4537,7 @@ namespace
 		}
 		if (Runtime.Graph.IsValid() && Runtime.Graph->Simulator && HasRecordCapacity())
 		{
-			CirrovaContainer::FCirrovaSolverPersistentState SolverState;
+			CirrovaSimulation::FCirrovaSolverPersistentState SolverState;
 			Runtime.Graph->Simulator->CapturePersistentState(SolverState);
 			const int32 RowCount = static_cast<int32>(SolverState.Rows.size());
 			if (RowCount > 0)
@@ -4812,7 +4816,7 @@ namespace
 		}
 		if (bOk && !SolverRowRecords.IsEmpty())
 		{
-			TArray<CirrovaContainer::FCirrovaSolverPersistentRow> ParsedRows;
+			TArray<CirrovaSimulation::FCirrovaSolverPersistentRow> ParsedRows;
 			for (int32 RecordIndex = 0; RecordIndex < SolverRowRecords.Num(); ++RecordIndex)
 			{
 				int32 RowCountInRecord = 0;
@@ -4825,16 +4829,16 @@ namespace
 				}
 			}
 			if (bOk && (ParsedRows.Num() <= 0
-				|| ParsedRows.Num() > CirrovaContainer::FCirrovaSolverPersistentState::MaxPersistentRows))
+				|| ParsedRows.Num() > CirrovaSimulation::FCirrovaSolverPersistentState::MaxPersistentRows))
 			{
 				bOk = false;
 			}
 			if (bOk)
 			{
-				ParsedPending.SolverState = CirrovaContainer::FCirrovaSolverPersistentState();
-				ParsedPending.SolverState.Version = CirrovaContainer::FCirrovaSolverPersistentState::CurrentVersion;
+				ParsedPending.SolverState = CirrovaSimulation::FCirrovaSolverPersistentState();
+				ParsedPending.SolverState.Version = CirrovaSimulation::FCirrovaSolverPersistentState::CurrentVersion;
 				ParsedPending.SolverState.Rows.reserve(static_cast<size_t>(ParsedRows.Num()));
-				for (const CirrovaContainer::FCirrovaSolverPersistentRow& Row : ParsedRows)
+				for (const CirrovaSimulation::FCirrovaSolverPersistentRow& Row : ParsedRows)
 				{
 					ParsedPending.SolverState.Rows.push_back(Row);
 				}
@@ -4887,7 +4891,8 @@ namespace
 		for (const FCirrovaNetworkStateRecord* Record : ModuleRecords) { if (Record) { ++Recognized; } }
 		InOutUnknownRecordCount += FMath::Max(0, State.Records.Num() - Recognized);
 
-		CirrovaContainer::FSimulator& Simulator = *Runtime.Graph->Simulator;
+		CirrovaSimulation::FSimulator& Simulator = *Runtime.Graph->Simulator;
+		TSet<uint64> RestoredPorts;
 		for (int32 Index = 0; Index < PortRecords.Num(); ++Index)
 		{
 			if (!PortRecords[Index]) { continue; }
@@ -4895,7 +4900,30 @@ namespace
 			if (Binding.Port.IsValid())
 			{
 				Simulator.WriteOmega(Binding.Port, PortRecords[Index]->Values[0]);
+				RestoredPorts.Add(Binding.Port.Raw());
 			}
+		}
+		// 刚性拓扑边两端共享同一角速度：把已恢复端口的角速度传播到同岛未记录端口。
+		for (int32 Pass = 0; Pass < 4; ++Pass)
+		{
+			bool bChanged = false;
+			for (const CirrovaSimulation::FEdgeId EdgeId : Simulator.Topology().EdgeIds())
+			{
+				const CirrovaSimulation::FTopologyEdge* Edge = Simulator.Topology().GetEdge(EdgeId);
+				if (!Edge || Edge->Domain != CirrovaSimulation::EDomain::Rotational1D) { continue; }
+				const bool bSourceRestored = RestoredPorts.Contains(Edge->SourcePort.Raw());
+				const bool bTargetRestored = RestoredPorts.Contains(Edge->TargetPort.Raw());
+				if (bSourceRestored == bTargetRestored) { continue; }
+				const CirrovaSimulation::FPortId From = bSourceRestored ? Edge->SourcePort : Edge->TargetPort;
+				const CirrovaSimulation::FPortId To = bSourceRestored ? Edge->TargetPort : Edge->SourcePort;
+				float Omega = 0.0f;
+				if (Simulator.ReadOmega(From, Omega) && Simulator.WriteOmega(To, Omega))
+				{
+					RestoredPorts.Add(To.Raw());
+					bChanged = true;
+				}
+			}
+			if (!bChanged) { break; }
 		}
 		// 同步缓存的轮角速度（轮胎约束写入使用上一求解步缓存值）。
 		for (FCirrovaWheelRuntime& Wheel : Runtime.Wheels)
@@ -5059,6 +5087,14 @@ namespace
 		{
 			if (!WheelContactRecords[Index]) { continue; }
 			CirrovaLodApplyWheelContactRecord(*WheelContactRecords[Index], Runtime.Wheels[Index], Runtime.ProbeStepCounter);
+		}
+		for (FCirrovaWheelRuntime& Wheel : Runtime.Wheels)
+		{
+			const float RestoredLength = Wheel.bInContact ? Wheel.RaycastLength : Wheel.RestLength;
+			const float RestoredCompression = FMath::Max(Wheel.RestLength - RestoredLength, 0.0f);
+			Wheel.CurrentLength = RestoredLength;
+			Wheel.Compression = RestoredCompression;
+			Wheel.PreviousCompression = RestoredCompression;
 		}
 		for (int32 Index = 0; Index < WheelLeanRecords.Num(); ++Index)
 		{
@@ -5456,7 +5492,7 @@ namespace
 		float EngineOmega = ReadPrimaryEngineOmega(Runtime, Runtime.Graph->Simulator.Get());
 		if (Runtime.bTrackedVehicle)
 		{
-			CirrovaContainer::FSimulator* Simulator = Runtime.Graph->Simulator.Get();
+			CirrovaSimulation::FSimulator* Simulator = Runtime.Graph->Simulator.Get();
 			float FastestOmega = 0.0f;
 			float FastestDiffRatio = 6.0f;
 			bool bHasTrack = false;
@@ -5608,7 +5644,7 @@ namespace
 	void CirrovaApplyTrackedStepTorques(FCirrovaVehicleRuntime& Runtime, const float StepDeltaTime)
 	{
 		if (!Runtime.Graph || !Runtime.Graph->Simulator || Runtime.Tracks.IsEmpty()) { return; }
-		CirrovaContainer::FSimulator* Simulator = Runtime.Graph->Simulator.Get();
+		CirrovaSimulation::FSimulator* Simulator = Runtime.Graph->Simulator.Get();
 		if (!Simulator) { return; }
 		const FCirrovaDrivetrainConfig& Config = Runtime.Drivetrain.GetConfig();
 
@@ -5854,7 +5890,7 @@ namespace
 			{
 				if (Command.ShaftPortIndex < 0
 					|| !Runtime.RotationStatePorts.IsValidIndex(Command.ShaftPortIndex)) { continue; }
-				const CirrovaContainer::FPortId Port =
+				const CirrovaSimulation::FPortId Port =
 					Runtime.RotationStatePorts[Command.ShaftPortIndex].Port;
 				if (!Port.IsValid() || !FMath::IsFinite(Command.TorqueNm)) { continue; }
 				const float ClampedTorque = FMath::Clamp(Command.TorqueNm, -1.0e7f, 1.0e7f);
@@ -5869,7 +5905,7 @@ namespace
 	{
 		if (!Runtime.Graph || !Runtime.Graph->Simulator) { return; }
 		if (!FMath::IsFinite(DeltaTime) || DeltaTime <= 0.0f) { return; }
-		CirrovaContainer::FSimulator* Simulator = Runtime.Graph->Simulator.Get();
+		CirrovaSimulation::FSimulator* Simulator = Runtime.Graph->Simulator.Get();
 		if (!Simulator) { return; }
 		for (FCirrovaWheelRuntime& Wheel : Runtime.Wheels)
 		{
@@ -6241,7 +6277,7 @@ namespace
 		UpdateDrivetrainState(Runtime, DeltaTime);
 		UpdateWheelSteering(Runtime, LinearVelocity, ChassisToWorld, DeltaTime);
 
-		CirrovaContainer::FSimulator* Simulator = Runtime.Graph->Simulator.Get();
+		CirrovaSimulation::FSimulator* Simulator = Runtime.Graph->Simulator.Get();
 		if (!Simulator) { return; }
 		if (Runtime.bTrackedVehicle)
 		{

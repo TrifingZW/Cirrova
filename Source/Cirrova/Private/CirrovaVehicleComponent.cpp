@@ -1,13 +1,15 @@
 #include "CirrovaVehicleComponent.h"
 
+#include "CirrovaBuiltInStrategies.h"
 #include "CirrovaLog.h"
-#include "CirrovaContainerUnits.h"
-#include "CirrovaModuleAssembly.h"
-#include "CirrovaModuleRegistry.h"
+#include "CirrovaModuleGraphCompiler.h"
+#include "CirrovaModuleRuntime.h"
 #include "CirrovaPlanRevision.h"
 #include "CirrovaSchedulerSubsystem.h"
+#include "CirrovaSimulationExecution.h"
+#include "CirrovaSimulationSimulator.h"
+#include "CirrovaSimulationTopology.h"
 #include "CirrovaVehicleRuntime.h"
-#include "CirrovaTopologyFromModules.h"
 #include "CirrovaPhysicsAdapter.h"
 #include "CirrovaVehicleSettings.h"
 #include "CirrovaEngineMotorcycle.h"
@@ -132,7 +134,7 @@ namespace
 	FVector UEDirectionToCore(const FVector& Vector) { return CoreToUE.Inverse().RotateVector(Vector); }
 
 	// 容器位姿（m）→ UE 位姿（cm）。
-	FTransform CorePoseToUE(const CirrovaContainer::FFrame& Pose)
+	FTransform CorePoseToUE(const CirrovaSimulation::FFrame& Pose)
 	{
 		FTransform Result = FTransform::Identity;
 		Result.SetTranslation(CoreDirectionToUE(Pose.Translation) * 100.0f);
@@ -141,6 +143,202 @@ namespace
 		);
 		return Result;
 	}
+
+	const UCirrovaModule* FindModuleInstanceByStableId(const UCirrovaModuleGraph& Graph, const int64 StableId)
+	{
+		for (const FCirrovaGraphModule& GraphModule : Graph.Modules)
+		{
+			if (GraphModule.StableId == StableId && GraphModule.Module)
+			{
+				return GraphModule.Module.Get();
+			}
+		}
+		return nullptr;
+	}
+
+	const FCirrovaGraphModule* FindEnabledGraphModuleByStableId(const UCirrovaModuleGraph& Graph, const int64 StableId)
+	{
+		for (const FCirrovaGraphModule& GraphModule : Graph.Modules)
+		{
+			if (GraphModule.StableId == StableId && GraphModule.bEnabled)
+			{
+				return &GraphModule;
+			}
+		}
+		return nullptr;
+	}
+
+	const FCirrovaGraphModule* FindEnabledGraphModuleByType(const UCirrovaModuleGraph& Graph, const FName TypeId)
+	{
+		for (const FCirrovaGraphModule& GraphModule : Graph.Modules)
+		{
+			if (GraphModule.bEnabled && GraphModule.Module && GraphModule.Module->TypeId == TypeId)
+			{
+				return &GraphModule;
+			}
+		}
+		return nullptr;
+	}
+
+	int32 FindPortIndexByName(const UCirrovaModule& Module, const FName PortName)
+	{
+		for (int32 Index = 0; Index < Module.Ports.Num(); ++Index)
+		{
+			if (Module.Ports[Index].Name == PortName)
+			{
+				return Index;
+			}
+		}
+		return INDEX_NONE;
+	}
+
+	CirrovaSimulation::FPortId FindModulePort(
+		const CirrovaSimulation::FTopology& Topology,
+		const UCirrovaModuleGraph& Graph,
+		const int64 StableId,
+		const FName PortName,
+		int32* OutPortIndex = nullptr
+	)
+	{
+		if (OutPortIndex) { *OutPortIndex = INDEX_NONE; }
+		const UCirrovaModule* Module = FindModuleInstanceByStableId(Graph, StableId);
+		if (!Module) { return CirrovaSimulation::FPortId{}; }
+		const int32 PortIndex = FindPortIndexByName(*Module, PortName);
+		if (PortIndex == INDEX_NONE) { return CirrovaSimulation::FPortId{}; }
+		const CirrovaSimulation::FNodeId Node = Topology.FindNodeByStableId(static_cast<uint64_t>(StableId));
+		if (!Node.IsValid()) { return CirrovaSimulation::FPortId{}; }
+		if (OutPortIndex) { *OutPortIndex = PortIndex; }
+		return Topology.GetNodePort(Node, static_cast<size_t>(PortIndex));
+	}
+
+	CirrovaSimulation::FPortId ResolveSignalWritePort(
+		const CirrovaSimulation::FSimulator& Simulator,
+		const CirrovaSimulation::FPortId TargetPort
+	)
+	{
+		if (!TargetPort.IsValid()) { return TargetPort; }
+		CirrovaSimulation::FPortId Current = TargetPort;
+		TSet<uint64> Visited;
+		for (int32 Depth = 0; Depth < 32; ++Depth)
+		{
+			CirrovaSimulation::FPortId Upstream;
+			for (const std::pair<CirrovaSimulation::FPortId, CirrovaSimulation::FPortId>& Link
+				: Simulator.Compiled().SignalPlan())
+			{
+				if (Link.second == Current)
+				{
+					Upstream = Link.first;
+					break;
+				}
+			}
+			if (!Upstream.IsValid() || Visited.Contains(Upstream.Raw())) { break; }
+			Visited.Add(Current.Raw());
+			Current = Upstream;
+		}
+		return Current;
+	}
+
+	FName FindSourceChannelForTarget(
+		const UCirrovaModuleGraph& Graph,
+		const int64 TargetStableId,
+		const FName TargetPort
+	)
+	{
+		for (const FCirrovaGraphEdge& Edge : Graph.Edges)
+		{
+			if (Edge.Target.NodeId != TargetStableId || Edge.Target.Port != TargetPort) { continue; }
+			for (const FCirrovaGraphSource& Source : Graph.Sources)
+			{
+				if (Source.StableId == Edge.Source.NodeId) { return Source.Channel; }
+			}
+		}
+		return NAME_None;
+	}
+
+	bool IsDriveSourceType(const FName TypeId)
+	{
+		return TypeId == FName(TEXT("Engine"))
+			|| TypeId == FName(TEXT("Motor"))
+			|| TypeId == FName(TEXT("Gearbox"))
+			|| TypeId == FName(TEXT("Clutch"))
+			|| TypeId == FName(TEXT("Axle"))
+			|| TypeId == FName(TEXT("Differential"))
+			|| TypeId == FName(TEXT("Driveshaft"))
+			|| TypeId == FName(TEXT("PtoTap"));
+	}
+
+	bool IsShaftDrivenPort(
+		const UCirrovaModuleGraph& Graph,
+		const int64 NodeStableId,
+		const FName PortName,
+		const int32 Depth = 0
+	)
+	{
+		if (Depth > 8) { return false; }
+		for (const FCirrovaGraphEdge& Edge : Graph.Edges)
+		{
+			if (Edge.Target.NodeId != NodeStableId || Edge.Target.Port != PortName) { continue; }
+			const FCirrovaGraphModule* SourceModule = FindEnabledGraphModuleByStableId(Graph, Edge.Source.NodeId);
+			if (!SourceModule || !SourceModule->Module) { continue; }
+			const FName SourceType = SourceModule->Module->TypeId;
+			if (IsDriveSourceType(SourceType)) { return true; }
+			if (SourceType == FName(TEXT("SteeringKnuckle")) && Edge.Source.Port == FName(TEXT("shaft")))
+			{
+				if (IsShaftDrivenPort(Graph, SourceModule->StableId, FName(TEXT("shaft")), Depth + 1))
+				{
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	CirrovaSimulation::FPortId FindBrakeSignalPortForWheel(
+		const CirrovaSimulation::FTopology& Topology,
+		const UCirrovaModuleGraph& Graph,
+		const int64 WheelStableId,
+		const int64 KnuckleStableId
+	)
+	{
+		const CirrovaSimulation::FPortId WheelShaft = FindModulePort(
+			Topology, Graph, WheelStableId, FName(TEXT("shaft")));
+		const CirrovaSimulation::FPortId KnuckleShaft = KnuckleStableId > 0
+			? FindModulePort(Topology, Graph, KnuckleStableId, FName(TEXT("shaft")))
+			: CirrovaSimulation::FPortId{};
+		for (const CirrovaSimulation::FEdgeId EdgeId : Topology.EdgeIds())
+		{
+			const CirrovaSimulation::FTopologyEdge* Edge = Topology.GetEdge(EdgeId);
+			if (!Edge) { continue; }
+			CirrovaSimulation::FPortId Other;
+			if ((WheelShaft.IsValid() && Edge->SourcePort == WheelShaft)
+				|| (KnuckleShaft.IsValid() && Edge->SourcePort == KnuckleShaft))
+			{
+				Other = Edge->TargetPort;
+			}
+			else if ((WheelShaft.IsValid() && Edge->TargetPort == WheelShaft)
+				|| (KnuckleShaft.IsValid() && Edge->TargetPort == KnuckleShaft))
+			{
+				Other = Edge->SourcePort;
+			}
+			else
+			{
+				continue;
+			}
+			const CirrovaSimulation::FTopologyPort* OtherPort = Topology.GetPort(Other);
+			if (!OtherPort || OtherPort->Desc.Name != "shaft") { continue; }
+			const CirrovaSimulation::FTopologyNode* OtherNode = Topology.GetNode(OtherPort->Owner);
+			if (!OtherNode) { continue; }
+			const UCirrovaModule* OtherModule = FindModuleInstanceByStableId(
+				Graph, static_cast<int64>(OtherNode->StableModuleId));
+			if (OtherModule && OtherModule->TypeId == FName(TEXT("Brake")))
+			{
+				return FindModulePort(
+					Topology, Graph, static_cast<int64>(OtherNode->StableModuleId), FName(TEXT("brake")));
+			}
+		}
+		return CirrovaSimulation::FPortId{};
+	}
+
 
 	/** 判断组件是否属于 Cluster Union（自身、根组件或祖先链）。 */
 	bool IsClusterUnionOwnedComponent(const UPrimitiveComponent* Component)
@@ -403,10 +601,10 @@ void UCirrovaVehicleComponent::TryInitializePhysics()
 	}
 
 	bWarnedNativeSuspensionForcePoint = false;
-	TSharedPtr<FCirrovaModuleAssembly> CandidateAssembly;
+	TSharedPtr<FCirrovaModuleGraphCompiler> CandidateCompiler;
 	TUniquePtr<FCirrovaVehicleRuntime> Runtime = MakeUnique<FCirrovaVehicleRuntime>();
 	FString BuildError;
-	if (!BuildRuntime(*Runtime, CandidateAssembly, BuildError, false, true))
+	if (!BuildRuntime(*Runtime, CandidateCompiler, BuildError, false, true))
 	{
 		bInitializationFailed = true;
 		SetComponentTickEnabled(false);
@@ -452,17 +650,17 @@ void UCirrovaVehicleComponent::TryInitializePhysics()
 	const int64 CandidateLayoutId = static_cast<int64>(Runtime->WheelLayoutId);
 	if (Runtime->Graph) { RefreshCachedTopologyCounts(*Runtime->Graph); }
 
-	ModuleAssembly = MoveTemp(CandidateAssembly);
+	ModuleCompiler = MoveTemp(CandidateCompiler);
 	PendingWheelCarryStates.Reset();
 	ResetGameplayForRebuild();
 	ResetPlanRevisionHistory();
 	ObservationCache.Reset();
 	ModuleOutputValueCache.Reset();
 	StaleOutputFrameCount = 0;
-	if (ModuleAssembly && ModuleAssembly->GetPlan())
+	if (ModuleCompiler && ModuleCompiler->GetPlan())
 	{
-		PlanRevisionBase = FMath::Max(PlanRevisionBase, ModuleAssembly->GetPlan()->Revision);
-		RegisterAcceptedPlanLayout(ModuleAssembly->GetPlan()->Revision);
+		PlanRevisionBase = FMath::Max(PlanRevisionBase, ModuleCompiler->GetPlan()->Revision);
+		RegisterAcceptedPlanLayout(ModuleCompiler->GetPlan()->Revision);
 	}
 	AppliedModuleRevision = 0;
 	LastConfirmedRevision = 0;
@@ -483,7 +681,7 @@ void UCirrovaVehicleComponent::TryInitializePhysics()
 	int32 RegisteredVehicleId = INDEX_NONE;
 	if (!Scheduler->RegisterVehicle(this, MoveTemp(Runtime), &RegisteredVehicleId))
 	{
-		ModuleAssembly.Reset();
+		ModuleCompiler.Reset();
 		WheelStates.Reset();
 		InterpolatedWheels.Reset();
 		WheelStableIds.Reset();
@@ -571,7 +769,7 @@ void UCirrovaVehicleComponent::TeardownPhysics(const bool bBroadcast)
 	StaleOutputFrameCount = 0;
 	if (PlanRevisionHistory.IsValid()) { PlanRevisionHistory->Reset(); }
 	SuppressedComponents.Reset();
-	ModuleAssembly.Reset();
+	ModuleCompiler.Reset();
 	WheelRecycleStates.Reset();
 	WheelRecycleOrder.Reset();
 	PendingWheelCarryStates.Reset();
@@ -703,7 +901,6 @@ void UCirrovaVehicleComponent::BeginPlay()
 	bBeginPlayCalled = true;
 	bEndedPlay = false;
 	bInitializationFailed = false;
-	SubscribeModuleCatalogChanges();
 
 	ChassisPrimitive = Cast<UPrimitiveComponent>(GetOwner() ? GetOwner()->GetRootComponent() : nullptr);
 
@@ -750,7 +947,6 @@ void UCirrovaVehicleComponent::BeginPlay()
 
 void UCirrovaVehicleComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
-	UnsubscribeModuleCatalogChanges();
 	bEndedPlay = true;
 	RestorePresentationTargets();
 	PresentationRuntimes.Reset();
@@ -758,7 +954,7 @@ void UCirrovaVehicleComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	PresentationDiagnostics.Reset();
 	TeardownPhysics(true);
 	ShutdownNetworkPhysics(true);
-	ModuleAssembly.Reset();
+	ModuleCompiler.Reset();
 	ResetTestPresetConfiguration();
 	bBeginPlayCalled = false;
 	Super::EndPlay(EndPlayReason);
@@ -1071,25 +1267,25 @@ void UCirrovaVehicleComponent::SetStateVector3D(FName Name, const FVector& Value
 
 void UCirrovaVehicleComponent::SetModuleTrigger(const int32 ModuleIndex, const bool bTriggered)
 {
-	if (ModuleAssembly && ModuleAssembly->SetTrigger(ModuleIndex, bTriggered)
+	if (ModuleCompiler && ModuleCompiler->SetTrigger(ModuleIndex, bTriggered)
 		&& bTriggered && ChassisPrimitive.IsValid()) { ChassisPrimitive->WakeRigidBody(); }
 }
 
 bool UCirrovaVehicleComponent::SetTriggerChannel(const FName Channel, const bool bTriggered)
 {
-	if (!ModuleAssembly || !ModuleAssembly->SetTrigger(Channel, bTriggered)) { return false; }
+	if (!ModuleCompiler || !ModuleCompiler->SetTrigger(Channel, bTriggered)) { return false; }
 	if (bTriggered && ChassisPrimitive.IsValid()) { ChassisPrimitive->WakeRigidBody(); }
 	return true;
 }
 
 void UCirrovaVehicleComponent::ResetModuleTriggers()
 {
-	if (ModuleAssembly) { ModuleAssembly->ResetLevels(); }
+	if (ModuleCompiler) { ModuleCompiler->ResetLevels(); }
 }
 
 bool UCirrovaVehicleComponent::CanSubmitModuleEdit(FString& OutError) const
 {
-	if (!IsInGameThread() || !ModuleAssembly)
+	if (!IsInGameThread() || !ModuleCompiler)
 	{
 		OutError = TEXT("只能在游戏线程编辑已注册载具的模块。");
 		return false;
@@ -1097,41 +1293,30 @@ bool UCirrovaVehicleComponent::CanSubmitModuleEdit(FString& OutError) const
 	return true;
 }
 
-bool UCirrovaVehicleComponent::ResolveModuleDefinitions(
-	const FCirrovaModuleGraphDocument& Document,
-	TArray<FCirrovaResolvedModuleDefinition>& OutDefinitions,
-	FString& OutError
-) const
+bool UCirrovaVehicleComponent::AdoptModuleGraph(const UCirrovaModuleGraph* SourceGraph, FString& OutError)
 {
-	OutDefinitions.Reset();
 	OutError.Reset();
-	OutDefinitions.Reserve(Document.Modules.Num());
-	for (const FCirrovaGraphModule& Module : Document.Modules)
+	if (!SourceGraph)
 	{
-		FCirrovaModuleDefinitionRef Ref;
-		for (const FCirrovaModuleNodeOverride& NodeOverride : ActiveModuleNodeOverrides)
-		{
-			if (NodeOverride.ModuleStableId == Module.StableId)
-			{
-				Ref = NodeOverride.Definition;
-				break;
-			}
-		}
-		FCirrovaResolvedModuleDefinition Resolved;
-		FString DefError;
-		if (!FCirrovaModuleCatalog::Get().ResolveEffectiveDefinition(Ref, Module.TypeId, Resolved, &DefError))
-		{
-			OutError = FString::Printf(TEXT("模块定义解析失败：%s"), *DefError);
-			return false;
-		}
-		OutDefinitions.Add(MoveTemp(Resolved));
+		OutError = TEXT("模块图为空。");
+		return false;
 	}
+	UCirrovaModuleGraph* Copy = DuplicateObject<UCirrovaModuleGraph>(SourceGraph, this);
+	if (!Copy)
+	{
+		OutError = TEXT("无法复制模块图。");
+		return false;
+	}
+	for (FCirrovaGraphModule& GraphModule : Copy->Modules)
+	{
+		if (GraphModule.Module) { GraphModule.Module->InitializeModuleInstance(); }
+	}
+	AcceptedModuleGraph = Copy;
 	return true;
 }
 
 void UCirrovaVehicleComponent::BuildModuleDerivedRuntimeState(
-	const FCirrovaModuleGraphDocument& Document,
-	const TArray<FCirrovaResolvedModuleDefinition>& ResolvedDefinitions,
+	const UCirrovaModuleGraph& Graph,
 	TArray<FCirrovaEffectiveModuleBehaviorSource>& OutBehaviorSources,
 	TArray<FCirrovaEffectivePresentationRule>& OutPresentationRules,
 	TArray<FCirrovaPresentationHandlerBinding>& OutHandlerBindings
@@ -1140,115 +1325,63 @@ void UCirrovaVehicleComponent::BuildModuleDerivedRuntimeState(
 	OutBehaviorSources.Reset();
 	OutPresentationRules.Reset();
 	OutHandlerBindings.Reset();
-	OutBehaviorSources.Reserve(Document.Modules.Num());
-	for (int32 ModuleIndex = 0; ModuleIndex < Document.Modules.Num(); ++ModuleIndex)
+	for (const FCirrovaGraphModule& GraphModule : Graph.Modules)
 	{
-		if (!ResolvedDefinitions.IsValidIndex(ModuleIndex)) { break; }
-		const FCirrovaGraphModule& Module = Document.Modules[ModuleIndex];
-		const FCirrovaResolvedModuleDefinition& Definition = ResolvedDefinitions[ModuleIndex];
-		const FCirrovaModuleNodeOverride* NodeOverride = nullptr;
-		for (const FCirrovaModuleNodeOverride& Override : ActiveModuleNodeOverrides)
+		if (!GraphModule.bEnabled || !GraphModule.Module) { continue; }
+		const UCirrovaModule& Module = *GraphModule.Module;
+		const FName ModuleType = Module.TypeId;
+
+		if (!Module.PresentationHandlerClass.IsNull())
 		{
-			if (Override.ModuleStableId == Module.StableId)
-			{
-				NodeOverride = &Override;
-				break;
-			}
+			FCirrovaPresentationHandlerBinding& HandlerBinding = OutHandlerBindings.AddDefaulted_GetRef();
+			HandlerBinding.ModuleStableId = GraphModule.StableId;
+			HandlerBinding.ModuleType = ModuleType;
+			HandlerBinding.HandlerClassPath = FSoftClassPath(Module.PresentationHandlerClass.ToString());
 		}
 
-		if (!Definition.PresentationHandlerClass.IsNull())
+		FCirrovaEffectiveModuleBehaviorSource& BehaviorSource = OutBehaviorSources.AddDefaulted_GetRef();
+		BehaviorSource.ModuleStableId = GraphModule.StableId;
+		BehaviorSource.ModuleType = ModuleType;
+		for (UCirrovaGameplayBehavior* Behavior : Module.GameplayBehaviors)
 		{
-			FCirrovaPresentationHandlerBinding& HandlerBinding =
-				OutHandlerBindings.AddDefaulted_GetRef();
-			HandlerBinding.ModuleStableId = Module.StableId;
-			HandlerBinding.ModuleType = Module.TypeId;
-			HandlerBinding.HandlerClassPath = Definition.PresentationHandlerClass;
+			if (Behavior) { BehaviorSource.DefaultBehaviors.Add(Behavior); }
 		}
 
-		FCirrovaEffectiveModuleBehaviorSource& BehaviorSource =
-			OutBehaviorSources.AddDefaulted_GetRef();
-		BehaviorSource.ModuleStableId = Module.StableId;
-		BehaviorSource.ModuleType = Module.TypeId;
-		BehaviorSource.DefaultBehaviors = Definition.Behaviors;
-		if (NodeOverride) { BehaviorSource.BehaviorOverrides = NodeOverride->BehaviorOverrides; }
-
-		TArray<FCirrovaEffectivePresentationRule> InstanceRules;
-		const TArray<FCirrovaPresentationRuleOverride>* Overrides =
-			NodeOverride ? &NodeOverride->PresentationOverrides : nullptr;
-		InstanceRules.Reserve(Definition.PresentationRules.Num() + (Overrides ? Overrides->Num() : 0));
-		for (const FCirrovaPresentationRule& Rule : Definition.PresentationRules)
+		for (const FCirrovaPresentationRule& Rule : Module.PresentationRules)
 		{
-			FCirrovaEffectivePresentationRule& EffectiveRule = InstanceRules.AddDefaulted_GetRef();
-			EffectiveRule.ModuleStableId = Module.StableId;
+			FCirrovaEffectivePresentationRule& EffectiveRule = OutPresentationRules.AddDefaulted_GetRef();
+			EffectiveRule.ModuleStableId = GraphModule.StableId;
 			EffectiveRule.Rule = Rule;
 			EffectiveRule.bEnabled = true;
 		}
-		if (Overrides)
-		{
-			for (const FCirrovaPresentationRuleOverride& RuleOverride : *Overrides)
-			{
-				if (RuleOverride.RuleId.IsNone()) { continue; }
-				int32 ExistingIndex = INDEX_NONE;
-				for (int32 RuleIndex = 0; RuleIndex < InstanceRules.Num(); ++RuleIndex)
-				{
-					if (InstanceRules[RuleIndex].Rule.RuleId == RuleOverride.RuleId)
-					{
-						ExistingIndex = RuleIndex;
-						break;
-					}
-				}
-				if (RuleOverride.bRemoved)
-				{
-					if (ExistingIndex != INDEX_NONE) { InstanceRules.RemoveAt(ExistingIndex); }
-					continue;
-				}
-				if (ExistingIndex != INDEX_NONE)
-				{
-					FCirrovaEffectivePresentationRule& Existing = InstanceRules[ExistingIndex];
-					if (RuleOverride.bOverrideSourceKey) { Existing.Rule.SourceKey = RuleOverride.SourceKeyOverride; }
-					if (RuleOverride.bOverrideSemantic) { Existing.Rule.Semantic = RuleOverride.SemanticOverride; }
-					if (RuleOverride.bOverrideScale) { Existing.Rule.Scale = RuleOverride.Scale; }
-					if (RuleOverride.bOverrideOffset) { Existing.Rule.Offset = RuleOverride.Offset; }
-					if (RuleOverride.bOverrideEnabled) { Existing.bEnabled = RuleOverride.bEnabledOverride; }
-				}
-				else if (RuleOverride.bAddIfMissing)
-				{
-					FCirrovaEffectivePresentationRule& Added = InstanceRules.AddDefaulted_GetRef();
-					Added.ModuleStableId = Module.StableId;
-					Added.Rule.RuleId = RuleOverride.RuleId;
-					Added.Rule.SourceKind = ECirrovaPresentationRuleSourceKind::ModuleOutput;
-					Added.Rule.SourceKey = RuleOverride.SourceKeyOverride;
-					Added.Rule.Semantic = RuleOverride.SemanticOverride;
-					Added.Rule.TargetSlot = RuleOverride.RuleId;
-					Added.Rule.AxisLocal = FVector(0.0f, 1.0f, 0.0f);
-					Added.Rule.Scale = RuleOverride.Scale;
-					Added.Rule.Offset = RuleOverride.Offset;
-					Added.bEnabled = RuleOverride.bOverrideEnabled ? RuleOverride.bEnabledOverride : true;
-				}
-			}
-		}
-		OutPresentationRules.Append(MoveTemp(InstanceRules));
 	}
 }
 
-bool UCirrovaVehicleComponent::CommitModuleGraphAndDerivedState(
-	const FCirrovaModuleGraphDocument& Document,
-	const TArray<FCirrovaResolvedModuleDefinition>& ResolvedDefinitions,
-	FString& OutError
-)
+bool UCirrovaVehicleComponent::CommitModuleGraph(const UCirrovaModuleGraph* SourceGraph, FString& OutError)
 {
-	if (!ModuleAssembly)
+	OutError.Reset();
+	if (!CanSubmitModuleEdit(OutError)) { return false; }
+	if (!SourceGraph)
 	{
-		OutError = TEXT("载具尚未初始化。");
+		OutError = TEXT("模块图为空。");
 		return false;
+	}
+	UCirrovaModuleGraph* Candidate = DuplicateObject<UCirrovaModuleGraph>(SourceGraph, this);
+	if (!Candidate)
+	{
+		OutError = TEXT("无法复制模块图。");
+		return false;
+	}
+	for (FCirrovaGraphModule& GraphModule : Candidate->Modules)
+	{
+		if (GraphModule.Module) { GraphModule.Module->InitializeModuleInstance(); }
 	}
 
 	TArray<FCirrovaEffectiveModuleBehaviorSource> NewBehaviorSources;
 	TArray<FCirrovaEffectivePresentationRule> NewPresentationRules;
 	TArray<FCirrovaPresentationHandlerBinding> NewHandlerBindings;
 	BuildModuleDerivedRuntimeState(
-		Document,
-		ResolvedDefinitions,
+		*Candidate,
 		NewBehaviorSources,
 		NewPresentationRules,
 		NewHandlerBindings);
@@ -1263,21 +1396,22 @@ bool UCirrovaVehicleComponent::CommitModuleGraphAndDerivedState(
 	EffectivePresentationRules = MoveTemp(NewPresentationRules);
 	ActivePresentationHandlerBindings = MoveTemp(NewHandlerBindings);
 	RebuildEffectiveBehaviorTemplates();
-	ModuleAssembly->SetBaseBehaviorSlots(BuildGameplayBehaviorSlots());
+	ModuleCompiler->SetPresentation(BuildGtPresentationEntries());
+	ModuleCompiler->SetBaseBehaviorSlots(BuildGameplayBehaviorSlots());
+	ModuleCompiler->SetInputContract(ActiveInputContract);
 
-	if (!ModuleAssembly->Submit(Document, ResolvedDefinitions, false, OutError))
+	if (!ModuleCompiler->Compile(*Candidate, ActiveInputContract, false, OutError))
 	{
 		EffectiveModuleBehaviorSources = MoveTemp(OldBehaviorSources);
 		EffectivePresentationRules = MoveTemp(OldPresentationRules);
 		ActivePresentationHandlerBindings = MoveTemp(OldHandlerBindings);
 		EffectiveBehaviorTemplates = MoveTemp(OldBehaviorTemplates);
-		ModuleAssembly->SetBaseBehaviorSlots(OldBaseSlots);
+		ModuleCompiler->SetBaseBehaviorSlots(OldBaseSlots);
 		return false;
 	}
 
-	AcceptedModuleGraph = Document;
-	AppliedModuleDefinitions = ResolvedDefinitions;
-	if (const TSharedPtr<FCirrovaModulePlan, ESPMode::ThreadSafe>& Plan = ModuleAssembly->GetPlan())
+	AcceptedModuleGraph = Candidate;
+	if (const TSharedPtr<FCirrovaModulePlan, ESPMode::ThreadSafe>& Plan = ModuleCompiler->GetPlan())
 	{
 		PlanRevisionBase = Plan->Revision;
 		RefreshGtPresentationPlan();
@@ -1288,123 +1422,47 @@ bool UCirrovaVehicleComponent::CommitModuleGraphAndDerivedState(
 	return true;
 }
 
-bool UCirrovaVehicleComponent::TrySetModuleGraph(const FCirrovaModuleGraphDocument& Document, FString& OutError)
+bool UCirrovaVehicleComponent::TrySetModuleGraph(const UCirrovaModuleGraph* ModuleGraph, FString& OutError)
 {
+	return CommitModuleGraph(ModuleGraph, OutError);
+}
+
+bool UCirrovaVehicleComponent::TrySetModuleGraphJson(const FString& Json, FString& OutError)
+{
+	OutError.Reset();
 	if (!CanSubmitModuleEdit(OutError)) { return false; }
-	TArray<FCirrovaResolvedModuleDefinition> ResolvedDefinitions;
-	if (!ResolveModuleDefinitions(Document, ResolvedDefinitions, OutError)) { return false; }
-	return CommitModuleGraphAndDerivedState(Document, ResolvedDefinitions, OutError);
-}
-
-void UCirrovaVehicleComponent::SubscribeModuleCatalogChanges()
-{
-	if (!IsInGameThread() || ModuleCatalogChangedHandle.IsValid()) { return; }
-	ModuleCatalogChangedHandle = FCirrovaModuleCatalog::Get().OnCatalogChanged.AddUObject(
-		this,
-		&UCirrovaVehicleComponent::HandleModuleCatalogChanged);
-}
-
-void UCirrovaVehicleComponent::UnsubscribeModuleCatalogChanges()
-{
-	if (!ModuleCatalogChangedHandle.IsValid()) { return; }
-	FCirrovaModuleCatalog::Get().OnCatalogChanged.Remove(ModuleCatalogChangedHandle);
-	ModuleCatalogChangedHandle.Reset();
-}
-
-void UCirrovaVehicleComponent::AppendModuleHotUpdateDiagnostic(const FString& Error)
-{
-	const FName Code(TEXT("Definition.ModuleDefinitionHotUpdateFailed"));
-	for (const FCirrovaDefinitionDiagnostic& Existing : DefinitionDiagnostics)
+	UCirrovaModuleGraph* Parsed = nullptr;
+	if (!DeserializeModuleGraphJson(Json, this, Parsed, OutError)) { return false; }
+	if (!Parsed)
 	{
-		if (Existing.Code == Code && Existing.Actual == Error) { return; }
+		OutError = TEXT("模块图 JSON 解析结果为空。");
+		return false;
 	}
-	FCirrovaDefinitionDiagnostic Diagnostic;
-	Diagnostic.Severity = ECirrovaDefinitionDiagnosticSeverity::Error;
-	Diagnostic.Code = Code;
-	Diagnostic.AssetPath = VehicleDefinition ? VehicleDefinition->GetPathName() : TEXT("<null>");
-	Diagnostic.FieldName = FName(TEXT("ModuleGraph"));
-	Diagnostic.Expected = TEXT("可解析并编译的模块定义");
-	Diagnostic.Actual = Error;
-	Diagnostic.SuggestedAction = TEXT("修正或重新注册被引用的模块定义，确认模块图仍可编译后重试。");
-	Diagnostic.Message = FString::Printf(TEXT("模块定义热更新失败，保留原有模块图计划：%s"), *Error);
-	DefinitionDiagnostics.Add(MoveTemp(Diagnostic));
-	StoreDefinitionDiagnostics(DefinitionDiagnostics);
-}
-
-void UCirrovaVehicleComponent::ClearModuleHotUpdateDiagnostics()
-{
-	const FName Code(TEXT("Definition.ModuleDefinitionHotUpdateFailed"));
-	const int32 Removed = DefinitionDiagnostics.RemoveAll(
-		[Code](const FCirrovaDefinitionDiagnostic& Diagnostic)
-		{
-			return Diagnostic.Code == Code;
-		});
-	if (Removed > 0) { StoreDefinitionDiagnostics(DefinitionDiagnostics); }
-}
-
-void UCirrovaVehicleComponent::HandleModuleCatalogChanged()
-{
-	if (!IsInGameThread() || !bBeginPlayCalled || bEndedPlay || !bDefinitionActive) { return; }
-	if (!ModuleAssembly || !ModuleAssembly->GetPlan()) { return; }
-	if (!AcceptedModuleGraph.IsSet()) { return; }
-	const FCirrovaModuleGraphDocument Document = AcceptedModuleGraph.GetValue();
-	if (Document.Modules.IsEmpty()) { return; }
-
-	TArray<FCirrovaResolvedModuleDefinition> ResolvedDefinitions;
-	FString ResolveError;
-	if (!ResolveModuleDefinitions(Document, ResolvedDefinitions, ResolveError))
-	{
-		AppendModuleHotUpdateDiagnostic(FString::Printf(
-			TEXT("模块定义解析失败：%s"), *ResolveError));
-		return;
-	}
-
-	bool bChanged = ResolvedDefinitions.Num() != AppliedModuleDefinitions.Num();
-	if (!bChanged)
-	{
-		for (int32 Index = 0; Index < ResolvedDefinitions.Num(); ++Index)
-		{
-			const FCirrovaResolvedModuleDefinition& Next = ResolvedDefinitions[Index];
-			const FCirrovaResolvedModuleDefinition& Applied = AppliedModuleDefinitions[Index];
-			if (Next.TypeId != Applied.TypeId
-				|| Next.ContentSignature != Applied.ContentSignature)
-			{
-				bChanged = true;
-				break;
-			}
-		}
-	}
-	if (!bChanged) { return; }
-
-	FString SubmitError;
-	if (!CommitModuleGraphAndDerivedState(Document, ResolvedDefinitions, SubmitError))
-	{
-		AppendModuleHotUpdateDiagnostic(FString::Printf(
-			TEXT("模块定义热更新编译发布失败：%s"), *SubmitError));
-		return;
-	}
-	ClearModuleHotUpdateDiagnostics();
+	const bool bAccepted = TrySetModuleGraph(Parsed, OutError);
+	if (!bAccepted) { Parsed->MarkAsGarbage(); }
+	return bAccepted;
 }
 
 bool UCirrovaVehicleComponent::TryLoadModuleGraphJson(const FString& Json, FString& OutError)
 {
-	if (!CanSubmitModuleEdit(OutError)) { return false; }
-	FCirrovaModuleGraphDocument Document;
-	const CirrovaModuleGraph::FCirrovaModuleValidationResolver Resolver =
-		FCirrovaModuleCatalog::Get().MakeValidationResolver();
-	return FCirrovaModuleGraphDocument::FromJson(Json, Document, OutError, &Resolver) && TrySetModuleGraph(Document, OutError);
+	return TrySetModuleGraphJson(Json, OutError);
 }
 
 bool UCirrovaVehicleComponent::TrySaveModuleGraphJson(FString& OutJson, FString& OutError) const
 {
-	if (!IsInGameThread() || !AcceptedModuleGraph.IsSet())
+	if (!IsInGameThread() || !AcceptedModuleGraph)
 	{
-		OutError = TEXT("只能在游戏线程保存最近接受的显式模块图；当前没有已接受的模块图。");
+		OutError = TEXT("只能在游戏线程保存最近接受的模块图；当前没有已接受的模块图。");
 		return false;
 	}
-	const CirrovaModuleGraph::FCirrovaModuleValidationResolver Resolver =
-		FCirrovaModuleCatalog::Get().MakeValidationResolver();
-	return AcceptedModuleGraph->ToJson(OutJson, OutError, &Resolver);
+	return SerializeModuleGraphJson(*AcceptedModuleGraph, OutJson, OutError);
+}
+
+TArray<FCirrovaModuleGraphCompileDiagnostic> UCirrovaVehicleComponent::GetModuleGraphCompileDiagnostics() const
+{
+	return ModuleCompiler
+		? ModuleCompiler->GetLastDiagnostics()
+		: TArray<FCirrovaModuleGraphCompileDiagnostic>();
 }
 
 bool UCirrovaVehicleComponent::GetModuleExecutionMode(
@@ -1413,8 +1471,8 @@ bool UCirrovaVehicleComponent::GetModuleExecutionMode(
 	uint32& OutClassMask
 ) const
 {
-	if (!IsInGameThread() || !ModuleAssembly) { return false; }
-	return ModuleAssembly->GetResolvedMode(StableId, OutModeId, OutClassMask);
+	if (!IsInGameThread() || !ModuleCompiler) { return false; }
+	return ModuleCompiler->GetResolvedMode(StableId, OutModeId, OutClassMask);
 }
 
 float UCirrovaVehicleComponent::GetEngineRPM() const
@@ -1856,7 +1914,7 @@ void UCirrovaVehicleComponent::ClearTrackRatios()
 FCirrovaVehicleTelemetry UCirrovaVehicleComponent::GetVehicleTelemetry() const
 {
 	FCirrovaVehicleTelemetry Telemetry;
-	if (!ChassisPrimitive.IsValid() || !ModuleAssembly.IsValid()) { return Telemetry; }
+	if (!ChassisPrimitive.IsValid() || !ModuleCompiler.IsValid()) { return Telemetry; }
 
 	Telemetry.bValid = true;
 	Telemetry.SpeedKmh = GetVehicleSpeedKmh();
@@ -2261,7 +2319,7 @@ void UCirrovaVehicleComponent::ProduceAsyncInput(FCirrovaVehicleAsyncInput& Out,
 	const auto PushTriggerLevel = [&](const FName Name, const float Value)
 	{
 		if (Name.IsNone() || !FMath::IsFinite(Value)) { return; }
-		if (ModuleAssembly) { ModuleAssembly->SetTriggerLevel(Name, Value); }
+		if (ModuleCompiler) { ModuleCompiler->SetTriggerLevel(Name, Value); }
 		bAnyTriggerHigh |= Value > 0.5f;
 	};
 	for (const FCirrovaInputContractEntry& Entry : ActiveInputContract)
@@ -2314,7 +2372,7 @@ void UCirrovaVehicleComponent::ProduceAsyncInput(FCirrovaVehicleAsyncInput& Out,
 			Frame.Channels.Add(Entry.Name, FCirrovaChannelValue::MakeFloat(Value));
 		}
 	}
-	if (AcceptedModuleGraph.IsSet())
+	if (AcceptedModuleGraph)
 	{
 		for (const FCirrovaGraphSource& Source : AcceptedModuleGraph->Sources)
 		{
@@ -2597,9 +2655,9 @@ void UCirrovaVehicleComponent::ProduceAsyncInput(FCirrovaVehicleAsyncInput& Out,
 	Out.UnsupportedGroundObjects.Reset();
 
 	// 模块计划与触发电平快照。
-	if (ModuleAssembly)
+	if (ModuleCompiler)
 	{
-		ModuleAssembly->Snapshot(Out);
+		ModuleCompiler->Snapshot(Out);
 	}
 	else
 	{
@@ -3935,381 +3993,6 @@ void UCirrovaVehicleComponent::BuildAntiRollBars(
 }
 
 
-FCirrovaStandardPresetParams UCirrovaVehicleComponent::BuildStandardPresetParams(
-	const FCirrovaResolvedVehicleSettings& ResolvedSettings,
-	TArray<int32>& OutActiveWheelIndices
-) const
-{
-	FCirrovaStandardPresetParams PresetParams;
-	OutActiveWheelIndices.Reset();
-	for (int32 ConfigIndex = 0; ConfigIndex < ActiveWheelConfigs.Num(); ++ConfigIndex)
-	{
-		const bool bEnabled = WheelEnabled.IsValidIndex(ConfigIndex) ? WheelEnabled[ConfigIndex] : true;
-		if (bEnabled) { OutActiveWheelIndices.Add(ConfigIndex); }
-	}
-	const int32 WheelCount = OutActiveWheelIndices.Num();
-	if (WheelCount == 0 || ActiveWheelConfigs.IsEmpty() || GearRatios.IsEmpty()) { return PresetParams; }
-
-	constexpr float RpmToRadPerSec = 2.0f * static_cast<float>(PI) / 60.0f;
-
-	struct FAxleBuild
-	{
-		int32 ConfigIndex = INDEX_NONE;
-		TArray<int32> ActiveIndices;
-		bool bDriven = false;
-		bool bUseDifferential = true;
-		float DifferentialMaxTorque = 100.0f;
-		float Inertia = 0.5f;
-		float TorqueWeight = 1.0f;
-		ECirrovaLsdMode LsdMode = ECirrovaLsdMode::FrictionCapacity;
-		float LimitedSlipRatio = 1.4f;
-		float LeftRightSplit = 0.5f;
-	};
-
-	TArray<FAxleBuild> AxleBuilds;
-	if (!bTrackedVehicle)
-	{
-		if (!ActiveAxles.IsEmpty())
-		{
-			AxleBuilds.SetNum(ActiveAxles.Num());
-			for (int32 AxleIndex = 0; AxleIndex < ActiveAxles.Num(); ++AxleIndex)
-			{
-				const FCirrovaAxleConfig& Config = ActiveAxles[AxleIndex];
-				FAxleBuild& Build = AxleBuilds[AxleIndex];
-				Build.ConfigIndex = Config.StableId >= 0 ? Config.StableId : AxleIndex;
-				Build.bDriven = Config.bDriven;
-				Build.bUseDifferential = Config.bUseDifferential;
-				Build.DifferentialMaxTorque = Config.DifferentialMaxTorque;
-				Build.Inertia = Config.AxleInertia;
-				Build.TorqueWeight = Config.TorqueWeight;
-				Build.LsdMode = Config.LsdMode;
-				Build.LimitedSlipRatio = Config.LimitedSlipRatio;
-				Build.LeftRightSplit = Config.LeftRightSplit;
-			}
-			for (int32 AxleIndex = 0; AxleIndex < ActiveAxles.Num(); ++AxleIndex)
-			{
-				for (const int32 ConfigIndex : ActiveAxles[AxleIndex].WheelIndices)
-				{
-					const int32 ActiveIndex = OutActiveWheelIndices.IndexOfByKey(ConfigIndex);
-					if (ActiveIndex != INDEX_NONE && !AxleBuilds[AxleIndex].ActiveIndices.Contains(ActiveIndex))
-					{
-						AxleBuilds[AxleIndex].ActiveIndices.Add(ActiveIndex);
-					}
-				}
-			}
-			for (int32 ActiveIndex = 0; ActiveIndex < WheelCount; ++ActiveIndex)
-			{
-				const FCirrovaWheelConfig& Config = ActiveWheelConfigs[OutActiveWheelIndices[ActiveIndex]];
-				if (Config.AxleIndex < 0 || Config.AxleIndex >= AxleBuilds.Num()) { continue; }
-				FAxleBuild& Build = AxleBuilds[Config.AxleIndex];
-				if (!Build.ActiveIndices.Contains(ActiveIndex)) { Build.ActiveIndices.Add(ActiveIndex); }
-			}
-		}
-		else
-		{
-			TArray<int32> FrontActive;
-			TArray<int32> RearActive;
-			for (int32 ActiveIndex = 0; ActiveIndex < WheelCount; ++ActiveIndex)
-			{
-				const FCirrovaWheelConfig& Config = ActiveWheelConfigs[OutActiveWheelIndices[ActiveIndex]];
-				if (Config.MountLocation.X >= 0.0f) { FrontActive.Add(ActiveIndex); }
-				else { RearActive.Add(ActiveIndex); }
-			}
-			bool bDriveFront = ActiveDriveLayout != ECirrovaDriveLayout::RWD && !FrontActive.IsEmpty();
-			bool bDriveRear = ActiveDriveLayout != ECirrovaDriveLayout::FWD && !RearActive.IsEmpty();
-			if (!bDriveFront && !bDriveRear)
-			{
-				bDriveFront = !FrontActive.IsEmpty();
-				bDriveRear = !RearActive.IsEmpty();
-			}
-			if (bDriveFront)
-			{
-				FAxleBuild Build;
-				Build.ConfigIndex = 0;
-				Build.bDriven = true;
-				Build.ActiveIndices = FrontActive;
-				Build.bUseDifferential = bUseDifferential;
-				Build.DifferentialMaxTorque = FrontDifferentialMaxTorque;
-				Build.Inertia = AxleInertia;
-				Build.TorqueWeight = 1.0f;
-				AxleBuilds.Add(MoveTemp(Build));
-			}
-			if (bDriveRear)
-			{
-				FAxleBuild Build;
-				Build.ConfigIndex = 1;
-				Build.bDriven = true;
-				Build.ActiveIndices = RearActive;
-				Build.bUseDifferential = bUseDifferential;
-				Build.DifferentialMaxTorque = RearDifferentialMaxTorque;
-				Build.Inertia = AxleInertia;
-				Build.TorqueWeight = 1.0f;
-				AxleBuilds.Add(MoveTemp(Build));
-			}
-		}
-	}
-
-	TArray<bool> DrivenWheels;
-	DrivenWheels.Init(false, WheelCount);
-	if (bTrackedVehicle)
-	{
-		for (int32 TrackIndex = 0; TrackIndex < Tracks.Num(); ++TrackIndex)
-		{
-			const FCirrovaTrackConfig& TrackConfig = Tracks[TrackIndex];
-			CirrovaTopology::FCirrovaPresetTrack PresetTrack;
-			PresetTrack.StableId = TrackConfig.StableId >= 0 ? TrackConfig.StableId : TrackIndex;
-			PresetTrack.Side = TrackConfig.TrackSide == ECirrovaTrackSide::Left ? 0 : 1;
-			PresetTrack.DifferentialRatio = TrackConfig.DifferentialRatio;
-			PresetTrack.InertiaKgM2 = TrackConfig.InertiaKgM2;
-			PresetTrack.AngularDamping = TrackConfig.AngularDamping;
-			PresetTrack.MaxBrakeTorqueNm = TrackConfig.MaxBrakeTorqueNm;
-			const float DrivenRadiusM = ActiveWheelConfigs.IsValidIndex(TrackConfig.DrivenWheelIndex)
-				? ActiveWheelConfigs[TrackConfig.DrivenWheelIndex].Radius * 0.01f
-				: 0.35f;
-			PresetTrack.DrivenRadiusM = FMath::IsFinite(DrivenRadiusM) && DrivenRadiusM > 0.0f
-				? DrivenRadiusM
-				: 0.35f;
-			for (const int32 ConfigIndex : TrackConfig.WheelIndices)
-			{
-				const int32 ActiveIndex = OutActiveWheelIndices.IndexOfByKey(ConfigIndex);
-				if (ActiveIndex == INDEX_NONE) { continue; }
-				PresetTrack.ActiveWheelIndices.Add(ActiveIndex);
-				const float WheelRadiusM = ActiveWheelConfigs.IsValidIndex(ConfigIndex)
-					? ActiveWheelConfigs[ConfigIndex].Radius * 0.01f
-					: 0.0f;
-				const float Ratio = (FMath::IsFinite(WheelRadiusM) && WheelRadiusM > 0.0f)
-					? PresetTrack.DrivenRadiusM / WheelRadiusM
-					: 1.0f;
-				const float SafeRatio = FMath::IsFinite(Ratio) && Ratio > 0.0f ? Ratio : 1.0f;
-				PresetTrack.WheelRatios.Add(SafeRatio);
-				if (DrivenWheels.IsValidIndex(ActiveIndex)) { DrivenWheels[ActiveIndex] = true; }
-			}
-			PresetParams.Tracks.Add(MoveTemp(PresetTrack));
-		}
-	}
-	else
-	{
-		for (const FAxleBuild& Axle : AxleBuilds)
-		{
-			if (!Axle.bDriven) { continue; }
-			for (const int32 ActiveIndex : Axle.ActiveIndices)
-			{
-				if (DrivenWheels.IsValidIndex(ActiveIndex)) { DrivenWheels[ActiveIndex] = true; }
-			}
-		}
-	}
-
-	float MaxPrimeOmega = 0.0f;
-	if (bUseMotor)
-	{
-		MaxPrimeOmega = FMath::IsFinite(MotorMaxRPM) && MotorMaxRPM > 0.0f
-			? MotorMaxRPM * RpmToRadPerSec
-			: 0.0f;
-	}
-	else
-	{
-		MaxPrimeOmega = FMath::IsFinite(EngineMaxAngularVelocity)
-			? FMath::Max(EngineMaxAngularVelocity, 0.0f)
-			: 0.0f;
-	}
-
-	for (int32 ActiveIndex = 0; ActiveIndex < WheelCount; ++ActiveIndex)
-	{
-		const int32 ConfigIndex = OutActiveWheelIndices[ActiveIndex];
-		const FCirrovaWheelConfig& Config = ActiveWheelConfigs[ConfigIndex];
-		const FCirrovaResolvedWheelSettings* ResolvedWheel = FindResolvedWheelSettingsByConfigIndex(ResolvedSettings, ConfigIndex);
-		const float BaseStiffness = ResolvedWheel ? ResolvedWheel->BaseStiffnessNPerM : Config.SuspensionStiffness;
-		const float BaseDamping = ResolvedWheel ? ResolvedWheel->BaseDampingNsPerM : Config.SuspensionDamping;
-		const float Inertia = Config.Tire.WheelInertiaOverride > 0.0f
-			? Config.Tire.WheelInertiaOverride
-			: WheelInertia;
-		const float OwnLimit = Config.Tire.MaxRotationVelocityRadPerSec > 0.0f
-			&& FMath::IsFinite(Config.Tire.MaxRotationVelocityRadPerSec)
-			? Config.Tire.MaxRotationVelocityRadPerSec
-			: 0.0f;
-		float ChainLimit = 0.0f;
-		if (DrivenWheels[ActiveIndex])
-		{
-			float MaxAbsRatio = 0.0f;
-			for (const float Ratio : GearRatios)
-			{
-				if (FMath::IsFinite(Ratio))
-				{
-					MaxAbsRatio = FMath::Max(MaxAbsRatio, FMath::Abs(Ratio * FinalDriveRatio));
-				}
-			}
-			for (const float Ratio : ReverseGearRatios)
-			{
-				if (FMath::IsFinite(Ratio))
-				{
-					MaxAbsRatio = FMath::Max(MaxAbsRatio, FMath::Abs(Ratio * FinalDriveRatio));
-				}
-			}
-			if (MaxPrimeOmega > 0.0f && MaxAbsRatio > 0.0f) { ChainLimit = MaxPrimeOmega * MaxAbsRatio; }
-		}
-		float EffectiveLimit = 0.0f;
-		if (OwnLimit > 0.0f && ChainLimit > 0.0f) { EffectiveLimit = FMath::Min(OwnLimit, ChainLimit); }
-		else if (OwnLimit > 0.0f) { EffectiveLimit = OwnLimit; }
-		else { EffectiveLimit = ChainLimit; }
-
-		const bool bRear = Config.MountLocation.X < 0.0f;
-		const float AxisScale = bRear
-			? FMath::Max(RearBrakeTorqueScale, 0.0f)
-			: FMath::Max(FrontBrakeTorqueScale, 0.0f);
-		const float FootCapacity = Config.Slot.MaxBrakeTorque >= 0.0f
-			? Config.Slot.MaxBrakeTorque
-			: MaxBrakeTorque * AxisScale;
-		const float HandbrakeTorqueRaw = Config.Slot.HandbrakeTorque >= 0.0f
-			? Config.Slot.HandbrakeTorque
-			: MaxHandbrakeTorque;
-		const bool bHandbrakeEnabled = Config.Slot.bHandbrakeEnabled == ECirrovaInheritBool::Inherit
-			? (!bHandbrakeRearOnly || bRear)
-			: Config.Slot.bHandbrakeEnabled == ECirrovaInheritBool::Enabled;
-		const float KnuckleBrakeTorque = bHandbrakeEnabled
-			? FMath::Max(FMath::Max(FootCapacity, 0.0f), FMath::Max(HandbrakeTorqueRaw, 0.0f))
-			: FMath::Max(FootCapacity, 0.0f);
-
-		CirrovaTopology::FCirrovaPresetWheel Wheel;
-		Wheel.ActiveIndex = ActiveIndex;
-		Wheel.ConfigIndex = ConfigIndex;
-		Wheel.StableId = ResolveConfiguredWheelStableId(ConfigIndex);
-		const FVector CoreMount = UEDirectionToCore(Config.MountLocation) * 0.01f;
-		Wheel.MountTranslationM = FVector(CoreMount.X, CoreMount.Y, CoreMount.Z);
-		Wheel.RadiusM = Config.Radius * 0.01f;
-		Wheel.WheelInertia = FMath::Max(Inertia, 0.0f);
-		Wheel.FrictionTorque = WheelFrictionTorque;
-		Wheel.MaxOmegaRadPerSec = EffectiveLimit;
-		Wheel.KnuckleBrakeTorque = KnuckleBrakeTorque;
-		Wheel.SuspensionStiffness = BaseStiffness;
-		Wheel.SuspensionDamping = BaseDamping;
-		Wheel.SuspensionRestLength = Config.SuspensionRestLength;
-		Wheel.SuspensionMinLength = Config.SuspensionMinLength;
-		Wheel.SuspensionMaxLength = Config.SuspensionMaxLength;
-		Wheel.bSteerable = Config.bSteerable;
-		PresetParams.Wheels.Add(MoveTemp(Wheel));
-	}
-
-	for (const FAxleBuild& Axle : AxleBuilds)
-	{
-		if (!Axle.bDriven || Axle.ActiveIndices.IsEmpty()) { continue; }
-		CirrovaTopology::FCirrovaPresetAxle PresetAxle;
-		PresetAxle.StableId = Axle.ConfigIndex;
-		PresetAxle.ConfigIndex = Axle.ConfigIndex;
-		PresetAxle.bDriven = true;
-		PresetAxle.bDifferential = Axle.bUseDifferential;
-		PresetAxle.DifferentialMaxTorque = Axle.DifferentialMaxTorque;
-		PresetAxle.AxleInertia = Axle.Inertia;
-		PresetAxle.TorqueWeight = Axle.TorqueWeight;
-		PresetAxle.bSpeedRatioMode = Axle.LsdMode == ECirrovaLsdMode::SpeedRatioMap;
-		PresetAxle.LimitedSlipRatio = Axle.LimitedSlipRatio;
-		PresetAxle.LeftRightSplit = Axle.LeftRightSplit;
-		PresetAxle.ActiveWheelIndices = Axle.ActiveIndices;
-		PresetParams.DrivenAxles.Add(MoveTemp(PresetAxle));
-	}
-
-	CirrovaTopology::FCirrovaPresetPowerSource PowerSource;
-	PowerSource.bUseMotor = bUseMotor;
-	PowerSource.EngineMaxTorque = EngineMaxTorque;
-	PowerSource.EngineMaxAngularVelocity = EngineMaxAngularVelocity;
-	PowerSource.EngineInertia = EngineInertia;
-	PowerSource.IdleAngularVelocity = EngineIdleRPM * RpmToRadPerSec;
-	PowerSource.IdleTorqueLimit = EngineIdleTorque;
-	PowerSource.EngineBrakingTorque = bUseEngineBrakingCurve ? 0.0f : EngineBrakingTorque;
-	for (const FCirrovaEngineCurvePoint& Point : EngineTorqueCurve)
-	{
-		CirrovaTopology::FCirrovaNodeSpec::FTorqueCurvePoint Converted;
-		Converted.SpeedRatio = EngineMaxAngularVelocity > KINDA_SMALL_NUMBER
-			? Point.RPM * RpmToRadPerSec / EngineMaxAngularVelocity
-			: 0.0f;
-		Converted.TorqueScale = Point.TorqueScale;
-		PowerSource.TorqueCurve.Add(Converted);
-	}
-	PowerSource.MotorMaxTorque = MotorMaxTorque;
-	PowerSource.MotorMaxRPM = MotorMaxRPM;
-	PowerSource.MotorInertia = MotorInertia;
-	PresetParams.PowerSource = MoveTemp(PowerSource);
-	PresetParams.bUseClutch = bUseClutch;
-	PresetParams.ClutchMaxTorque = ClutchMaxTorque;
-	PresetParams.ForwardRatios = GearRatios;
-	PresetParams.ReverseRatios = ReverseGearRatios;
-	PresetParams.FinalDriveRatio = FinalDriveRatio;
-	PresetParams.GearboxInertia = GearboxInertia;
-	PresetParams.bUseCenterDifferential = bUseDifferential;
-	PresetParams.CenterDifferentialMaxTorque = CenterDifferentialMaxTorque;
-	PresetParams.CenterAxleInertia = CenterAxleInertia;
-	PresetParams.bTracked = bTrackedVehicle;
-	return PresetParams;
-}
-
-FCirrovaVehicleTopologySpec UCirrovaVehicleComponent::BuildStandardVehicleTopology() const
-{
-	if (bHasExplicitVehicleTopology) { return ExplicitVehicleTopology; }
-	if (bDefinitionActive && !IsTestPresetConfiguration() && AcceptedModuleGraph.IsSet())
-	{
-		TArray<FCirrovaResolvedModuleDefinition> ResolvedDefinitions;
-		FString ResolveError;
-		if (ResolveModuleDefinitions(*AcceptedModuleGraph, ResolvedDefinitions, ResolveError))
-		{
-			CirrovaTopologyFromModules::FCirrovaModularTopologyInput Input;
-			Input.Document = &AcceptedModuleGraph.GetValue();
-			Input.ResolvedDefinitions = &ResolvedDefinitions;
-			FCirrovaVehicleTopologySpec ModularSpec;
-			TArray<FCirrovaTopologyDiagnostic> Diagnostics;
-			if (CirrovaTopologyFromModules::BuildTopologySpec(Input, ModularSpec, Diagnostics))
-			{
-				return ModularSpec;
-			}
-		}
-	}
-	const FCirrovaResolvedVehicleSettings ResolvedSettings = BuildResolvedVehicleSettings(*this);
-	TArray<int32> ActiveIndices;
-	const FCirrovaStandardPresetParams Params = BuildStandardPresetParams(ResolvedSettings, ActiveIndices);
-	return CirrovaTopology::GenerateStandardPreset(Params);
-}
-
-bool UCirrovaVehicleComponent::TrySetVehicleTopology(const FCirrovaVehicleTopologySpec& Topology, FString& OutError)
-{
-	OutError.Reset();
-	if (!IsInGameThread())
-	{
-		OutError = TEXT("只能在游戏线程设置显式拓扑。");
-		return false;
-	}
-	if (Topology.bTracked != bTrackedVehicle)
-	{
-		OutError = TEXT("显式拓扑的履带标志与组件配置不一致。");
-		return false;
-	}
-	if (Topology.Nodes.IsEmpty())
-	{
-		OutError = TEXT("显式拓扑为空。");
-		return false;
-	}
-	FCirrovaCompiledTopology Validation;
-	const bool bValid = CirrovaTopology::ValidateTopology(
-		Topology,
-		FCirrovaModuleRegistry::Get().GetHostCapabilities(),
-		Validation
-	);
-	TopologyDiagnostics = Validation.Diagnostics;
-	if (!bValid || Validation.HasErrors())
-	{
-		const FCirrovaTopologyDiagnostic* FirstError = Validation.FirstError();
-		OutError = FirstError ? FirstError->Message : FString(TEXT("拓扑校验失败。"));
-		if (OutError.IsEmpty()) { OutError = TEXT("拓扑校验失败。"); }
-		return false;
-	}
-	ExplicitVehicleTopology = Topology;
-	bHasExplicitVehicleTopology = true;
-	return true;
-}
-
-void UCirrovaVehicleComponent::ClearVehicleTopology()
-{
-	ExplicitVehicleTopology = FCirrovaVehicleTopologySpec();
-	bHasExplicitVehicleTopology = false;
-}
-
 bool UCirrovaVehicleComponent::GetGtPlanForRevision(int64 Revision, FCirrovaGtPlan& OutPlan) const
 {
 	if (!PlanRevisionHistory.IsValid() || Revision <= 0) { return false; }
@@ -4384,9 +4067,9 @@ void UCirrovaVehicleComponent::ResetPlanRevisionHistory()
 
 bool UCirrovaVehicleComponent::RegisterAcceptedPlanLayout(const uint64 Revision)
 {
-	if (!ModuleAssembly) { return false; }
+	if (!ModuleCompiler) { return false; }
 	FCirrovaPlanRevisionLayout Layout;
-	if (!ModuleAssembly->FindRevisionLayout(Revision, Layout)) { return false; }
+	if (!ModuleCompiler->FindRevisionLayout(Revision, Layout)) { return false; }
 	Layout.GtPlan.Presentation = GtPresentationEntries;
 	GetPlanRevisionHistory().Register(Layout);
 	return true;
@@ -4421,7 +4104,7 @@ void UCirrovaVehicleComponent::RefreshGtPresentationPlan()
 
 bool UCirrovaVehicleComponent::BuildRuntime(
 	FCirrovaVehicleRuntime& Runtime,
-	TSharedPtr<FCirrovaModuleAssembly>& OutAssembly,
+	TSharedPtr<FCirrovaModuleGraphCompiler>& OutCompiler,
 	FString& OutError,
 	const bool bRebuild,
 	const bool bLogDiagnostics
@@ -4430,6 +4113,7 @@ bool UCirrovaVehicleComponent::BuildRuntime(
 	OutError.Reset();
 	if (ActiveWheelConfigs.IsEmpty()) { OutError = TEXT("未配置车轮"); return false; }
 	if (GearRatios.IsEmpty()) { OutError = TEXT("未配置变速箱传动比"); return false; }
+	if (!AcceptedModuleGraph) { OutError = TEXT("未设置模块图"); return false; }
 
 	// 活跃轮集（WheelEnabled 缺省或越界视为启用）。
 	TArray<int32> ActiveWheelIndices;
@@ -4445,15 +4129,7 @@ bool UCirrovaVehicleComponent::BuildRuntime(
 		return false;
 	}
 
-	auto Assembly = MakeShared<FCirrovaModuleAssembly>();
-	if (!Assembly->GetBase())
-	{
-		OutError = TEXT("仿真器创建失败");
-		return false;
-	}
-	Assembly->SetInitialRevision(PlanRevisionBase + 1);
-	CirrovaContainer::FGraph& Graph = Assembly->GetBase()->Graph();
-
+	const uint64 HostCapabilities = CirrovaHostCapability::Default;
 	constexpr float RpmToRadPerSec = 2.0f * static_cast<float>(PI) / 60.0f;
 
 #pragma region 全局运行态
@@ -4512,8 +4188,8 @@ bool UCirrovaVehicleComponent::BuildRuntime(
 	Runtime.TrackedEngineOmega = 0.0f;
 	Runtime.TrackedEngineRPM = 0.0f;
 	Runtime.Tracks.Reset();
-	Runtime.TrackPairLeftRatioPort = CirrovaContainer::FPortId{};
-	Runtime.TrackPairRightRatioPort = CirrovaContainer::FPortId{};
+	Runtime.TrackPairLeftRatioPort = CirrovaSimulation::FPortId{};
+	Runtime.TrackPairRightRatioPort = CirrovaSimulation::FPortId{};
 	Runtime.HookStepIndex = 0;
 	Runtime.HookCommandBuffers.SetNum(ResolvedSettings->StepHooks.Num());
 	for (FCirrovaCommandBuffer& Buffer : Runtime.HookCommandBuffers)
@@ -4542,7 +4218,6 @@ bool UCirrovaVehicleComponent::BuildRuntime(
 	{
 		Buffer.SetBudget(64);
 	}
-	Assembly->SetImplicitIslandSolveEnabled(Runtime.bUseImplicitIslandSolve);
 	Runtime.TirePolicyRejectedCount = 0;
 	Runtime.LastShiftGateEngineRPM = 0.0f;
 	Runtime.bHasLastShiftGateEngineRPM = false;
@@ -4767,227 +4442,14 @@ bool UCirrovaVehicleComponent::BuildRuntime(
 
 #pragma region 拓扑与动力布局
 
-	TArray<int32> PresetActiveIndices;
-	FCirrovaStandardPresetParams PresetParams;
-	if (IsTestPresetConfiguration())
-	{
-		PresetParams = BuildStandardPresetParams(*ResolvedSettings, PresetActiveIndices);
-		if (PresetActiveIndices.Num() != WheelCount)
-		{
-			OutError = TEXT("活跃轮配置不一致");
-			return false;
-		}
-	}
-	if (bTrackedVehicle)
-	{
-		if (PresetParams.Tracks.Num() != 2)
-		{
-			OutError = TEXT("履带载具需要恰好 2 条履带");
-			return false;
-		}
-		Runtime.Tracks.Reset();
-		Runtime.Tracks.Reserve(PresetParams.Tracks.Num());
-		for (int32 TrackIndex = 0; TrackIndex < PresetParams.Tracks.Num(); ++TrackIndex)
-		{
-			const CirrovaTopology::FCirrovaPresetTrack& PresetTrack = PresetParams.Tracks[TrackIndex];
-			FCirrovaTrackRuntime TrackRt;
-			TrackRt.StableId = PresetTrack.StableId;
-			TrackRt.Side = PresetTrack.Side == 0 ? ECirrovaTrackSide::Left : ECirrovaTrackSide::Right;
-			TrackRt.ConfigIndex = TrackIndex;
-			TrackRt.DifferentialRatio = PresetTrack.DifferentialRatio;
-			TrackRt.InertiaKgM2 = PresetTrack.InertiaKgM2;
-			TrackRt.AngularDamping = PresetTrack.AngularDamping;
-			TrackRt.MaxBrakeTorqueNm = PresetTrack.MaxBrakeTorqueNm;
-			TrackRt.DrivenRadiusM = PresetTrack.DrivenRadiusM;
-			TrackRt.ActiveWheelIndices = PresetTrack.ActiveWheelIndices;
-			TrackRt.WheelRatios = PresetTrack.WheelRatios;
-			if (TrackRt.ActiveWheelIndices.IsEmpty())
-			{
-				OutError = FString::Printf(TEXT("履带 %d 没有活跃车轮"), TrackIndex);
-				return false;
-			}
-			Runtime.Tracks.Add(MoveTemp(TrackRt));
-		}
-	}
-
+	const int32 ActiveWheelCount = WheelCount;
+	const UCirrovaModuleGraph& ModuleGraph = *AcceptedModuleGraph;
 	TArray<int32> PresetWheelStableIds;
-	PresetWheelStableIds.SetNum(WheelCount);
-	for (int32 ActiveIndex = 0; ActiveIndex < WheelCount; ++ActiveIndex)
+	PresetWheelStableIds.SetNum(ActiveWheelCount);
+	for (int32 ActiveIndex = 0; ActiveIndex < ActiveWheelCount; ++ActiveIndex)
 	{
 		PresetWheelStableIds[ActiveIndex] = ResolveConfiguredWheelStableId(ActiveWheelIndices[ActiveIndex]);
 	}
-
-	FCirrovaModuleGraphDocument EmptyGraphDocument;
-	EmptyGraphDocument.AssemblyId = 1;
-	const FCirrovaModuleGraphDocument& ModuleDocument = AcceptedModuleGraph.IsSet()
-		? AcceptedModuleGraph.GetValue()
-		: EmptyGraphDocument;
-	TArray<FCirrovaResolvedModuleDefinition> ResolvedDefinitions;
-	FString Error;
-	if (!ResolveModuleDefinitions(ModuleDocument, ResolvedDefinitions, Error))
-	{
-		OutError = Error.StartsWith(TEXT("模块定义解析失败"))
-			? Error
-			: FString::Printf(TEXT("模块定义解析失败：%s"), *Error);
-		return false;
-	}
-
-	const bool bAppendTopologyDiagnostics = !bHasExplicitVehicleTopology && !IsTestPresetConfiguration();
-	FCirrovaVehicleTopologySpec TopologySpec;
-	if (bHasExplicitVehicleTopology)
-	{
-		TopologySpec = ExplicitVehicleTopology;
-	}
-	else if (IsTestPresetConfiguration())
-	{
-		TopologySpec = CirrovaTopology::GenerateStandardPreset(PresetParams);
-	}
-	else
-	{
-		CirrovaTopologyFromModules::FCirrovaModularTopologyInput TopologyInput;
-		TopologyInput.Document = &ModuleDocument;
-		TopologyInput.ResolvedDefinitions = &ResolvedDefinitions;
-		FCirrovaVehicleTopologySpec GeneratedSpec;
-		TArray<FCirrovaTopologyDiagnostic> GeneratedDiagnostics;
-		if (!CirrovaTopologyFromModules::BuildTopologySpec(TopologyInput, GeneratedSpec, GeneratedDiagnostics))
-		{
-			TopologyDiagnostics = MoveTemp(GeneratedDiagnostics);
-			OutError.Reset();
-			for (const FCirrovaTopologyDiagnostic& Diagnostic : TopologyDiagnostics)
-			{
-				if (Diagnostic.IsError())
-				{
-					OutError = Diagnostic.Message;
-					break;
-				}
-			}
-			if (OutError.IsEmpty()) { OutError = TEXT("模块化拓扑编译失败"); }
-			return false;
-		}
-		TopologySpec = MoveTemp(GeneratedSpec);
-		TopologyDiagnostics = MoveTemp(GeneratedDiagnostics);
-	}
-	if (bHasExplicitVehicleTopology && TopologySpec.bTracked != bTrackedVehicle)
-	{
-		OutError = TEXT("显式拓扑的履带标志与组件配置不一致");
-		return false;
-	}
-
-	FCirrovaCompiledTopology Compiled;
-	const uint64 HostCapabilities = FCirrovaModuleRegistry::Get().GetHostCapabilities();
-	// BuildRuntime 的模块装配随后会在同一图上完整编译；此处不重复编译以保持构建耗时与旧路径一致。
-	if (!CirrovaTopology::CompileTopology(TopologySpec, Graph, HostCapabilities, Compiled, false) || !Compiled.bSuccess)
-	{
-		if (bAppendTopologyDiagnostics)
-		{
-			TopologyDiagnostics.Append(Compiled.Diagnostics);
-		}
-		else
-		{
-			TopologyDiagnostics = Compiled.Diagnostics;
-		}
-		const FCirrovaTopologyDiagnostic* FirstError = Compiled.FirstError();
-		OutError = FirstError && !FirstError->Message.IsEmpty()
-			? FString::Printf(TEXT("拓扑编译失败：%s"), *FirstError->Message)
-			: FString(TEXT("拓扑编译失败"));
-		return false;
-	}
-	if (bAppendTopologyDiagnostics)
-	{
-		TopologyDiagnostics.Append(Compiled.Diagnostics);
-	}
-	else
-	{
-		TopologyDiagnostics = Compiled.Diagnostics;
-	}
-	Assembly->SetTopologyPorts(Compiled.PortIds);
-
-	Runtime.ThrottleSignalPort = Compiled.Port(FName(TEXT("Cockpit")), FName(TEXT("throttle")));
-	Runtime.GearSignalPort = Compiled.Port(FName(TEXT("Cockpit")), FName(TEXT("gear")));
-	Runtime.ClutchEngagePort = Compiled.Port(FName(TEXT("Clutch")), FName(TEXT("engage")));
-	Runtime.EngineShaftPort = Compiled.PrimaryTachometerPort;
-	Runtime.PowerSources.Reset();
-	Runtime.ThrottleSignalPorts.Reset();
-	for (int32 SourceIndex = 0; SourceIndex < Compiled.PowerSourceNodes.Num(); ++SourceIndex)
-	{
-		const FName NodeName = Compiled.PowerSourceNodes[SourceIndex];
-		bool bMotorSource = false;
-		FName ControlChannel = NAME_None;
-		FName EnableChannel = NAME_None;
-		for (const CirrovaTopology::FCirrovaNodeSpec& NodeSpec : TopologySpec.Nodes)
-		{
-			if (NodeSpec.StableId == NodeName)
-			{
-				bMotorSource = NodeSpec.Kind == CirrovaTopology::ENodeKind::Motor;
-				ControlChannel = NodeSpec.ControlChannel;
-				EnableChannel = NodeSpec.EnableChannel;
-				break;
-			}
-		}
-		FCirrovaPowerSourceRuntime Source;
-		Source.NodeStableId = NodeName;
-		Source.Role = Compiled.PowerSourceRoles.IsValidIndex(SourceIndex)
-			? Compiled.PowerSourceRoles[SourceIndex]
-			: NAME_None;
-		Source.bMotor = bMotorSource;
-		Source.ShaftPort = Compiled.Port(NodeName, FName(TEXT("shaft")));
-		Source.ThrottlePort = Compiled.Port(NodeName, FName(TEXT("throttle")));
-		Source.ThrottleChannel = ControlChannel;
-		Source.EnableChannel = EnableChannel;
-		if (Source.ThrottlePort.IsValid()) { Runtime.ThrottleSignalPorts.Add(Source.ThrottlePort); }
-		Runtime.PowerSources.Add(Source);
-	}
-	Runtime.bPerPowerSourceThrottle = Runtime.PowerSources.ContainsByPredicate([](const FCirrovaPowerSourceRuntime& Source)
-	{
-		return !Source.ThrottleChannel.IsNone() && Source.ThrottleChannel != CirrovaInput::Throttle();
-	});
-	Runtime.bDrivetrainTorqueInjectionEnabled = Compiled.bHasGearbox;
-	// 全局油门写入各动力源输入；驾驶舱油门端口存在时一并写入。
-	if (!Runtime.bPerPowerSourceThrottle && Runtime.ThrottleSignalPort.IsValid()
-		&& !Runtime.ThrottleSignalPorts.Contains(Runtime.ThrottleSignalPort))
-	{
-		Runtime.ThrottleSignalPorts.Add(Runtime.ThrottleSignalPort);
-	}
-
-	Runtime.DrivenWheels.Init(false, WheelCount);
-	for (int32 ActiveIndex = 0; ActiveIndex < WheelCount; ++ActiveIndex)
-	{
-		const FName WheelNodeName(*FString::Printf(TEXT("Wheel.%d"), PresetWheelStableIds[ActiveIndex]));
-		Runtime.DrivenWheels[ActiveIndex] = Compiled.DrivenWheelNodes.Contains(WheelNodeName);
-	}
-	if (!bTrackedVehicle)
-	{
-		for (int32 ActiveIndex = 0; ActiveIndex < WheelCount; ++ActiveIndex)
-		{
-			const FName KnuckleNodeName(*FString::Printf(TEXT("Knuckle.%d"), PresetWheelStableIds[ActiveIndex]));
-			Runtime.SteeringSignalPorts[ActiveIndex] = Compiled.Port(KnuckleNodeName, FName(TEXT("steering")));
-			Runtime.BrakeSignalPorts[ActiveIndex] = Compiled.Port(KnuckleNodeName, FName(TEXT("brake")));
-		}
-	}
-	if (bTrackedVehicle)
-	{
-		Runtime.TrackPairLeftRatioPort = Compiled.Port(FName(TEXT("TrackPair")), FName(TEXT("left_ratio")));
-		Runtime.TrackPairRightRatioPort = Compiled.Port(FName(TEXT("TrackPair")), FName(TEXT("right_ratio")));
-		for (FCirrovaTrackRuntime& Track : Runtime.Tracks)
-		{
-			const FName TrackNodeName(*FString::Printf(TEXT("Track.%d"), Track.StableId));
-			Track.DrivePort = Compiled.Port(TrackNodeName, FName(TEXT("drive")));
-			Track.BrakePort = Compiled.Port(TrackNodeName, FName(TEXT("brake")));
-			Track.WheelPorts.Reset();
-			for (int32 WheelPortIndex = 0; WheelPortIndex < Track.ActiveWheelIndices.Num(); ++WheelPortIndex)
-			{
-				const FName WheelPortName(*FString::Printf(TEXT("wheel%d"), WheelPortIndex));
-				Track.WheelPorts.Add(Compiled.Port(TrackNodeName, WheelPortName));
-			}
-			if (!Track.DrivePort.IsValid() || !Track.BrakePort.IsValid()
-				|| Track.WheelPorts.Num() != Track.ActiveWheelIndices.Num())
-			{
-				OutError = FString::Printf(TEXT("履带 %d 端口读取失败"), Track.StableId);
-				return false;
-			}
-		}
-	}
-
 	const uint64 PlannedWheelLayoutId = FCirrovaRoleBindingResolver::ComputeWheelLayoutId(
 		PresetWheelStableIds,
 		ActiveWheelIndices
@@ -4995,70 +4457,185 @@ bool UCirrovaVehicleComponent::BuildRuntime(
 
 	RebuildEffectiveBehaviorTemplates();
 
-	FCirrovaGtPlan BaseGtPlan;
-	BaseGtPlan.LayoutId = PlannedWheelLayoutId;
-	BaseGtPlan.Observations = Compiled.Observations;
-	BaseGtPlan.Outputs = Compiled.Outputs;
-	BaseGtPlan.Presentation = BuildGtPresentationEntries();
-	BaseGtPlan.Behaviors = BuildGameplayBehaviorSlots();
-	Assembly->SetBaseTopologyPlan(BaseGtPlan, Compiled.PtSampleBindings);
-
-	TArray<CirrovaContainer::FNodeId> SuspensionNodes;
-	TArray<CirrovaContainer::FNodeId> KnuckleNodes;
-	TArray<CirrovaContainer::FNodeId> WheelNodes;
-	SuspensionNodes.Reserve(WheelCount);
-	KnuckleNodes.Reserve(WheelCount);
-	WheelNodes.Reserve(WheelCount);
-	for (int32 ActiveIndex = 0; ActiveIndex < WheelCount; ++ActiveIndex)
+	auto Compiler = MakeShared<FCirrovaModuleGraphCompiler>();
+	Compiler->SetHostCapabilities(HostCapabilities);
+	Compiler->SetInitialRevision(PlanRevisionBase + 1);
+	Compiler->SetLayoutId(PlannedWheelLayoutId);
+	Compiler->SetImplicitIslandSolveEnabled(Runtime.bUseImplicitIslandSolve);
+	Compiler->SetPresentation(BuildGtPresentationEntries());
+	Compiler->SetBaseBehaviorSlots(BuildGameplayBehaviorSlots());
+	Compiler->SetInputContract(ActiveInputContract);
+	FString CompileError;
+	if (!Compiler->Compile(ModuleGraph, ActiveInputContract, !bRebuild, CompileError))
 	{
-		const FName SuspensionName(*FString::Printf(TEXT("Suspension.%d"), PresetWheelStableIds[ActiveIndex]));
-		const FName KnuckleName(*FString::Printf(TEXT("Knuckle.%d"), PresetWheelStableIds[ActiveIndex]));
-		const FName WheelName(*FString::Printf(TEXT("Wheel.%d"), PresetWheelStableIds[ActiveIndex]));
-		const CirrovaContainer::FNodeId SuspensionNode = Compiled.Node(SuspensionName);
-		const CirrovaContainer::FNodeId KnuckleNode = Compiled.Node(KnuckleName);
-		const CirrovaContainer::FNodeId WheelNode = Compiled.Node(WheelName);
-		if (!SuspensionNode.IsValid() || !KnuckleNode.IsValid() || !WheelNode.IsValid())
-		{
-			OutError = FString::Printf(TEXT("车轮 %d 的空间节点缺失"), PresetWheelStableIds[ActiveIndex]);
-			return false;
-		}
-		SuspensionNodes.Add(SuspensionNode);
-		KnuckleNodes.Add(KnuckleNode);
-		WheelNodes.Add(WheelNode);
-	}
-
-	Runtime.RotationStatePorts.Reset();
-	for (const CirrovaTopology::FCirrovaRotationAliasSpec& Alias : Compiled.RotationAliases)
-	{
-		const CirrovaContainer::FPortId AliasPort = Compiled.Port(Alias.Node, Alias.Port);
-		if (!AliasPort.IsValid()) { continue; }
-		FCirrovaRotationStatePort Binding;
-		Binding.StableKey = Alias.StableKey;
-		Binding.Port = AliasPort;
-		Runtime.RotationStatePorts.Add(MoveTemp(Binding));
-	}
-
-#pragma endregion
-
-	const bool bStartup = !bRebuild;
-	const bool bAccepted = Assembly->Submit(ModuleDocument, ResolvedDefinitions, bStartup, Error);
-	if (!bAccepted)
-	{
-		OutError = FString::Printf(TEXT("模块装配失败：%s"), *Error);
+		OutError = CompileError.IsEmpty() ? FString(TEXT("模块图编译失败")) : CompileError;
 		return false;
 	}
-	Runtime.Graph = Assembly->GetPlan();
-	if (!Runtime.Graph || !Runtime.Graph->Simulator)
+	const TSharedPtr<FCirrovaModulePlan, ESPMode::ThreadSafe>& Plan = Compiler->GetPlan();
+	if (!Plan || !Plan->Simulator)
 	{
 		OutError = TEXT("编译计划无效");
 		return false;
 	}
+	Runtime.Graph = Plan;
 	Runtime.Graph->Simulator->SetImplicitIslandSolveEnabled(Runtime.bUseImplicitIslandSolve);
-	Runtime.AppliedRevision = Runtime.Graph->Revision;
-	Runtime.AppliedTriggerLevels.Init(0.0f, Runtime.Graph->TriggerSourcePorts.Num());
-	Runtime.CommandBuffer.Reserve(Runtime.Graph->Effectors.Num());
-	if (!ReadSpatialLinks(Runtime, SuspensionNodes, KnuckleNodes, WheelNodes, ActiveWheelIndices)
-		|| Runtime.Wheels.Num() != WheelCount)
+	const CirrovaSimulation::FSimulator& Simulator = *Plan->Simulator;
+	const CirrovaSimulation::FTopology& Topology = Simulator.Topology();
+
+	Runtime.ThrottleSignalPort = CirrovaSimulation::FPortId{};
+	Runtime.GearSignalPort = CirrovaSimulation::FPortId{};
+	Runtime.ClutchEngagePort = CirrovaSimulation::FPortId{};
+	Runtime.EngineShaftPort = CirrovaSimulation::FPortId{};
+	if (const FCirrovaGraphModule* Cockpit = FindEnabledGraphModuleByType(ModuleGraph, FName(TEXT("CockpitInput"))))
+	{
+		Runtime.ThrottleSignalPort = ResolveSignalWritePort(
+			Simulator, FindModulePort(Topology, ModuleGraph, Cockpit->StableId, FName(TEXT("throttle"))));
+	}
+	if (const FCirrovaGraphModule* Gearbox = FindEnabledGraphModuleByType(ModuleGraph, FName(TEXT("Gearbox"))))
+	{
+		Runtime.GearSignalPort = ResolveSignalWritePort(
+			Simulator, FindModulePort(Topology, ModuleGraph, Gearbox->StableId, FName(TEXT("gear"))));
+	}
+	if (const FCirrovaGraphModule* Clutch = FindEnabledGraphModuleByType(ModuleGraph, FName(TEXT("Clutch"))))
+	{
+		Runtime.ClutchEngagePort = ResolveSignalWritePort(
+			Simulator, FindModulePort(Topology, ModuleGraph, Clutch->StableId, FName(TEXT("engage"))));
+	}
+
+	Runtime.PowerSources.Reset();
+	Runtime.ThrottleSignalPorts.Reset();
+	int32 PrimaryPowerIndex = INDEX_NONE;
+	int64 PrimaryPowerStableId = 0;
+	for (const FCirrovaGraphModule& GraphModule : ModuleGraph.Modules)
+	{
+		if (!GraphModule.bEnabled || !GraphModule.Module) { continue; }
+		const FName TypeId = GraphModule.Module->TypeId;
+		if (TypeId != FName(TEXT("Engine")) && TypeId != FName(TEXT("Motor"))) { continue; }
+		FCirrovaPowerSourceRuntime Source;
+		Source.NodeStableId = FName(*FString::Printf(TEXT("%s.%lld"), *TypeId.ToString(), GraphModule.StableId));
+		Source.Role = Runtime.PowerSources.IsEmpty()
+			? FName(TEXT("PowerSource"))
+			: FName(*FString::Printf(TEXT("PowerSource.%lld"), GraphModule.StableId));
+		Source.bMotor = TypeId == FName(TEXT("Motor"));
+		Source.ShaftPort = FindModulePort(Topology, ModuleGraph, GraphModule.StableId, FName(TEXT("shaft")));
+		Source.ThrottlePort = ResolveSignalWritePort(
+			Simulator, FindModulePort(Topology, ModuleGraph, GraphModule.StableId, FName(TEXT("throttle"))));
+		Source.ThrottleChannel = FindSourceChannelForTarget(ModuleGraph, GraphModule.StableId, FName(TEXT("throttle")));
+		Source.EnableChannel = FName(TEXT("EngineEnabled"));
+		const int32 SourceIndex = Runtime.PowerSources.Num();
+		if (Source.ThrottlePort.IsValid()) { Runtime.ThrottleSignalPorts.Add(Source.ThrottlePort); }
+		Runtime.PowerSources.Add(Source);
+		if (PrimaryPowerIndex == INDEX_NONE || GraphModule.StableId < PrimaryPowerStableId)
+		{
+			PrimaryPowerIndex = SourceIndex;
+			PrimaryPowerStableId = GraphModule.StableId;
+		}
+	}
+	if (Runtime.PowerSources.IsValidIndex(PrimaryPowerIndex))
+	{
+		Runtime.EngineShaftPort = Runtime.PowerSources[PrimaryPowerIndex].ShaftPort;
+	}
+	Runtime.bPerPowerSourceThrottle = Runtime.PowerSources.ContainsByPredicate(
+		[](const FCirrovaPowerSourceRuntime& Source)
+		{
+			return !Source.ThrottleChannel.IsNone() && Source.ThrottleChannel != CirrovaInput::Throttle();
+		});
+	Runtime.bDrivetrainTorqueInjectionEnabled =
+		FindEnabledGraphModuleByType(ModuleGraph, FName(TEXT("Gearbox"))) != nullptr;
+	if (!Runtime.bPerPowerSourceThrottle
+		&& Runtime.ThrottleSignalPort.IsValid()
+		&& !Runtime.ThrottleSignalPorts.Contains(Runtime.ThrottleSignalPort))
+	{
+		Runtime.ThrottleSignalPorts.Add(Runtime.ThrottleSignalPort);
+	}
+
+	Runtime.DrivenWheels.Init(false, ActiveWheelCount);
+	for (int32 ActiveIndex = 0; ActiveIndex < ActiveWheelCount; ++ActiveIndex)
+	{
+		const int32 WheelModuleStableId = ResolveWheelModuleStableId(ActiveWheelIndices[ActiveIndex], ActiveIndex);
+		Runtime.DrivenWheels[ActiveIndex] = IsShaftDrivenPort(ModuleGraph, WheelModuleStableId, FName(TEXT("shaft")));
+	}
+
+	Runtime.RotationStatePorts.Reset();
+	const auto AddRotationStatePort = [&Runtime, &Topology, &ModuleGraph](
+		const int64 StableId,
+		const FName PortName,
+		const FString& StableKey)
+	{
+		const CirrovaSimulation::FPortId Port = FindModulePort(Topology, ModuleGraph, StableId, PortName);
+		if (!Port.IsValid()) { return; }
+		FCirrovaRotationStatePort Binding;
+		Binding.StableKey = StableKey;
+		Binding.Port = Port;
+		Runtime.RotationStatePorts.Add(MoveTemp(Binding));
+	};
+	for (int32 ActiveIndex = 0; ActiveIndex < ActiveWheelCount; ++ActiveIndex)
+	{
+		const int32 ConfigIndex = ActiveWheelIndices[ActiveIndex];
+		const int32 LogicalWheelId = ResolveConfiguredWheelStableId(ConfigIndex);
+		const int32 WheelModuleStableId = ResolveWheelModuleStableId(ConfigIndex, ActiveIndex);
+		AddRotationStatePort(
+			WheelModuleStableId,
+			FName(TEXT("shaft")),
+			FString::Printf(TEXT("Wheel.%d.Shaft"), LogicalWheelId));
+	}
+	TSet<FName> NamedChainTypes;
+	for (const FCirrovaGraphModule& GraphModule : ModuleGraph.Modules)
+	{
+		if (!GraphModule.bEnabled || !GraphModule.Module) { continue; }
+		const FName TypeId = GraphModule.Module->TypeId;
+		if (TypeId == FName(TEXT("Engine")) || TypeId == FName(TEXT("Motor")))
+		{
+			const FString TypeText = TypeId.ToString();
+			const bool bPrimary = GraphModule.StableId == PrimaryPowerStableId;
+			const FString Key = bPrimary
+				? FString::Printf(TEXT("%s.Main.Shaft"), *TypeText)
+				: FString::Printf(TEXT("%s.%lld.Shaft"), *TypeText, GraphModule.StableId);
+			AddRotationStatePort(GraphModule.StableId, FName(TEXT("shaft")), Key);
+		}
+		else if (TypeId == FName(TEXT("Gearbox")) || TypeId == FName(TEXT("Clutch")))
+		{
+			const FString TypeText = TypeId.ToString();
+			const FString Prefix = NamedChainTypes.Contains(TypeId)
+				? FString::Printf(TEXT("%s.%lld"), *TypeText, GraphModule.StableId)
+				: TypeText;
+			NamedChainTypes.Add(TypeId);
+			AddRotationStatePort(GraphModule.StableId, FName(TEXT("in")), Prefix + TEXT(".Input"));
+			AddRotationStatePort(GraphModule.StableId, FName(TEXT("out")), Prefix + TEXT(".Output"));
+		}
+		else if (TypeId == FName(TEXT("PtoTap")) || TypeId == FName(TEXT("Driveshaft")))
+		{
+			const FString TypeText = TypeId.ToString();
+			const FString Prefix = NamedChainTypes.Contains(TypeId)
+				? FString::Printf(TEXT("%s.%lld"), *TypeText, GraphModule.StableId)
+				: FString(TEXT("Pto"));
+			NamedChainTypes.Add(TypeId);
+			AddRotationStatePort(GraphModule.StableId, FName(TEXT("in")), Prefix + TEXT(".Input"));
+			AddRotationStatePort(GraphModule.StableId, FName(TEXT("out0")), Prefix + TEXT(".Output"));
+		}
+		else if (TypeId == FName(TEXT("Axle")) || TypeId == FName(TEXT("Differential")))
+		{
+			const FString TypeText = TypeId.ToString();
+			const FString Prefix = FString::Printf(TEXT("%s.%lld"), *TypeText, GraphModule.StableId);
+			AddRotationStatePort(GraphModule.StableId, FName(TEXT("in")), Prefix + TEXT(".Input"));
+			for (const FCirrovaModulePortDecl& Port : GraphModule.Module->Ports)
+			{
+				if (Port.Name.ToString().StartsWith(TEXT("out")))
+				{
+					AddRotationStatePort(GraphModule.StableId, Port.Name, FString::Printf(TEXT("%s.%s"), *Prefix, *Port.Name.ToString()));
+				}
+			}
+		}
+	}
+
+	Runtime.Tracks.Reset();
+	Runtime.TrackPairLeftRatioPort = CirrovaSimulation::FPortId{};
+	Runtime.TrackPairRightRatioPort = CirrovaSimulation::FPortId{};
+
+	Runtime.AppliedRevision = Plan->Revision;
+	Runtime.AppliedTriggerLevels.Init(0.0f, Plan->TriggerSourcePorts.Num());
+	Runtime.CommandBuffer.Reserve(Plan->Effectors.Num());
+	if (!ReadSpatialLinks(Runtime, ActiveWheelIndices) || Runtime.Wheels.Num() != ActiveWheelCount)
 	{
 		OutError = TEXT("空间装配读取失败");
 		return false;
@@ -5080,6 +4657,71 @@ bool UCirrovaVehicleComponent::BuildRuntime(
 	}
 	if (Runtime.bTrackedVehicle)
 	{
+		Runtime.Tracks.Reset();
+		if (Tracks.Num() != 2)
+		{
+			OutError = TEXT("履带载具需要恰好 2 条履带。");
+			return false;
+		}
+		const CirrovaSimulation::FTopology& TrackTopology = Simulator.Topology();
+		Runtime.TrackPairLeftRatioPort = CirrovaSimulation::FPortId{};
+		Runtime.TrackPairRightRatioPort = CirrovaSimulation::FPortId{};
+		if (const FCirrovaGraphModule* PairNode = FindEnabledGraphModuleByType(ModuleGraph, FName(TEXT("TrackPair"))))
+		{
+			Runtime.TrackPairLeftRatioPort = FindModulePort(TrackTopology, ModuleGraph, PairNode->StableId, FName(TEXT("left_ratio")));
+			Runtime.TrackPairRightRatioPort = FindModulePort(TrackTopology, ModuleGraph, PairNode->StableId, FName(TEXT("right_ratio")));
+		}
+		for (int32 TrackIndex = 0; TrackIndex < Tracks.Num(); ++TrackIndex)
+		{
+			const FCirrovaTrackConfig& TrackConfig = Tracks[TrackIndex];
+			FCirrovaTrackRuntime TrackRt;
+			TrackRt.StableId = TrackConfig.StableId >= 0 ? TrackConfig.StableId : TrackIndex;
+			TrackRt.Side = TrackConfig.TrackSide;
+			TrackRt.ConfigIndex = TrackIndex;
+			TrackRt.DifferentialRatio = TrackConfig.DifferentialRatio;
+			TrackRt.InertiaKgM2 = TrackConfig.InertiaKgM2;
+			TrackRt.AngularDamping = TrackConfig.AngularDamping;
+			TrackRt.MaxBrakeTorqueNm = TrackConfig.MaxBrakeTorqueNm;
+			const int32 DrivenConfigIndex = TrackConfig.DrivenWheelIndex >= 0
+				? TrackConfig.DrivenWheelIndex
+				: (TrackConfig.WheelIndices.Num() > 0 ? TrackConfig.WheelIndices[0] : INDEX_NONE);
+			const float DrivenRadiusM = ActiveWheelConfigs.IsValidIndex(DrivenConfigIndex)
+				&& FMath::IsFinite(ActiveWheelConfigs[DrivenConfigIndex].Radius)
+				&& ActiveWheelConfigs[DrivenConfigIndex].Radius > 0.0f
+				? ActiveWheelConfigs[DrivenConfigIndex].Radius * 0.01f : 0.35f;
+			TrackRt.DrivenRadiusM = DrivenRadiusM;
+			for (const int32 ConfigIndex : TrackConfig.WheelIndices)
+			{
+				const int32 ActiveIndex = ActiveWheelIndices.IndexOfByKey(ConfigIndex);
+				if (ActiveIndex == INDEX_NONE) { continue; }
+				TrackRt.ActiveWheelIndices.Add(ActiveIndex);
+				const float WheelRadiusM = ActiveWheelConfigs.IsValidIndex(ConfigIndex)
+					? ActiveWheelConfigs[ConfigIndex].Radius * 0.01f : 0.0f;
+				const float Ratio = FMath::IsFinite(WheelRadiusM) && WheelRadiusM > 0.0f
+					? DrivenRadiusM / WheelRadiusM : 1.0f;
+				TrackRt.WheelRatios.Add(FMath::IsFinite(Ratio) && Ratio > 0.0f ? Ratio : 1.0f);
+			}
+			if (TrackRt.ActiveWheelIndices.IsEmpty())
+			{
+				OutError = FString::Printf(TEXT("履带 %d 没有活跃车轮。"), TrackIndex);
+				return false;
+			}
+			const int32 TrackModuleStableId = ResolveTrackModuleStableId(TrackIndex);
+			TrackRt.DrivePort = FindModulePort(TrackTopology, ModuleGraph, TrackModuleStableId, FName(TEXT("drive")));
+			TrackRt.BrakePort = FindModulePort(TrackTopology, ModuleGraph, TrackModuleStableId, FName(TEXT("brake")));
+			for (int32 LocalIndex = 0; LocalIndex < TrackRt.ActiveWheelIndices.Num(); ++LocalIndex)
+			{
+				const FName WheelPortName(*FString::Printf(TEXT("wheel%d"), LocalIndex));
+				TrackRt.WheelPorts.Add(FindModulePort(TrackTopology, ModuleGraph, TrackModuleStableId, WheelPortName));
+			}
+			if (!TrackRt.DrivePort.IsValid() || !TrackRt.BrakePort.IsValid()
+				|| TrackRt.WheelPorts.Num() != TrackRt.ActiveWheelIndices.Num())
+			{
+				OutError = FString::Printf(TEXT("履带 %d 端口读取失败。"), TrackRt.StableId);
+				return false;
+			}
+			Runtime.Tracks.Add(MoveTemp(TrackRt));
+		}
 		for (int32 TrackIndex = 0; TrackIndex < Runtime.Tracks.Num(); ++TrackIndex)
 		{
 			FCirrovaTrackRuntime& Track = Runtime.Tracks[TrackIndex];
@@ -5089,11 +4731,10 @@ bool UCirrovaVehicleComponent::BuildRuntime(
 				if (!Runtime.Wheels.IsValidIndex(ActiveIndex)) { continue; }
 				FCirrovaWheelRuntime& Wheel = Runtime.Wheels[ActiveIndex];
 				Wheel.TrackRuntimeIndex = TrackIndex;
-				Wheel.TrackGroupRatio = Track.WheelRatios.IsValidIndex(LocalIndex)
-					? Track.WheelRatios[LocalIndex]
-					: 1.0f;
+				Wheel.TrackGroupRatio = Track.WheelRatios.IsValidIndex(LocalIndex) ? Track.WheelRatios[LocalIndex] : 1.0f;
 				Wheel.bTrackOwnsBrake = LocalIndex == 0;
 				Wheel.bSteerable = false;
+				if (Runtime.DrivenWheels.IsValidIndex(ActiveIndex)) { Runtime.DrivenWheels[ActiveIndex] = true; }
 			}
 		}
 	}
@@ -5108,7 +4749,7 @@ bool UCirrovaVehicleComponent::BuildRuntime(
 	}
 	Runtime.NetworkLayoutHash = 0;
 	BuildAntiRollBars(Runtime, ActiveWheelIndices);
-	OutAssembly = MoveTemp(Assembly);
+	OutCompiler = MoveTemp(Compiler);
 
 	if (bLogDiagnostics)
 	{
@@ -5123,7 +4764,7 @@ bool UCirrovaVehicleComponent::BuildRuntime(
 			bEnableAerodynamics ? TEXT("启用") : TEXT("关闭"),
 			bUseMotor ? TEXT("电动机") : TEXT("内燃机"),
 			TransmissionType == ECirrovaTransmissionType::Automatic ? TEXT("自动") : TEXT("手动"),
-			WheelCount
+			ActiveWheelCount
 		);
 	}
 	return true;
@@ -5133,134 +4774,51 @@ bool UCirrovaVehicleComponent::BuildRuntime(
 
 bool UCirrovaVehicleComponent::ReadSpatialLinks(
 	FCirrovaVehicleRuntime& Runtime,
-	const TArray<CirrovaContainer::FNodeId>& SuspensionNodes,
-	const TArray<CirrovaContainer::FNodeId>& KnuckleNodes,
-	const TArray<CirrovaContainer::FNodeId>& WheelNodes,
 	const TArray<int32>& ActiveWheelIndices
 )
 {
-	if (ActiveWheelIndices.Num() != WheelNodes.Num())
+	if (!Runtime.Graph || !Runtime.Graph->Simulator || !AcceptedModuleGraph)
 	{
-		UE_LOG(LogCirrova, Error, TEXT("Cirrova 载具组件：活跃车轮数量与拓扑车轮节点数量不一致。"));
 		return false;
 	}
-
-	Runtime.Wheels.SetNum(WheelNodes.Num());
-
-	TArray<bool> SuspensionSeen;
-	TArray<bool> KnuckleSeen;
-	TArray<bool> WheelSeen;
-	SuspensionSeen.Init(false, WheelNodes.Num());
-	KnuckleSeen.Init(false, WheelNodes.Num());
-	WheelSeen.Init(false, WheelNodes.Num());
-
-	if (!Runtime.Graph || !Runtime.Graph->Simulator) { return false; }
-	for (const CirrovaContainer::FSpatialLink& Link : Runtime.Graph->Simulator->Compiled().SpatialLinks())
+	const CirrovaSimulation::FSimulator& Simulator = *Runtime.Graph->Simulator;
+	const CirrovaSimulation::FTopology& Topology = Simulator.Topology();
+	const UCirrovaModuleGraph& ModuleGraph = *AcceptedModuleGraph;
+	const int32 WheelCount = ActiveWheelIndices.Num();
+	if (WheelCount == 0)
 	{
-		int32 WheelIndex = SuspensionNodes.IndexOfByKey(Link.Child);
-		if (WheelIndex != INDEX_NONE)
-		{
-			if (!ActiveWheelIndices.IsValidIndex(WheelIndex)
-				|| !ActiveWheelConfigs.IsValidIndex(ActiveWheelIndices[WheelIndex]))
-			{
-				return false;
-			}
-			const FCirrovaWheelConfig& Config = ActiveWheelConfigs[ActiveWheelIndices[WheelIndex]];
-			FCirrovaWheelRuntime& Wheel = Runtime.Wheels[WheelIndex];
-			const FTransform Pose = CorePoseToUE(Link.PoseInRoot);
-			const FVector PoseTranslation = Pose.GetTranslation();
-			if (!FMath::IsFinite(PoseTranslation.X) || !FMath::IsFinite(PoseTranslation.Y)
-				|| !FMath::IsFinite(PoseTranslation.Z))
-			{
-				UE_LOG(LogCirrova, Error, TEXT("Cirrova 载具组件：车轮 %d 的悬挂挂点位姿无效。"), WheelIndex);
-				return false;
-			}
-			const FCirrovaResolvedWheelSettings* ResolvedWheel = Runtime.ResolvedSettings.IsValid()
-				? FindResolvedWheelSettingsByConfigIndex(*Runtime.ResolvedSettings, ActiveWheelIndices[WheelIndex])
-				: nullptr;
-			Wheel.SuspensionStiffness = ResolvedWheel ? ResolvedWheel->BaseStiffnessNPerM : Link.Joint.Stiffness;
-			Wheel.SuspensionDamping = ResolvedWheel ? ResolvedWheel->BaseDampingNsPerM : Link.Joint.Damping;
-			Wheel.CompressionDamping = Config.CompressionDamping;
-			Wheel.ReboundDamping = Config.ReboundDamping;
-			Wheel.SuspensionPreload = FMath::Max(Config.SuspensionPreload, 0.0f);
-			Wheel.BumpStopStiffness = FMath::Max(Config.BumpStopStiffness, 0.0f);
-			Wheel.BumpStopStart = FMath::Max(Config.BumpStopStart, 0.0f);
-			if (ResolvedWheel)
-			{
-				Wheel.SpringSettings = ResolvedWheel->SpringSettings;
-				Wheel.bUseGeometryCompensation = ResolvedWheel->bUseGeometryCompensation;
-				Wheel.SuspensionPreloadLengthM = ResolvedWheel->SuspensionPreloadLengthM;
-				Wheel.WheelAngularDamping = ResolvedWheel->WheelAngularDamping;
-				Wheel.bOverrideWheelBasis = ResolvedWheel->bOverrideWheelBasis;
-				Wheel.WheelUpLocal = ResolvedWheel->WheelUpLocal;
-				Wheel.WheelForwardLocal = ResolvedWheel->WheelForwardLocal;
-				Wheel.SteeringAxisLocal = ResolvedWheel->SteeringAxisLocal;
-				Wheel.EffectiveProbeMode = ResolvedWheel->EffectiveProbeMode;
-				Wheel.MaxSlopeAngleDeg = ResolvedWheel->MaxSlopeAngleDeg;
-				Wheel.MaxSlopeCos = ResolvedWheel->MaxSlopeCos;
-				Wheel.ProbeIntervalOverride = ResolvedWheel->ProbeIntervalOverride;
-				Wheel.SuspensionForcePointMode = ResolvedWheel->SuspensionForcePointMode;
-				Wheel.SuspensionForcePointLocalCm = ResolvedWheel->SuspensionForcePointLocalCm;
-				Wheel.EffectiveMassKg = ResolvedWheel->EffectiveMassKg;
-			}
-			Wheel.SuspensionCurve.Reset(Config.SuspensionCurve.Num());
-			for (const FCirrovaSuspensionCurvePoint& Point : Config.SuspensionCurve)
-			{
-				FCirrovaSuspensionCurveRuntimePoint RuntimePoint;
-				RuntimePoint.Compression = Point.Compression;
-				RuntimePoint.StiffnessScale = Point.StiffnessScale;
-				Wheel.SuspensionCurve.Add(RuntimePoint);
-			}
-			Wheel.SuspensionCurve.Sort(
-				[](const FCirrovaSuspensionCurveRuntimePoint& A, const FCirrovaSuspensionCurveRuntimePoint& B)
-				{
-					return A.Compression < B.Compression;
-				}
-			);
-
-			Wheel.RestLength = Link.Joint.RestLength;
-			Wheel.MinLength = Link.Joint.MinLength;
-			Wheel.MaxLength = Link.Joint.MaxLength;
-			Wheel.MountLocation = Pose.GetTranslation();
-			const FVector AxisCore(Link.Joint.Axis[0], Link.Joint.Axis[1], Link.Joint.Axis[2]);
-			Wheel.SuspensionAxis = Pose.GetRotation().RotateVector(AxisCore).GetSafeNormal();
-			if (!FMath::IsFinite(Wheel.SuspensionAxis.X)
-				|| !FMath::IsFinite(Wheel.SuspensionAxis.Y)
-				|| !FMath::IsFinite(Wheel.SuspensionAxis.Z))
-			{
-				UE_LOG(LogCirrova, Error, TEXT("Cirrova 载具组件：车轮 %d 的悬挂轴无效。"), WheelIndex);
-				return false;
-			}
-			if (Wheel.SuspensionAxis.IsNearlyZero()) { Wheel.SuspensionAxis = FVector::UpVector; }
-			SuspensionSeen[WheelIndex] = true;
-			continue;
-		}
-
-		WheelIndex = KnuckleNodes.IndexOfByKey(Link.Child);
-		if (WheelIndex != INDEX_NONE)
-		{
-			FCirrovaWheelRuntime& Wheel = Runtime.Wheels[WheelIndex];
-			const FTransform Pose = CorePoseToUE(Link.PoseInRoot);
-			const FVector AxisCore(Link.Joint.Axis[0], Link.Joint.Axis[1], Link.Joint.Axis[2]);
-			Wheel.SteeringAxis = Pose.GetRotation().RotateVector(AxisCore).GetSafeNormal();
-			if (!FMath::IsFinite(Wheel.SteeringAxis.X)
-				|| !FMath::IsFinite(Wheel.SteeringAxis.Y)
-				|| !FMath::IsFinite(Wheel.SteeringAxis.Z))
-			{
-				UE_LOG(LogCirrova, Error, TEXT("Cirrova 载具组件：车轮 %d 的转向轴无效。"), WheelIndex);
-				return false;
-			}
-			if (Wheel.SteeringAxis.IsNearlyZero()) { Wheel.SteeringAxis = FVector::UpVector; }
-			KnuckleSeen[WheelIndex] = true;
-			continue;
-		}
-
-		WheelIndex = WheelNodes.IndexOfByKey(Link.Child);
-		if (WheelIndex != INDEX_NONE) { WheelSeen[WheelIndex] = true; }
+		return false;
 	}
+	Runtime.Wheels.SetNum(WheelCount);
+
+	TMap<uint64, const CirrovaSimulation::FSpatialLink*> LinkByChild;
+	for (const CirrovaSimulation::FSpatialLink& Link : Simulator.Compiled().SpatialLinks())
+	{
+		LinkByChild.Add(Link.Child.Raw(), &Link);
+	}
+	TMap<uint64, FName> ModuleTypeByNodeStableId;
+	for (const FCirrovaGraphModule& GraphModule : ModuleGraph.Modules)
+	{
+		if (GraphModule.bEnabled && GraphModule.Module)
+		{
+			ModuleTypeByNodeStableId.Add(static_cast<uint64>(GraphModule.StableId), GraphModule.Module->TypeId);
+		}
+	}
+	const auto FindNodeType = [&Topology, &ModuleTypeByNodeStableId](const CirrovaSimulation::FNodeId Node) -> FName
+	{
+		const CirrovaSimulation::FTopologyNode* TopologyNode = Topology.GetNode(Node);
+		if (!TopologyNode) { return NAME_None; }
+		if (const FName* Found = ModuleTypeByNodeStableId.Find(TopologyNode->StableModuleId)) { return *Found; }
+		return NAME_None;
+	};
+	const auto FindLinkToNode = [&LinkByChild](const CirrovaSimulation::FNodeId Node)
+		-> const CirrovaSimulation::FSpatialLink*
+	{
+		const CirrovaSimulation::FSpatialLink* const* Found = LinkByChild.Find(Node.Raw());
+		return Found ? *Found : nullptr;
+	};
 
 	const ECirrovaSteeringGeometryType GlobalSteeringType = SteeringType;
-
 	const auto ToEngineSteeringType = [](const ECirrovaSteeringGeometryType Type) -> CirrovaEngine::ECirrovaSteeringType
 	{
 		switch (Type)
@@ -5271,28 +4829,203 @@ bool UCirrovaVehicleComponent::ReadSpatialLinks(
 		}
 	};
 
-	for (int32 Index = 0; Index < WheelNodes.Num(); ++Index)
+	for (int32 Index = 0; Index < WheelCount; ++Index)
 	{
-		if (!SuspensionSeen[Index] || !KnuckleSeen[Index] || !WheelSeen[Index])
-		{
-			UE_LOG(LogCirrova, Error, TEXT("Cirrova 载具组件：车轮 %d 的空间链不完整，无法读取装配参数。"), Index);
-			return false;
-		}
-		if (!ActiveWheelIndices.IsValidIndex(Index) || !ActiveWheelConfigs.IsValidIndex(ActiveWheelIndices[Index]))
+		if (!ActiveWheelIndices.IsValidIndex(Index)
+			|| !ActiveWheelConfigs.IsValidIndex(ActiveWheelIndices[Index]))
 		{
 			return false;
 		}
 		const int32 ConfigIndex = ActiveWheelIndices[Index];
 		const FCirrovaWheelConfig& Config = ActiveWheelConfigs[ConfigIndex];
 		FCirrovaWheelRuntime& Wheel = Runtime.Wheels[Index];
-		if (!Runtime.Graph || !Runtime.Graph->Simulator) { return false; }
 
-		Wheel.ShaftPort = PortOf(Runtime.Graph->Simulator->Graph(), WheelNodes[Index], 0);
+		const int32 LogicalStableId = ResolveConfiguredWheelStableId(ConfigIndex);
+		const int32 ModuleStableId = ResolveWheelModuleStableId(ConfigIndex, Index);
+		CirrovaSimulation::FNodeId WheelNode = Topology.FindNodeByStableId(static_cast<uint64>(ModuleStableId));
+		const UCirrovaModule* WheelModule = FindModuleInstanceByStableId(ModuleGraph, ModuleStableId);
+		if (!WheelNode.IsValid() || !WheelModule || WheelModule->TypeId != FName(TEXT("Wheel")))
+		{
+			UE_LOG(
+				LogCirrova,
+				Error,
+				TEXT("Cirrova 载具组件：车轮 %d（稳定标识 %d）缺少 Wheel 模块或运行节点。"),
+				Index,
+				LogicalStableId
+			);
+			return false;
+		}
+
+		CirrovaSimulation::FNodeId SuspensionNode;
+		CirrovaSimulation::FNodeId KnuckleNode;
+		if (const CirrovaSimulation::FSpatialLink* WheelLink = FindLinkToNode(WheelNode))
+		{
+			const CirrovaSimulation::FNodeId Parent = WheelLink->Parent;
+			const FName ParentType = FindNodeType(Parent);
+			if (ParentType == FName(TEXT("SteeringKnuckle")))
+			{
+				KnuckleNode = Parent;
+				if (const CirrovaSimulation::FSpatialLink* KnuckleLink = FindLinkToNode(KnuckleNode))
+				{
+					if (FindNodeType(KnuckleLink->Parent) == FName(TEXT("Suspension")))
+					{
+						SuspensionNode = KnuckleLink->Parent;
+					}
+				}
+			}
+			else if (ParentType == FName(TEXT("Suspension")))
+			{
+				SuspensionNode = Parent;
+			}
+		}
+
+		const CirrovaSimulation::FSpatialLink* SuspensionLink =
+			SuspensionNode.IsValid() ? FindLinkToNode(SuspensionNode) : nullptr;
+		const CirrovaSimulation::FSpatialLink* KnuckleLink =
+			KnuckleNode.IsValid() ? FindLinkToNode(KnuckleNode) : nullptr;
+
+		CirrovaSimulation::FNodeId MountNode = WheelNode;
+		if (SuspensionNode.IsValid()) { MountNode = SuspensionNode; }
+		else if (KnuckleNode.IsValid()) { MountNode = KnuckleNode; }
+		const CirrovaSimulation::FTopologyNode* MountTopologyNode = Topology.GetNode(MountNode);
+		if (!MountTopologyNode) { return false; }
+		const FTransform MountPose = CorePoseToUE(MountTopologyNode->LocalTransform);
+		const FVector MountTranslation = MountPose.GetTranslation();
+		if (!FMath::IsFinite(MountTranslation.X) || !FMath::IsFinite(MountTranslation.Y)
+			|| !FMath::IsFinite(MountTranslation.Z))
+		{
+			UE_LOG(LogCirrova, Error, TEXT("Cirrova 载具组件：车轮 %d 的悬挂挂点位姿无效。"), Index);
+			return false;
+		}
+		Wheel.MountLocation = MountTranslation;
+
+		const FCirrovaResolvedWheelSettings* ResolvedWheel = Runtime.ResolvedSettings.IsValid()
+			? FindResolvedWheelSettingsByConfigIndex(*Runtime.ResolvedSettings, ConfigIndex)
+			: nullptr;
+		if (SuspensionLink)
+		{
+			Wheel.SuspensionStiffness = SuspensionLink->Joint.Stiffness;
+			Wheel.SuspensionDamping = SuspensionLink->Joint.Damping;
+			Wheel.RestLength = SuspensionLink->Joint.RestLength;
+			Wheel.MinLength = SuspensionLink->Joint.MinLength;
+			Wheel.MaxLength = SuspensionLink->Joint.MaxLength;
+		}
+		else
+		{
+			Wheel.SuspensionStiffness = Config.SuspensionStiffness;
+			Wheel.SuspensionDamping = Config.SuspensionDamping;
+			Wheel.RestLength = Config.SuspensionRestLength;
+			Wheel.MinLength = Config.SuspensionMinLength;
+			Wheel.MaxLength = Config.SuspensionMaxLength;
+		}
+		if (ResolvedWheel)
+		{
+			Wheel.SuspensionStiffness = ResolvedWheel->BaseStiffnessNPerM;
+			Wheel.SuspensionDamping = ResolvedWheel->BaseDampingNsPerM;
+		}
+		Wheel.CompressionDamping = Config.CompressionDamping;
+		Wheel.ReboundDamping = Config.ReboundDamping;
+		Wheel.SuspensionPreload = FMath::Max(Config.SuspensionPreload, 0.0f);
+		Wheel.BumpStopStiffness = FMath::Max(Config.BumpStopStiffness, 0.0f);
+		Wheel.BumpStopStart = FMath::Max(Config.BumpStopStart, 0.0f);
+		if (ResolvedWheel)
+		{
+			Wheel.SpringSettings = ResolvedWheel->SpringSettings;
+			Wheel.bUseGeometryCompensation = ResolvedWheel->bUseGeometryCompensation;
+			Wheel.SuspensionPreloadLengthM = ResolvedWheel->SuspensionPreloadLengthM;
+			Wheel.WheelAngularDamping = ResolvedWheel->WheelAngularDamping;
+			Wheel.bOverrideWheelBasis = ResolvedWheel->bOverrideWheelBasis;
+			Wheel.WheelUpLocal = ResolvedWheel->WheelUpLocal;
+			Wheel.WheelForwardLocal = ResolvedWheel->WheelForwardLocal;
+			Wheel.SteeringAxisLocal = ResolvedWheel->SteeringAxisLocal;
+			Wheel.EffectiveProbeMode = ResolvedWheel->EffectiveProbeMode;
+			Wheel.MaxSlopeAngleDeg = ResolvedWheel->MaxSlopeAngleDeg;
+			Wheel.MaxSlopeCos = ResolvedWheel->MaxSlopeCos;
+			Wheel.ProbeIntervalOverride = ResolvedWheel->ProbeIntervalOverride;
+			Wheel.SuspensionForcePointMode = ResolvedWheel->SuspensionForcePointMode;
+			Wheel.SuspensionForcePointLocalCm = ResolvedWheel->SuspensionForcePointLocalCm;
+			Wheel.EffectiveMassKg = ResolvedWheel->EffectiveMassKg;
+		}
+		Wheel.SuspensionCurve.Reset(Config.SuspensionCurve.Num());
+		for (const FCirrovaSuspensionCurvePoint& Point : Config.SuspensionCurve)
+		{
+			FCirrovaSuspensionCurveRuntimePoint RuntimePoint;
+			RuntimePoint.Compression = Point.Compression;
+			RuntimePoint.StiffnessScale = Point.StiffnessScale;
+			Wheel.SuspensionCurve.Add(RuntimePoint);
+		}
+		Wheel.SuspensionCurve.Sort(
+			[](const FCirrovaSuspensionCurveRuntimePoint& A, const FCirrovaSuspensionCurveRuntimePoint& B)
+			{
+				return A.Compression < B.Compression;
+			}
+		);
+
+			const FVector DefaultAxisCore(0.0f, 1.0f, 0.0f);
+		const FVector SuspensionAxisLocal = SuspensionLink
+			? CoreDirectionToUE(SuspensionLink->Joint.Axis)
+			: DefaultAxisCore;
+		Wheel.SuspensionAxis = MountPose.GetRotation().RotateVector(SuspensionAxisLocal).GetSafeNormal();
+		if (!FMath::IsFinite(Wheel.SuspensionAxis.X)
+			|| !FMath::IsFinite(Wheel.SuspensionAxis.Y)
+			|| !FMath::IsFinite(Wheel.SuspensionAxis.Z))
+		{
+			UE_LOG(LogCirrova, Error, TEXT("Cirrova 载具组件：车轮 %d 的悬挂轴无效。"), Index);
+			return false;
+		}
+		if (Wheel.SuspensionAxis.IsNearlyZero()) { Wheel.SuspensionAxis = FVector::UpVector; }
+
+		const FVector KnuckleAxisLocal = KnuckleLink
+			? CoreDirectionToUE(KnuckleLink->Joint.Axis)
+			: DefaultAxisCore;
+		FTransform KnucklePose = MountPose;
+		if (KnuckleNode.IsValid())
+		{
+			if (const CirrovaSimulation::FTopologyNode* KnuckleTopologyNode = Topology.GetNode(KnuckleNode))
+			{
+				KnucklePose = CorePoseToUE(KnuckleTopologyNode->LocalTransform);
+			}
+		}
+		Wheel.SteeringAxis = KnucklePose.GetRotation().RotateVector(KnuckleAxisLocal).GetSafeNormal();
+		if (!FMath::IsFinite(Wheel.SteeringAxis.X)
+			|| !FMath::IsFinite(Wheel.SteeringAxis.Y)
+			|| !FMath::IsFinite(Wheel.SteeringAxis.Z))
+		{
+			UE_LOG(LogCirrova, Error, TEXT("Cirrova 载具组件：车轮 %d 的转向轴无效。"), Index);
+			return false;
+		}
+		if (Wheel.SteeringAxis.IsNearlyZero()) { Wheel.SteeringAxis = FVector::UpVector; }
+
+		Wheel.ShaftPort = FindModulePort(Topology, ModuleGraph, ModuleStableId, FName(TEXT("shaft")));
 		if (!Wheel.ShaftPort.IsValid())
 		{
 			UE_LOG(LogCirrova, Error, TEXT("Cirrova 载具组件：车轮 %d 的旋转端口读取失败。"), Index);
 			return false;
 		}
+
+		Runtime.SteeringSignalPorts[Index] = CirrovaSimulation::FPortId{};
+		Runtime.BrakeSignalPorts[Index] = CirrovaSimulation::FPortId{};
+		int64 KnuckleStableId = 0;
+		if (KnuckleNode.IsValid())
+		{
+			if (const CirrovaSimulation::FTopologyNode* KnuckleTopologyNode = Topology.GetNode(KnuckleNode))
+			{
+				KnuckleStableId = static_cast<int64>(KnuckleTopologyNode->StableModuleId);
+				Runtime.SteeringSignalPorts[Index] = ResolveSignalWritePort(
+					Simulator,
+					FindModulePort(Topology, ModuleGraph, KnuckleStableId, FName(TEXT("steering"))));
+				Runtime.BrakeSignalPorts[Index] = ResolveSignalWritePort(
+					Simulator,
+					FindModulePort(Topology, ModuleGraph, KnuckleStableId, FName(TEXT("brake"))));
+			}
+		}
+		if (!Runtime.BrakeSignalPorts[Index].IsValid())
+		{
+			Runtime.BrakeSignalPorts[Index] = ResolveSignalWritePort(
+				Simulator,
+				FindBrakeSignalPortForWheel(Topology, ModuleGraph, ModuleStableId, KnuckleStableId));
+		}
+
 		Wheel.Radius = Config.Radius * 0.01f;
 		Wheel.WheelWidth = Config.WheelWidth;
 		Wheel.bSteerable = Config.bSteerable && !Runtime.bTrackedVehicle;
@@ -5317,7 +5050,7 @@ bool UCirrovaVehicleComponent::ReadSpatialLinks(
 			: Runtime.WheelInertia;
 
 		Wheel.ConfigIndex = ConfigIndex;
-		Wheel.StableId = ResolveConfiguredWheelStableId(ConfigIndex);
+		Wheel.StableId = LogicalStableId;
 		Wheel.ProbeIntervalOverride = Config.Slot.ProbeIntervalOverride;
 		Wheel.SuspensionForcePointMode = Config.Slot.SuspensionForcePointMode;
 		Wheel.SuspensionForcePointLocalCm = Config.Slot.SuspensionForcePointLocalCm;
@@ -5411,7 +5144,6 @@ bool UCirrovaVehicleComponent::ReadSpatialLinks(
 		Wheel.SteeringAngleRad = InitialSteeringRad;
 		Wheel.SteeringTargetRad = InitialSteeringRad;
 
-		// 重建迁移：按 StableId 恢复轮角/转向/ABS 调制；新轮从初始值开始。
 		for (const FCirrovaWheelCarryState& Carry : PendingWheelCarryStates)
 		{
 			if (!Carry.bValid || Carry.StableId != Wheel.StableId) { continue; }
@@ -5499,47 +5231,6 @@ void UCirrovaVehicleComponent::DrawWheelDebug(
 	}
 #endif
 }
-
-CirrovaContainer::FPortId UCirrovaVehicleComponent::PortOf(
-	CirrovaContainer::FGraph& Graph,
-	CirrovaContainer::FNodeId Node,
-	const uint32 Index
-) const
-{
-	const CirrovaContainer::FPortId Port = Graph.GetNodePort(Node, Index);
-	if (!Port.IsValid())
-	{
-		UE_LOG(
-			LogCirrova,
-			Error,
-			TEXT("Cirrova 载具组件读取端口失败：节点 %llu 索引 %u。"),
-			Node.Raw(),
-			Index
-		);
-	}
-	return Port;
-}
-
-bool UCirrovaVehicleComponent::Connect(
-	CirrovaContainer::FGraph& Graph,
-	const CirrovaContainer::FPortId SourcePort,
-	const CirrovaContainer::FPortId TargetPort
-) const
-{
-	std::string Error;
-	if (!Graph.Connect(SourcePort, TargetPort, nullptr, &Error))
-	{
-		UE_LOG(
-			LogCirrova,
-			Error,
-			TEXT("Cirrova 载具组件拓扑连接失败：%s"),
-			*FString(UTF8_TO_TCHAR(Error.c_str()))
-		);
-		return false;
-	}
-	return true;
-}
-
 
 #pragma region 输入生产者与闸门
 
@@ -5861,6 +5552,71 @@ int32 UCirrovaVehicleComponent::ResolveConfiguredWheelStableId(const int32 Confi
 	if (!ActiveWheelConfigs.IsValidIndex(ConfigIndex)) { return -1; }
 	const int32 Configured = ActiveWheelConfigs[ConfigIndex].StableId;
 	return Configured >= 0 ? Configured : ConfigIndex;
+}
+
+int32 UCirrovaVehicleComponent::ResolveWheelModuleStableId(
+	const int32 ConfigIndex,
+	const int32 WheelOrdinal
+) const
+{
+	const int32 Configured = ResolveConfiguredWheelStableId(ConfigIndex);
+	if (!AcceptedModuleGraph)
+	{
+		return Configured;
+	}
+	const UCirrovaModuleGraph& Graph = *AcceptedModuleGraph;
+	if (const FCirrovaGraphModule* Found = FindEnabledGraphModuleByStableId(Graph, Configured))
+	{
+		if (Found->Module && Found->Module->TypeId == FName(TEXT("Wheel")))
+		{
+			return Configured;
+		}
+	}
+	constexpr int64 MaxStableId = MAX_int32;
+	const auto IsWheel = [](const FCirrovaGraphModule& GraphModule)
+	{
+		return GraphModule.bEnabled && GraphModule.Module
+			&& GraphModule.Module->TypeId == FName(TEXT("Wheel"))
+			&& GraphModule.StableId <= MaxStableId;
+	};
+	int32 Seen = 0;
+	for (const FCirrovaGraphModule& GraphModule : Graph.Modules)
+	{
+		if (!IsWheel(GraphModule)) { continue; }
+		if (Seen == WheelOrdinal) { return static_cast<int32>(GraphModule.StableId); }
+		++Seen;
+	}
+	return Configured;
+}
+
+int32 UCirrovaVehicleComponent::ResolveTrackModuleStableId(const int32 TrackIndex) const
+{
+	const int32 Configured = Tracks.IsValidIndex(TrackIndex) && Tracks[TrackIndex].StableId >= 0
+		? Tracks[TrackIndex].StableId : TrackIndex;
+	if (!AcceptedModuleGraph)
+	{
+		return Configured;
+	}
+	const UCirrovaModuleGraph& Graph = *AcceptedModuleGraph;
+	if (const FCirrovaGraphModule* Found = FindEnabledGraphModuleByStableId(Graph, Configured))
+	{
+		if (Found->Module && Found->Module->TypeId == FName(TEXT("Track")))
+		{
+			return Configured;
+		}
+	}
+	int32 Seen = 0;
+	for (const FCirrovaGraphModule& GraphModule : Graph.Modules)
+	{
+		if (!GraphModule.bEnabled || !GraphModule.Module
+			|| GraphModule.Module->TypeId != FName(TEXT("Track")))
+		{
+			continue;
+		}
+		if (Seen == TrackIndex) { return static_cast<int32>(GraphModule.StableId); }
+		++Seen;
+	}
+	return Configured;
 }
 
 float UCirrovaVehicleComponent::ResolveSettingsChassisMassKg() const
@@ -6290,16 +6046,16 @@ void UCirrovaVehicleComponent::RefreshCachedTopologyCounts(const FCirrovaModuleP
 		RotationalIslandCount = 0;
 		return;
 	}
-	const CirrovaContainer::FSimulator& Simulator = *Plan.Simulator;
-	GraphEdgeCount = static_cast<int32>(Simulator.Graph().EdgeIds().size());
-	GraphPortCount = static_cast<int32>(Simulator.Graph().PortIds().size());
+	const CirrovaSimulation::FSimulator& Simulator = *Plan.Simulator;
+	GraphEdgeCount = static_cast<int32>(Simulator.Topology().EdgeIds().size());
+	GraphPortCount = static_cast<int32>(Simulator.Topology().PortIds().size());
 	RotationalIslandCount = static_cast<int32>(Simulator.Compiled().DrivetrainIslands().size());
 }
 
 FCirrovaRoleLayoutContext UCirrovaVehicleComponent::BuildRoleLayoutContext() const
 {
 	RoleLayoutModuleStableIds.Reset();
-	if (AcceptedModuleGraph.IsSet())
+	if (AcceptedModuleGraph)
 	{
 		for (const FCirrovaGraphModule& Module : AcceptedModuleGraph->Modules)
 		{
@@ -6575,13 +6331,10 @@ UCirrovaVehicleComponent::CaptureDefinitionRuntimeSnapshot() const
 	Snapshot.ActiveDriveLayout = ActiveDriveLayout;
 	Snapshot.WheelEnabled = WheelEnabled;
 	Snapshot.InputContract = ActiveInputContract;
-	Snapshot.ModuleNodeOverrides = ActiveModuleNodeOverrides;
 	Snapshot.EffectiveModuleBehaviorSources = EffectiveModuleBehaviorSources;
 	Snapshot.EffectivePresentationRules = EffectivePresentationRules;
-	Snapshot.AppliedModuleDefinitions = AppliedModuleDefinitions;
 	Snapshot.EffectiveBehaviorTemplates = EffectiveBehaviorTemplates;
-	Snapshot.bHadAcceptedModuleGraph = AcceptedModuleGraph.IsSet();
-	if (AcceptedModuleGraph.IsSet()) { Snapshot.AcceptedModuleGraph = AcceptedModuleGraph.GetValue(); }
+	Snapshot.AcceptedModuleGraph = AcceptedModuleGraph;
 #if WITH_DEV_AUTOMATION_TESTS
 	Snapshot.bTestPresetConfiguration = bTestPresetConfiguration;
 #endif
@@ -6604,13 +6357,10 @@ void UCirrovaVehicleComponent::RestoreDefinitionRuntimeSnapshot(
 	ActiveDriveLayout = Snapshot.ActiveDriveLayout;
 	WheelEnabled = Snapshot.WheelEnabled;
 	ActiveInputContract = Snapshot.InputContract;
-	ActiveModuleNodeOverrides = Snapshot.ModuleNodeOverrides;
 	EffectiveModuleBehaviorSources = Snapshot.EffectiveModuleBehaviorSources;
 	EffectivePresentationRules = Snapshot.EffectivePresentationRules;
-	AppliedModuleDefinitions = Snapshot.AppliedModuleDefinitions;
 	EffectiveBehaviorTemplates = Snapshot.EffectiveBehaviorTemplates;
-	if (Snapshot.bHadAcceptedModuleGraph) { AcceptedModuleGraph = Snapshot.AcceptedModuleGraph; }
-	else { AcceptedModuleGraph.Reset(); }
+	AcceptedModuleGraph = Snapshot.AcceptedModuleGraph;
 #if WITH_DEV_AUTOMATION_TESTS
 	bTestPresetConfiguration = Snapshot.bTestPresetConfiguration;
 #endif
@@ -6674,12 +6424,21 @@ bool UCirrovaVehicleComponent::ApplyVehicleDefinitionInternal(
 
 	const FCirrovaDefinitionRuntimeSnapshot Previous = CaptureDefinitionRuntimeSnapshot();
 
-	// 先切换到编译后的输入契约/节点覆盖，确保后续构建使用一致状态。
+	// 先切换到编译后的输入契约与模块图副本，确保后续构建使用一致状态。
 	ActiveInputContract = Compiled.InputContract;
-	ActiveModuleNodeOverrides = Compiled.ModuleNodeOverrides;
 #if WITH_DEV_AUTOMATION_TESTS
 	bTestPresetConfiguration = false;
 #endif
+
+	FString AdoptError;
+	if (!AdoptModuleGraph(Compiled.ModuleGraph, AdoptError))
+	{
+		RestoreDefinitionRuntimeSnapshot(Previous);
+		AddError(TEXT("Definition.ModuleGraph"), FName(TEXT("ModuleGraph")),
+			TEXT("valid module graph"), AdoptError,
+			TEXT("为载具定义提供有效的模块图。"), TEXT("载具定义缺少模块图或复制失败。"));
+		return false;
+	}
 
 	VehicleDefinition = Definition;
 	bDefinitionActive = true;
@@ -6691,22 +6450,12 @@ bool UCirrovaVehicleComponent::ApplyVehicleDefinitionInternal(
 	ActiveAxles = MoveTemp(Compiled.Axles);
 	ActiveDriveLayout = Compiled.DriveLayout;
 	WheelEnabled.Init(true, ActiveWheelConfigs.Num());
-	AcceptedModuleGraph = Compiled.ModuleGraph;
-
-	TArray<FCirrovaResolvedModuleDefinition> ResolvedDefinitions;
-	ResolvedDefinitions.Reserve(Compiled.ResolvedModules.Num());
-	for (const FCirrovaResolvedModuleInstance& Instance : Compiled.ResolvedModules)
-	{
-		ResolvedDefinitions.Add(Instance.Definition);
-	}
-	AppliedModuleDefinitions = ResolvedDefinitions;
 
 	TArray<FCirrovaEffectiveModuleBehaviorSource> NewBehaviorSources;
 	TArray<FCirrovaEffectivePresentationRule> NewPresentationRules;
 	TArray<FCirrovaPresentationHandlerBinding> NewPresentationHandlerBindings;
 	BuildModuleDerivedRuntimeState(
-		Compiled.ModuleGraph,
-		ResolvedDefinitions,
+		*AcceptedModuleGraph,
 		NewBehaviorSources,
 		NewPresentationRules,
 		NewPresentationHandlerBindings);
@@ -6743,7 +6492,6 @@ bool UCirrovaVehicleComponent::ApplyVehicleDefinitionInternal(
 	}
 	ActivePresentationHandlerBindings = MoveTemp(NewPresentationHandlerBindings);
 	ReconcilePresentationHandlers();
-	if (bBeginPlayCalled && !bEndedPlay) { SubscribeModuleCatalogChanges(); }
 	return true;
 }
 
@@ -6778,7 +6526,6 @@ bool UCirrovaVehicleComponent::ClearVehicleDefinitionInternal(
 			TEXT("在游戏线程清除载具定义。"), TEXT("清除定义只能在游戏线程执行。"));
 		return false;
 	}
-	UnsubscribeModuleCatalogChanges();
 #if WITH_DEV_AUTOMATION_TESTS
 	bTestPresetConfiguration = false;
 #endif
@@ -6786,10 +6533,8 @@ bool UCirrovaVehicleComponent::ClearVehicleDefinitionInternal(
 	{
 		VehicleDefinition = nullptr;
 		ActiveInputContract.Reset();
-		ActiveModuleNodeOverrides.Reset();
 		EffectiveModuleBehaviorSources.Reset();
 		EffectivePresentationRules.Reset();
-		AppliedModuleDefinitions.Reset();
 		EffectiveBehaviorTemplates.Reset();
 		ReleaseAllPresentationHandlers();
 		DefinitionDiagnostics.Reset();
@@ -6808,13 +6553,11 @@ bool UCirrovaVehicleComponent::ClearVehicleDefinitionInternal(
 	ActiveDriveLayout = ECirrovaDriveLayout::AWD;
 	WheelEnabled.Reset();
 	ActiveInputContract.Reset();
-	ActiveModuleNodeOverrides.Reset();
 	EffectiveModuleBehaviorSources.Reset();
 	EffectivePresentationRules.Reset();
-	AppliedModuleDefinitions.Reset();
 	EffectiveBehaviorTemplates.Reset();
 	ReleaseAllPresentationHandlers();
-	AcceptedModuleGraph.Reset();
+	AcceptedModuleGraph = nullptr;
 
 	if (bActiveRuntime && bPhysicsStateActive)
 	{
@@ -6879,10 +6622,8 @@ void UCirrovaVehicleComponent::ResetTestPresetConfiguration()
 	EffectiveRoleProviderBindings.Reset();
 	ResolvedRoleMountPoses.Reset();
 	WheelEnabled.Reset();
-	AcceptedModuleGraph.Reset();
+	AcceptedModuleGraph = nullptr;
 	ActiveInputContract.Reset();
-	ActiveModuleNodeOverrides.Reset();
-	AppliedModuleDefinitions.Reset();
 	EffectiveModuleBehaviorSources.Reset();
 	EffectivePresentationRules.Reset();
 	EffectiveBehaviorTemplates.Reset();
@@ -6910,10 +6651,8 @@ void UCirrovaVehicleComponent::SetTestPresetConfiguration(
 	VehicleDefinition = nullptr;
 	AppliedDefinitionSignature = 0;
 	ResolvedRoleMountPoses.Reset();
-	AcceptedModuleGraph.Reset();
+	AcceptedModuleGraph = nullptr;
 	ActiveInputContract.Reset();
-	ActiveModuleNodeOverrides.Reset();
-	AppliedModuleDefinitions.Reset();
 	EffectiveModuleBehaviorSources.Reset();
 	EffectivePresentationRules.Reset();
 	EffectiveBehaviorTemplates.Reset();
@@ -6965,10 +6704,21 @@ void UCirrovaVehicleComponent::SetPresentationEnabled(const bool bEnabled)
 		return;
 	}
 	bPresentationEnabled = bEnabled;
-	if (bPresentationEnabled) { RebuildPresentationPlan(); }
+	if (bPresentationEnabled)
+	{
+		RebuildPresentationPlan();
+		ReconcilePresentationHandlers();
+		RefreshGtPresentationPlan();
+	}
 	else
 	{
 		RestorePresentationTargets();
+		for (FCirrovaPresentationHandlerRuntime& Runtime : PresentationHandlerRuntimes)
+		{
+			ReleasePresentationHandlerRuntime(Runtime);
+		}
+		PresentationHandlerRuntimes.Reset();
+		PresentationHandlerInstances.Reset();
 		RefreshGtPresentationPlan();
 	}
 }
@@ -7124,7 +6874,7 @@ bool UCirrovaVehicleComponent::PreparePresentationRuntimes(
 					AddDiag(Index, ECirrovaPresentationDiagnosticSeverity::Error, TEXT("Presentation.RuleMissing"),
 						TEXT("effective presentation rule"),
 						FString::Printf(TEXT("RuleId=%s ModuleStableId=%lld"), *Binding.RuleId.ToString(), static_cast<long long>(Binding.ModuleStableId)),
-						TEXT("检查模块定义的默认表现规则与节点级覆盖。"), TEXT("规则表现绑定引用的有效规则不存在。"));
+						TEXT("检查模块实例的表现规则与角色绑定。"), TEXT("规则表现绑定引用的有效规则不存在。"));
 					bBindingValid = false;
 				}
 				else if (!FMath::IsFinite(ResolvedRule->Rule.Scale)
@@ -7632,7 +7382,7 @@ void UCirrovaVehicleComponent::ReconcilePresentationHandlers()
 				Binding.ModuleStableId,
 				TEXT("可加载的表现处理器类"),
 				ClassPathString,
-				TEXT("修正模块定义的 PresentationHandlerClass 类路径，并确认类已编译且可加载。"),
+				TEXT("修正模块实例的 PresentationHandlerClass 类路径，并确认类已编译且可加载。"),
 				FString::Printf(TEXT("模块 %lld 的表现处理器类无法加载：%s。"),
 					static_cast<long long>(Binding.ModuleStableId), *ClassPathString));
 			continue;
@@ -8816,7 +8566,7 @@ bool UCirrovaVehicleComponent::TryRebuildTopology(FString& OutError)
 		OutError = TEXT("只能在游戏线程重建拓扑。");
 		return false;
 	}
-	if (!bPhysicsStateActive || !ModuleAssembly)
+	if (!bPhysicsStateActive || !ModuleCompiler)
 	{
 		OutError = TEXT("载具尚未激活，无法重建拓扑。");
 		return false;
@@ -8841,9 +8591,9 @@ bool UCirrovaVehicleComponent::TryRebuildTopology(FString& OutError)
 	CaptureWheelCarryStates(PendingWheelCarryStates);
 
 	TUniquePtr<FCirrovaVehicleRuntime> CandidateRuntime = MakeUnique<FCirrovaVehicleRuntime>();
-	TSharedPtr<FCirrovaModuleAssembly> CandidateAssembly;
+	TSharedPtr<FCirrovaModuleGraphCompiler> CandidateCompiler;
 	FString BuildError;
-	if (!BuildRuntime(*CandidateRuntime, CandidateAssembly, BuildError, true, false))
+	if (!BuildRuntime(*CandidateRuntime, CandidateCompiler, BuildError, true, false))
 	{
 		PendingWheelCarryStates.Reset();
 		OutError = BuildError;
@@ -8939,10 +8689,10 @@ bool UCirrovaVehicleComponent::TryRebuildTopology(FString& OutError)
 	// 提交：注销旧运行态（延迟释放），注册新运行态。
 	Scheduler->UnregisterVehicle(this);
 	ResetGameplayForRebuild();
-	ModuleAssembly = MoveTemp(CandidateAssembly);
-	if (ModuleAssembly && ModuleAssembly->GetPlan())
+	ModuleCompiler = MoveTemp(CandidateCompiler);
+	if (ModuleCompiler && ModuleCompiler->GetPlan())
 	{
-		PlanRevisionBase = ModuleAssembly->GetPlan()->Revision;
+		PlanRevisionBase = ModuleCompiler->GetPlan()->Revision;
 	}
 	ResetPlanRevisionHistory();
 	ObservationCache.Reset();
@@ -8951,9 +8701,9 @@ bool UCirrovaVehicleComponent::TryRebuildTopology(FString& OutError)
 	AppliedModuleRevision = 0;
 	LastConfirmedRevision = 0;
 	LastConfirmedModules.Reset();
-	if (ModuleAssembly && ModuleAssembly->GetPlan())
+	if (ModuleCompiler && ModuleCompiler->GetPlan())
 	{
-		RegisterAcceptedPlanLayout(ModuleAssembly->GetPlan()->Revision);
+		RegisterAcceptedPlanLayout(ModuleCompiler->GetPlan()->Revision);
 	}
 	CandidateRuntime->NetworkBridge = NetworkBridge;
 	int32 RegisteredVehicleId = INDEX_NONE;
@@ -9144,7 +8894,6 @@ bool UCirrovaVehicleComponent::TryApplyParts(const TArray<FCirrovaPartSnapshot>&
 		if (bPhysicsStateActive) { TeardownPhysics(true); }
 		ActiveWheelConfigs.Reset();
 		WheelEnabled.Reset();
-		AcceptedModuleGraph.Reset();
 		bDisassembled = true;
 		++PlanRevisionBase;
 		return true;
@@ -9311,13 +9060,22 @@ bool UCirrovaVehicleComponent::TrySetWheelSpeedLimit(
 		return false;
 	}
 	const float OldLimit = ActiveWheelConfigs[ConfigIndex].Tire.MaxRotationVelocityRadPerSec;
-	if (OldLimit == LimitRadPerSec) { return true; }
+	if (FMath::IsNearlyEqual(OldLimit, LimitRadPerSec, 1e-4f)) { return true; }
+	const int32 ActiveOrdinal = ActiveWheelConfigIndices.IndexOfByKey(ConfigIndex);
+	const int32 WheelModuleStableId = ResolveWheelModuleStableId(ConfigIndex, ActiveOrdinal);
+	FCirrovaGraphModule* WheelGraphModule = AcceptedModuleGraph
+		? AcceptedModuleGraph->FindModule(WheelModuleStableId) : nullptr;
+	UWheelPhysicsStrategy* WheelStrategy = WheelGraphModule && WheelGraphModule->Module
+		? Cast<UWheelPhysicsStrategy>(WheelGraphModule->Module->GetPhysics()) : nullptr;
+	const float OldStrategyLimit = WheelStrategy ? WheelStrategy->MaxOmegaRadPerSec : 0.0f;
 	ActiveWheelConfigs[ConfigIndex].Tire.MaxRotationVelocityRadPerSec = LimitRadPerSec;
+	if (WheelStrategy) { WheelStrategy->MaxOmegaRadPerSec = LimitRadPerSec; }
 	if (bPhysicsStateActive)
 	{
 		if (!TryRebuildTopology(OutError))
 		{
 			ActiveWheelConfigs[ConfigIndex].Tire.MaxRotationVelocityRadPerSec = OldLimit;
+			if (WheelStrategy) { WheelStrategy->MaxOmegaRadPerSec = OldStrategyLimit; }
 			return false;
 		}
 	}

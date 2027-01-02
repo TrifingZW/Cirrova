@@ -2,25 +2,21 @@
 
 #include "CoreMinimal.h"
 #include "CirrovaInputContract.h"
-#include "CirrovaModuleCatalog.h"
 #include "CirrovaRoleContract.h"
 #include "CirrovaVehicleConfig.h"
 #include "CirrovaVehicleComponent.h"
 #include "CirrovaVehicleDefinition.h"
 
+class UCirrovaModule;
+class UCirrovaModuleGraph;
 class UCirrovaVehicleComponent;
-class USceneComponent;
 
-/** 解析后的模块实例：定义、有效参数与节点级覆盖的合并结果。 */
+/** 解析后的模块节点摘要：稳定标识、类型与实例。 */
 struct FCirrovaResolvedModuleInstance
 {
 	int64 StableId = 0;
 	FName TypeId;
-	FCirrovaResolvedModuleDefinition Definition;
-	/** 定义默认值 + 节点参数覆盖后的有效参数。 */
-	TMap<FName, FCirrovaParameterValue> EffectiveParameters;
-	TArray<FCirrovaModuleBehaviorOverride> BehaviorOverrides;
-	TArray<FCirrovaPresentationRuleOverride> PresentationOverrides;
+	const UCirrovaModule* Module = nullptr;
 };
 
 /** 定义编译后的候选构建数据：在修改组件前完成解析与静态校验。 */
@@ -35,10 +31,10 @@ struct FCirrovaCompiledVehicleDefinition
 	/** 解析后的角色安装位姿（底盘局部静止空间）。 */
 	TMap<FName, FTransform> ResolvedRoleMountPoses;
 
-	/** 由启用的 Wheel 模块派生的轮配置（MountLocation 已写入采样安装位姿）。 */
+	/** 由启用的 Wheel 模块派生的轮配置（MountLocation 已写入安装位姿）。 */
 	TArray<FCirrovaWheelConfig> WheelConfigs;
 
-	/** 由启用的 Axle/Differential 模块派生的轴配置。 */
+	/** 由启用的 Axle/Differential 等模块派生的轴配置。 */
 	TArray<FCirrovaAxleConfig> Axles;
 
 	/** 由驱动轴连接轮位置派生的驱动布局。 */
@@ -47,11 +43,8 @@ struct FCirrovaCompiledVehicleDefinition
 	/** 输入契约。 */
 	TArray<FCirrovaInputContractEntry> InputContract;
 
-	/** 模块节点级覆盖。 */
-	TArray<FCirrovaModuleNodeOverride> ModuleNodeOverrides;
-
-	/** 模块图文档。 */
-	FCirrovaModuleGraphDocument ModuleGraph;
+	/** 源模块图；不作为编译结果持有其生命周期。 */
+	const UCirrovaModuleGraph* ModuleGraph = nullptr;
 
 	/** 模块图中各节点的解析结果。 */
 	TArray<FCirrovaResolvedModuleInstance> ResolvedModules;
@@ -71,7 +64,7 @@ class FCirrovaDefinitionCompiler
 {
 public:
 	/**
-	 * 静态校验定义（不依赖世界与 Actor）：schema、模块图、输入契约、模块定义与派生角色/拓扑。
+	 * 静态校验定义（不依赖世界与 Actor）：模块实例契约、端口/边、输入契约、角色与派生轮/轴。
 	 * OutDiagnostics 会被重置。
 	 */
 	static bool ValidateStatic(

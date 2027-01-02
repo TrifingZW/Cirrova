@@ -1,15 +1,13 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "CirrovaContainerIds.h"
+#include "CirrovaSimulationIds.h"
 #include "CirrovaEngineFriction.h"
 #include "CirrovaEnginePerformance.h"
 #include "CirrovaGameplayBehavior.h"
 #include "CirrovaInputContract.h"
 #include "CirrovaModule.h"
-#include "CirrovaModuleCatalog.h"
-#include "CirrovaModuleConfig.h"
-#include "CirrovaModuleDefinition.h"
+#include "CirrovaModuleGraphCompiler.h"
 #include "CirrovaModuleGraphDocument.h"
 #include "CirrovaNetworkPhysics.h"
 #include "CirrovaObservation.h"
@@ -42,23 +40,17 @@ struct FCirrovaWheelOutput;
 struct FCirrovaModulePlan;
 struct FCirrovaRoleLayoutContext;
 struct FCirrovaResolvedVehicleSettings;
-class FCirrovaModuleAssembly;
+class FCirrovaModuleGraphCompiler;
 class FCirrovaPlanRevisionHistory;
 struct FCirrovaGameplayRuntime;
 class ICirrovaVehicleStepHook;
 
-namespace CirrovaContainer
-{
-	class FGraph;
-}
-
-/** 合并后的模块默认行为与节点级行为覆盖来源；行为模板重建读取。 */
+/** 模块实例携带的默认行为模板来源；行为模板重建读取。 */
 struct CIRROVA_API FCirrovaEffectiveModuleBehaviorSource
 {
 	int64 ModuleStableId = 0;
 	FName ModuleType;
-	TArray<FCirrovaResolvedBehaviorDefault> DefaultBehaviors;
-	TArray<FCirrovaModuleBehaviorOverride> BehaviorOverrides;
+	TArray<TObjectPtr<UCirrovaGameplayBehavior>> DefaultBehaviors;
 };
 
 /**
@@ -2603,8 +2595,8 @@ private:
 	// 底盘物理组件（拥有者根组件）。
 	TWeakObjectPtr<UPrimitiveComponent> ChassisPrimitive = nullptr;
 
-	// 游戏线程独占的装配编辑会话；只发布已编译的计划与匹配的输入。
-	TSharedPtr<FCirrovaModuleAssembly> ModuleAssembly;
+	// 游戏线程独占的模块图编译会话；只发布已编译的计划与匹配的输入。
+	TSharedPtr<FCirrovaModuleGraphCompiler> ModuleCompiler;
 	// GT 玩法行为实例（仅激活生命周期持有）、待应用模板更新与运行态。
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UCirrovaGameplayBehavior>> GameplayBehaviorInstances{};
@@ -2622,11 +2614,7 @@ private:
 	TFunction<void(const FCirrovaGameplayImpulseRequest&)> GameplayImpulseHandler;
 	TFunction<void(const FCirrovaGameplayDiscreteActionRequest&)> GameplayDiscreteActionHandler;
 	TFunction<bool(const FCirrovaGameplayProjectCall&)> GameplayProjectCallHandler;
-	// 显式整车图候选与拓扑诊断（未设置时使用标准预设生成器）。
-	FCirrovaVehicleTopologySpec ExplicitVehicleTopology;
 	TArray<FCirrovaGtPresentationEntry> GtPresentationEntries;
-	bool bHasExplicitVehicleTopology = false;
-	TArray<FCirrovaTopologyDiagnostic> TopologyDiagnostics;
 	// 按精确修订配对的 GT 计划/布局历史。
 	TSharedPtr<FCirrovaPlanRevisionHistory> PlanRevisionHistory;
 	// 最近一次输出帧的观测与模块输出值缓存（GT）；数组复用避免逐帧哈希分配。
@@ -2634,8 +2622,9 @@ private:
 	TMap<int64, TArray<FCirrovaModuleOutputValue>> ModuleOutputValueCache;
 	int32 StaleOutputFrameCount = 0;
 	FCirrovaVehicleRuntimeStats GtRuntimeStats;
-	// 最近由 GT 接受的显式文档。跨本组件的 EndPlay 保留结构，不保留输入或执行器。
-	TOptional<FCirrovaModuleGraphDocument> AcceptedModuleGraph;
+	// 最近由 GT 接受的模块图副本（拥有模块实例）；不持有输入或执行器状态。
+	UPROPERTY(Transient)
+	TObjectPtr<UCirrovaModuleGraph> AcceptedModuleGraph = nullptr;
 	bool CanSubmitModuleEdit(FString& OutError) const;
 	int64 AppliedModuleRevision = 0;
 
@@ -2825,13 +2814,10 @@ private:
 		ECirrovaDriveLayout ActiveDriveLayout = ECirrovaDriveLayout::AWD;
 		TArray<bool> WheelEnabled;
 		TArray<FCirrovaInputContractEntry> InputContract;
-		TArray<FCirrovaModuleNodeOverride> ModuleNodeOverrides;
 		TArray<FCirrovaEffectiveModuleBehaviorSource> EffectiveModuleBehaviorSources;
 		TArray<FCirrovaEffectivePresentationRule> EffectivePresentationRules;
-		TArray<FCirrovaResolvedModuleDefinition> AppliedModuleDefinitions;
 		TArray<TObjectPtr<UCirrovaGameplayBehavior>> EffectiveBehaviorTemplates;
-		bool bHadAcceptedModuleGraph = false;
-		FCirrovaModuleGraphDocument AcceptedModuleGraph;
+		TObjectPtr<UCirrovaModuleGraph> AcceptedModuleGraph = nullptr;
 #if WITH_DEV_AUTOMATION_TESTS
 		bool bTestPresetConfiguration = false;
 #endif
@@ -2846,16 +2832,12 @@ private:
 	TArray<FCirrovaRoleProviderBinding> EffectiveRoleProviderBindings;
 	TMap<FName, FTransform> ResolvedRoleMountPoses;
 	TArray<FCirrovaInputContractEntry> ActiveInputContract;
-	TArray<FCirrovaModuleNodeOverride> ActiveModuleNodeOverrides;
 #if WITH_DEV_AUTOMATION_TESTS
 	// 测试专用预设模式：绕过定义资产，直接用预设字段驱动组件。
 	bool bTestPresetConfiguration = false;
 #endif
 	TArray<FCirrovaEffectiveModuleBehaviorSource> EffectiveModuleBehaviorSources;
 	TArray<FCirrovaEffectivePresentationRule> EffectivePresentationRules;
-	// 最近一次应用到组件的模块解析定义（与 AcceptedModuleGraph 的模块顺序对齐）。
-	TArray<FCirrovaResolvedModuleDefinition> AppliedModuleDefinitions;
-	FDelegateHandle ModuleCatalogChangedHandle;
 	TArray<FCirrovaDefinitionDiagnostic> DefinitionDiagnostics;
 
 	// 表现绑定运行态（GT）：解析目标、静止基准与最近输出。
@@ -3108,15 +3090,18 @@ public:
 	)
 	void ResetModuleTriggers();
 
-	/** 在 GT 提交显式接线；成功表示已接受，不表示 PT 已切换。 */
+	/** 在 GT 提交模块图副本；成功表示已接受，不表示 PT 已切换。 */
+	bool TrySetModuleGraph(const UCirrovaModuleGraph* ModuleGraph, FString& OutError);
+
+	/** 从 JSON 加载并提交；解析或编译失败不改变当前图。 */
 	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|模块")
-	bool TrySetModuleGraph(const FCirrovaModuleGraphDocument& Document, FString& OutError);
+	bool TrySetModuleGraphJson(const FString& Json, FString& OutError);
 
 	/** 从 JSON 加载并提交；解析或编译失败不改变当前图。 */
 	UFUNCTION(BlueprintCallable, Category = "Cirrova载具组件|模块")
 	bool TryLoadModuleGraphJson(const FString& Json, FString& OutError);
 
-	/** 保存 GT 最近接受的显式文档，不等待 PT，也不保存电平或执行器状态。旧列表模式不支持。 */
+	/** 保存 GT 最近接受的模块图 JSON，不等待 PT，也不保存电平或执行器状态。 */
 	UFUNCTION(BlueprintCallable, BlueprintPure = false, Category = "Cirrova载具组件|模块")
 	bool TrySaveModuleGraphJson(FString& OutJson, FString& OutError) const;
 
@@ -3474,20 +3459,8 @@ public:
 
 #pragma region Programmable Topology and Observation
 
-	/** 标准车预设生成器：由当前组件配置构造拓扑规格，不修改状态。 */
-	FCirrovaVehicleTopologySpec BuildStandardVehicleTopology() const;
-
-	/** 校验显式整车图并设为候选；失败保留旧配置并返回诊断，不触发物理重建。 */
-	bool TrySetVehicleTopology(const FCirrovaVehicleTopologySpec& Topology, FString& OutError);
-
-	/** 清除显式拓扑候选，恢复标准预设入口。 */
-	void ClearVehicleTopology();
-
-	/** 是否存在显式拓扑候选。 */
-	bool HasExplicitVehicleTopology() const { return bHasExplicitVehicleTopology; }
-
-	/** 最近一次拓扑校验/构建诊断。 */
-	TArray<FCirrovaTopologyDiagnostic> GetTopologyDiagnostics() const { return TopologyDiagnostics; }
+	/** 最近一次模块图编译诊断。 */
+	TArray<FCirrovaModuleGraphCompileDiagnostic> GetModuleGraphCompileDiagnostics() const;
 
 	/** 按精确修订获取 GT 计划；未注册返回 false，不用最新计划代替。 */
 	bool GetGtPlanForRevision(int64 Revision, FCirrovaGtPlan& OutPlan) const;
@@ -3879,12 +3852,9 @@ private:
 		const TArray<int32>& ActiveWheelIndices
 	) const;
 
-	// 从编译产物读取空间装配：悬挂参数、转向控制端口与轮心静止位姿。
+	// 从编译拓扑读取空间装配：悬挂参数、转向控制端口与轮心静止位姿。
 	bool ReadSpatialLinks(
 		FCirrovaVehicleRuntime& Runtime,
-		const TArray<CirrovaContainer::FNodeId>& SuspensionNodes,
-		const TArray<CirrovaContainer::FNodeId>& KnuckleNodes,
-		const TArray<CirrovaContainer::FNodeId>& WheelNodes,
 		const TArray<int32>& ActiveWheelIndices
 	);
 
@@ -3894,12 +3864,6 @@ private:
 		const FVector& MountWorld,
 		const FTransform& ChassisToWorld
 	) const;
-
-	// 读取节点端口句柄，失败返回无效 ID。
-	CirrovaContainer::FPortId PortOf(CirrovaContainer::FGraph& Graph, CirrovaContainer::FNodeId Node, uint32 Index) const;
-
-	// 建立端口连接，失败时记录日志。
-	bool Connect(CirrovaContainer::FGraph& Graph, CirrovaContainer::FPortId SourcePort, CirrovaContainer::FPortId TargetPort) const;
 
 	// 解析拥有者根物理体（类型/物理状态就绪）。
 	bool ResolveChassisPrimitive();
@@ -3920,37 +3884,22 @@ private:
 	bool ComputeDesiredLocalControl() const;
 	IPhysicsProxyBase* ResolveActiveRootProxy() const;
 
-	// 解析模块图节点对应的有效模块定义（含节点级定义引用覆盖）。
-	bool ResolveModuleDefinitions(
-		const FCirrovaModuleGraphDocument& Document,
-		TArray<FCirrovaResolvedModuleDefinition>& OutDefinitions,
-		FString& OutError
-	) const;
-	// 由模块图与解析定义重建行为源、表现规则与处理器绑定（不修改成员状态）。
+	// 复制源模块图到组件子对象并初始化模块实例；失败返回 false。
+	bool AdoptModuleGraph(const UCirrovaModuleGraph* SourceGraph, FString& OutError);
+	// 由模块图实例重建行为源、表现规则与处理器绑定（不修改成员状态）。
 	void BuildModuleDerivedRuntimeState(
-		const FCirrovaModuleGraphDocument& Document,
-		const TArray<FCirrovaResolvedModuleDefinition>& ResolvedDefinitions,
+		const UCirrovaModuleGraph& Graph,
 		TArray<FCirrovaEffectiveModuleBehaviorSource>& OutBehaviorSources,
 		TArray<FCirrovaEffectivePresentationRule>& OutPresentationRules,
 		TArray<FCirrovaPresentationHandlerBinding>& OutHandlerBindings
 	) const;
 	// 编译发布候选模块图并原子更新全部派生运行态；失败时保持原状态不变。
-	bool CommitModuleGraphAndDerivedState(
-		const FCirrovaModuleGraphDocument& Document,
-		const TArray<FCirrovaResolvedModuleDefinition>& ResolvedDefinitions,
-		FString& OutError
-	);
-	// 模块目录热更新订阅与处理（仅 GT）。
-	void SubscribeModuleCatalogChanges();
-	void UnsubscribeModuleCatalogChanges();
-	void HandleModuleCatalogChanged();
-	void AppendModuleHotUpdateDiagnostic(const FString& Error);
-	void ClearModuleHotUpdateDiagnostics();
+	bool CommitModuleGraph(const UCirrovaModuleGraph* SourceGraph, FString& OutError);
 
-	// 从当前配置构建候选运行时与模块装配；失败不改变成员状态。
+	// 从当前配置构建候选运行时与模块图编译器；失败不改变成员状态。
 	bool BuildRuntime(
 		FCirrovaVehicleRuntime& Runtime,
-		TSharedPtr<FCirrovaModuleAssembly>& OutAssembly,
+		TSharedPtr<FCirrovaModuleGraphCompiler>& OutCompiler,
 		FString& OutError,
 		const bool bRebuild,
 		const bool bLogDiagnostics
@@ -3965,10 +3914,10 @@ private:
 	void ServiceGearRequest(FCirrovaControlFrame& Frame, float DeltaTime);
 	int32 ClampGearRequest(int32 Gear) const;
 	int32 ResolveConfiguredWheelStableId(int32 ConfigIndex) const;
-	FCirrovaStandardPresetParams BuildStandardPresetParams(
-		const FCirrovaResolvedVehicleSettings& ResolvedSettings,
-		TArray<int32>& OutActiveWheelIndices
-	) const;
+	/** 解析车轮配置对应的模块图 Wheel 模块稳定标识；配置标识未命中时按图中 Wheel 模块顺序回退。 */
+	int32 ResolveWheelModuleStableId(int32 ConfigIndex, int32 WheelOrdinal) const;
+	/** 解析履带配置对应的模块图 Track 模块稳定标识；配置标识未命中时按图中 Track 模块顺序回退。 */
+	int32 ResolveTrackModuleStableId(int32 TrackIndex) const;
 
 	// 车轮状态迁移与回收。
 	void CaptureWheelCarryStates(TArray<FCirrovaWheelCarryState>& OutStates) const;

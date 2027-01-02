@@ -125,10 +125,10 @@ bool UCirrovaGameplayBehaviorBlueprintLibrary::CancelTimer(
 
 bool UCirrovaGameplayBehaviorBlueprintLibrary::RequestModuleGraphChange(
 	const FCirrovaGameplayBehaviorContext& Context,
-	const FCirrovaModuleGraphDocument& Document
+	const FString& ModuleGraphJson
 )
 {
-	return Context.RequestModuleGraphChange(Document);
+	return Context.RequestModuleGraphChange(ModuleGraphJson);
 }
 
 bool UCirrovaGameplayBehaviorBlueprintLibrary::RequestDestroyActor(

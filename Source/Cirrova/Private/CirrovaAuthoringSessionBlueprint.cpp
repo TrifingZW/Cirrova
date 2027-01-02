@@ -51,6 +51,17 @@ bool UCirrovaAuthoringSessionObject::CreateModule(const FName TypeId, FString& O
 	return bOk;
 }
 
+bool UCirrovaAuthoringSessionObject::CreateModuleByClass(
+	const TSubclassOf<UCirrovaModule> ModuleClass,
+	FString& OutDiagnostics
+)
+{
+	const bool bOk = Session.CreateModule(ModuleClass.Get());
+	OutDiagnostics = LastDiagnosticsText();
+	RefreshDiagnostics();
+	return bOk;
+}
+
 bool UCirrovaAuthoringSessionObject::CreateEdge(
 	const int64 SourceNodeId,
 	const FName SourcePort,
@@ -277,14 +288,14 @@ bool UCirrovaAuthoringSessionObject::SetModuleParameter(
 	return bOk;
 }
 
-bool UCirrovaAuthoringSessionObject::SetModuleTypedParameter(
+bool UCirrovaAuthoringSessionObject::SetModuleParameterText(
 	const int64 ModuleId,
 	const FName Parameter,
-	const FCirrovaParameterValue& Value,
+	const FString& ValueText,
 	FString& OutDiagnostics
 )
 {
-	const bool bOk = Session.SetModuleTypedParameter(ModuleId, Parameter, Value);
+	const bool bOk = Session.SetModuleParameterText(ModuleId, Parameter, ValueText);
 	OutDiagnostics = LastDiagnosticsText();
 	RefreshDiagnostics();
 	return bOk;
@@ -302,13 +313,13 @@ bool UCirrovaAuthoringSessionObject::ResetModuleParameter(
 	return bOk;
 }
 
-bool UCirrovaAuthoringSessionObject::SetModuleNodeDefinition(
+bool UCirrovaAuthoringSessionObject::SetModuleClass(
 	const int64 ModuleId,
-	const FCirrovaModuleDefinitionRef& Definition,
+	const TSubclassOf<UCirrovaModule> ModuleClass,
 	FString& OutDiagnostics
 )
 {
-	const bool bOk = Session.SetModuleNodeDefinition(ModuleId, Definition);
+	const bool bOk = Session.SetModuleClass(ModuleId, ModuleClass.Get());
 	OutDiagnostics = LastDiagnosticsText();
 	RefreshDiagnostics();
 	return bOk;
@@ -322,54 +333,6 @@ bool UCirrovaAuthoringSessionObject::SetModuleRoleName(
 )
 {
 	const bool bOk = Session.SetModuleRoleName(ModuleId, SlotName, RoleName);
-	OutDiagnostics = LastDiagnosticsText();
-	RefreshDiagnostics();
-	return bOk;
-}
-
-bool UCirrovaAuthoringSessionObject::SetModuleBehaviorOverride(
-	const int64 ModuleId,
-	const FCirrovaModuleBehaviorOverride& Override,
-	FString& OutDiagnostics
-)
-{
-	const bool bOk = Session.SetModuleBehaviorOverride(ModuleId, Override);
-	OutDiagnostics = LastDiagnosticsText();
-	RefreshDiagnostics();
-	return bOk;
-}
-
-bool UCirrovaAuthoringSessionObject::RemoveModuleBehaviorOverride(
-	const int64 ModuleId,
-	const FName BehaviorId,
-	FString& OutDiagnostics
-)
-{
-	const bool bOk = Session.RemoveModuleBehaviorOverride(ModuleId, BehaviorId);
-	OutDiagnostics = LastDiagnosticsText();
-	RefreshDiagnostics();
-	return bOk;
-}
-
-bool UCirrovaAuthoringSessionObject::SetModulePresentationOverride(
-	const int64 ModuleId,
-	const FCirrovaPresentationRuleOverride& Override,
-	FString& OutDiagnostics
-)
-{
-	const bool bOk = Session.SetModulePresentationOverride(ModuleId, Override);
-	OutDiagnostics = LastDiagnosticsText();
-	RefreshDiagnostics();
-	return bOk;
-}
-
-bool UCirrovaAuthoringSessionObject::RemoveModulePresentationOverride(
-	const int64 ModuleId,
-	const FName RuleId,
-	FString& OutDiagnostics
-)
-{
-	const bool bOk = Session.RemoveModulePresentationOverride(ModuleId, RuleId);
 	OutDiagnostics = LastDiagnosticsText();
 	RefreshDiagnostics();
 	return bOk;

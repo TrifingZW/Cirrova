@@ -1,10 +1,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "CirrovaModuleGraphDocument.h"
 #include "CirrovaObservation.h"
 #include "CirrovaOutputContract.h"
-#include "CirrovaVehicleTopology.h"
 #include "CirrovaGameplayBehavior.generated.h"
 
 class AActor;
@@ -227,7 +225,7 @@ struct CIRROVA_API FCirrovaGameplayBehaviorContext
 
 	bool CancelTimer(FName TaskId) const;
 
-	bool RequestModuleGraphChange(const FCirrovaModuleGraphDocument& Document) const;
+	bool RequestModuleGraphChange(const FString& ModuleGraphJson) const;
 
 	bool RequestDestroyActor() const;
 

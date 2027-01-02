@@ -3,7 +3,7 @@
 #include "CoreMinimal.h"
 #include "Engine/EngineTypes.h"
 #include "UObject/Interface.h"
-#include "CirrovaModuleDefinition.h"
+#include "CirrovaPresentationRule.h"
 
 #include "CirrovaPresentationBinding.generated.h"
 

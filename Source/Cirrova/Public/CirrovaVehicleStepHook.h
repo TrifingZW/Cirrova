@@ -21,7 +21,7 @@ struct FCirrovaVehicleStateView
 	float LeanTargetAngleDeg = 0.0f;
 };
 
-/** 阶段钩子可见的只读轴端口描述（仅稳定键，不暴露容器/Chaos 指针）。 */
+/** 阶段钩子可见的只读轴端口描述（仅稳定键，不暴露仿真内核/Chaos 指针）。 */
 struct FCirrovaVehicleStepHookShaftPort
 {
 	FString StableKey;

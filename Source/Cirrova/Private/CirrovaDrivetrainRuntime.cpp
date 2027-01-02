@@ -18,7 +18,7 @@ namespace
 	}
 
 
-	/** 电动机连续扭矩形状（与容器 FMotor 同一公式）。 */
+	/** 电动机连续扭矩形状（与内核 FMotorKernel 同一公式）。 */
 	float MotorShape(const float Ratio)
 	{
 		const float R = FMath::IsFinite(Ratio) ? FMath::Clamp(Ratio, 0.0f, 1.0f) : 0.0f;
@@ -690,7 +690,7 @@ void FCirrovaDrivetrainRuntime::ComputeStepTorques(
 			Out.ThrottleSignal = 0.0f;
 		}
 
-		// 发动机制动曲线（启用时容器线性制动已置 0）。
+		// 发动机制动曲线（启用时内核线性制动已置 0）。
 		if (bEnabled && Config.bUseEngineBrakingCurve && Throttle <= 0.02f && FMath::Abs(Omega) > IdleOmega)
 		{
 			const float RPM = FMath::Abs(Omega) * 60.0f / (2.0f * DrivetrainPi);

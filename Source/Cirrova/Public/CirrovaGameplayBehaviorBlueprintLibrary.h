@@ -94,7 +94,7 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Cirrova|Behavior")
 	static bool RequestModuleGraphChange(
 		const FCirrovaGameplayBehaviorContext& Context,
-		const FCirrovaModuleGraphDocument& Document
+		const FString& ModuleGraphJson
 	);
 
 	UFUNCTION(BlueprintCallable, Category = "Cirrova|Behavior")

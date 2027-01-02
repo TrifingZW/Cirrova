@@ -6,6 +6,7 @@
 #include "CirrovaAuthoringSessionBlueprint.generated.h"
 
 class UCirrovaVehicleDefinition;
+class UCirrovaModule;
 
 /**
  * 供普通蓝图函数调用的编写会话对象，包装 Runtime 的 FCirrovaAuthoringSession。
@@ -47,6 +48,9 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
 	bool CreateModule(FName TypeId, FString& OutDiagnostics);
+
+	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
+	bool CreateModuleByClass(TSubclassOf<UCirrovaModule> ModuleClass, FString& OutDiagnostics);
 
 	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
 	bool CreateEdge(int64 SourceNodeId, FName SourcePort, int64 TargetNodeId, FName TargetPort, FString& OutDiagnostics);
@@ -133,29 +137,17 @@ public:
 	bool SetModuleParameter(int64 ModuleId, FName Parameter, float Value, FString& OutDiagnostics);
 
 	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
-	bool SetModuleTypedParameter(int64 ModuleId, FName Parameter, const FCirrovaParameterValue& Value, FString& OutDiagnostics);
+	bool SetModuleParameterText(int64 ModuleId, FName Parameter, const FString& ValueText, FString& OutDiagnostics);
 
 	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
 	bool ResetModuleParameter(int64 ModuleId, FName Parameter, FString& OutDiagnostics);
 
 	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
-	bool SetModuleNodeDefinition(int64 ModuleId, const FCirrovaModuleDefinitionRef& Definition, FString& OutDiagnostics);
+	bool SetModuleClass(int64 ModuleId, TSubclassOf<UCirrovaModule> ModuleClass, FString& OutDiagnostics);
 
 	/** 设置模块角色槽绑定；RoleName 为空时移除绑定并回退默认角色名。 */
 	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
 	bool SetModuleRoleName(int64 ModuleId, FName SlotName, FName RoleName, FString& OutDiagnostics);
-
-	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
-	bool SetModuleBehaviorOverride(int64 ModuleId, const FCirrovaModuleBehaviorOverride& Override, FString& OutDiagnostics);
-
-	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
-	bool RemoveModuleBehaviorOverride(int64 ModuleId, FName BehaviorId, FString& OutDiagnostics);
-
-	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
-	bool SetModulePresentationOverride(int64 ModuleId, const FCirrovaPresentationRuleOverride& Override, FString& OutDiagnostics);
-
-	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
-	bool RemoveModulePresentationOverride(int64 ModuleId, FName RuleId, FString& OutDiagnostics);
 
 	UFUNCTION(BlueprintCallable, Category = "Cirrova|Authoring")
 	bool RenameChannel(FName OldChannel, FName NewChannel, FString& OutDiagnostics);

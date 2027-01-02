@@ -1,14 +1,17 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "CirrovaContainerSimulator.h"
+#include "CirrovaSimulationSimulator.h"
+#include "CirrovaSimulationExecution.h"
+#include "CirrovaSimulationTypes.h"
 #include "CirrovaEngineTire.h"
 #include "CirrovaEngineSteering.h"
 #include "CirrovaEngineSpring.h"
 #include "CirrovaEngineFriction.h"
 #include "CirrovaCommandBuffer.h"
 #include "CirrovaDrivetrainRuntime.h"
-#include "CirrovaModule.h"
+#include "CirrovaModuleRuntime.h"
+#include "CirrovaOutputContract.h"
 #include "CirrovaVehicleTopology.h"
 #include "CirrovaTypes.h"
 #include "CirrovaVehicleConfig.h"
@@ -41,8 +44,8 @@ struct FCirrovaPowerSourceRuntime
 	FName NodeStableId;
 	FName Role;
 	bool bMotor = false;
-	CirrovaContainer::FPortId ShaftPort;
-	CirrovaContainer::FPortId ThrottlePort;
+	CirrovaSimulation::FPortId ShaftPort;
+	CirrovaSimulation::FPortId ThrottlePort;
 	// 独立油门/启停通道名；None 或 "Throttle" 沿用全局油门，其余通道缺失时按 0 处理。
 	FName ThrottleChannel;
 	FName EnableChannel;
@@ -53,7 +56,7 @@ struct FCirrovaBoundModulePort
 {
 	FName Name;
 	int32 Slot = INDEX_NONE;
-	CirrovaContainer::FPortId Port;
+	CirrovaSimulation::FPortId Port;
 	bool bConnected = false;
 };
 
@@ -63,10 +66,10 @@ struct FCirrovaTrackRuntime
 	int32 StableId = -1;
 	ECirrovaTrackSide Side = ECirrovaTrackSide::Left;
 	int32 ConfigIndex = -1;
-	CirrovaContainer::FPortId DrivePort;
-	CirrovaContainer::FPortId BrakePort;
+	CirrovaSimulation::FPortId DrivePort;
+	CirrovaSimulation::FPortId BrakePort;
 	/** FTrack 轮端口（与 ActiveWheelIndices 顺序一致）。 */
-	TArray<CirrovaContainer::FPortId> WheelPorts;
+	TArray<CirrovaSimulation::FPortId> WheelPorts;
 	/** 本履带覆盖的活跃轮索引（顺序与 FTrack 轮端口一致）。 */
 	TArray<int32> ActiveWheelIndices;
 	TArray<float> WheelRatios;
@@ -87,7 +90,7 @@ struct FCirrovaTrackRuntime
 struct FCirrovaRotationStatePort
 {
 	FString StableKey;
-	CirrovaContainer::FPortId Port;
+	CirrovaSimulation::FPortId Port;
 };
 
 /** 有序命名通道快照（按名称排序，避免 TMap 顺序差异）。 */
@@ -144,7 +147,7 @@ struct FCirrovaWheelRuntime
 	FVector SteeringAxis = FVector::UpVector;
 
 	// 车轮旋转轴端口（读角速度、注入反作用力矩）。
-	CirrovaContainer::FPortId ShaftPort;
+	CirrovaSimulation::FPortId ShaftPort;
 
 	// 轮胎摩擦约束在共享容器中的索引；仅物理线程读写。
 	int32 TireConstraintIndex = INDEX_NONE;
@@ -610,6 +613,8 @@ struct FCirrovaBoundEffector
 	// 配置稳定标识与类型（输出快照用）。
 	int64 StableId = 0;
 	FName TypeId = NAME_None;
+	/** 模块在底盘本地空间的安装变换；执行器上下文以模块安装点为原点。 */
+	FTransform ModuleLocalTransform = FTransform::Identity;
 };
 
 /** 每个修订对应一个编译计划。发布后 GT 只读修订、绑定与端口，不访问仿真器或执行器状态。 */
@@ -619,10 +624,10 @@ struct FCirrovaModulePlan
 	FCirrovaModulePlan(const FCirrovaModulePlan&) = delete;
 	FCirrovaModulePlan& operator=(const FCirrovaModulePlan&) = delete;
 
-	TUniquePtr<CirrovaContainer::FSimulator> Simulator;
+	TUniquePtr<CirrovaSimulation::FSimulator> Simulator;
 	uint64 Revision = 0;
 	TArray<FCirrovaBoundEffector> Effectors;
-	TArray<CirrovaContainer::FPortId> TriggerSourcePorts;
+	TArray<CirrovaSimulation::FPortId> TriggerSourcePorts;
 	// PT 只接收必要的数值采样描述；GT 计划保存在装配层按修订索引。
 	TArray<FCirrovaPtSampleBinding> PtSampleBindings;
 	uint64 LayoutId = 0;
@@ -658,7 +663,7 @@ struct FCirrovaPendingConstraintState
 	bool bHasStability = false;
 	FCirrovaStabilityPersistentSlot StabilitySlot;
 	bool bHasSolverRows = false;
-	CirrovaContainer::FCirrovaSolverPersistentState SolverState;
+	CirrovaSimulation::FCirrovaSolverPersistentState SolverState;
 
 	void Reset()
 	{
@@ -666,7 +671,7 @@ struct FCirrovaPendingConstraintState
 		bHasStability = false;
 		StabilitySlot = FCirrovaStabilityPersistentSlot();
 		bHasSolverRows = false;
-		SolverState = CirrovaContainer::FCirrovaSolverPersistentState();
+		SolverState = CirrovaSimulation::FCirrovaSolverPersistentState();
 	}
 };
 
@@ -759,8 +764,8 @@ struct FCirrovaVehicleRuntime
 	float TrackedEngineOmega = 0.0f;
 	float TrackedEngineRPM = 0.0f;
 	TArray<FCirrovaTrackRuntime> Tracks;
-	CirrovaContainer::FPortId TrackPairLeftRatioPort;
-	CirrovaContainer::FPortId TrackPairRightRatioPort;
+	CirrovaSimulation::FPortId TrackPairLeftRatioPort;
+	CirrovaSimulation::FPortId TrackPairRightRatioPort;
 
 	// 阶段钩子：每物理步一致的步号与逐钩子命令缓冲。
 	int32 VehicleId = INDEX_NONE;
@@ -832,7 +837,7 @@ struct FCirrovaVehicleRuntime
 	float TCSReleaseRate = 10.0f;
 
 	// 逐轮转向节信号端口（转向节端口索引 2）。
-	TArray<CirrovaContainer::FPortId> SteeringSignalPorts;
+	TArray<CirrovaSimulation::FPortId> SteeringSignalPorts;
 
 	// 参考转向角（rad；容器约定正值为右转），受转向速率限制。
 	float SteeringAngleRad = 0.0f;
@@ -890,7 +895,7 @@ struct FCirrovaVehicleRuntime
 	TArray<float> KnuckleBrakeTorquePerWheel;
 
 	// 逐轮转向节制动信号端口；信号经此直写，不再经过制动分发器。
-	TArray<CirrovaContainer::FPortId> BrakeSignalPorts;
+	TArray<CirrovaSimulation::FPortId> BrakeSignalPorts;
 
 	// ABS 逐轮调制（[0,1]，1 为全压）；物理线程读写，游戏线程只读遥测。
 	TArray<float> ABSModulation;
@@ -905,14 +910,14 @@ struct FCirrovaVehicleRuntime
 	bool bEnableABS = false;
 	bool bEnableTCS = false;
 
-	CirrovaContainer::FPortId ThrottleSignalPort;
-	CirrovaContainer::FPortId GearSignalPort;
+	CirrovaSimulation::FPortId ThrottleSignalPort;
+	CirrovaSimulation::FPortId GearSignalPort;
 	// 主仪表轴端口：单源自动解析，多源必须显式声明主源，禁止取第一个匹配项。
-	CirrovaContainer::FPortId EngineShaftPort;
-	CirrovaContainer::FPortId ClutchEngagePort;
+	CirrovaSimulation::FPortId EngineShaftPort;
+	CirrovaSimulation::FPortId ClutchEngagePort;
 	// 全部动力源及其端口；ThrottleSignalPorts 向所有动力源油门口写输入。
 	TArray<FCirrovaPowerSourceRuntime> PowerSources;
-	TArray<CirrovaContainer::FPortId> ThrottleSignalPorts;
+	TArray<CirrovaSimulation::FPortId> ThrottleSignalPorts;
 	// 逐动力源独立油门路由开关；输入契约为全局通道时为 false，统一走全局油门路径。
 	bool bPerPowerSourceThrottle = false;
 	// 每步缓存的各动力源油门（与 PowerSources 同序；由异步输入发布并清理）。

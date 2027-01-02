@@ -46,7 +46,7 @@ struct FCirrovaWheelFrictionSettings
 	// 为空、等于底盘粒子或粒子已禁用/失效时按单刚体（静态地面）处理。
 	Chaos::FGeometryParticleHandle* GroundParticle = nullptr;
 
-	// 本物理步开始时的轮端角速度（rad/s），来自容器上一步回读；
+	// 本物理步开始时的轮端角速度（rad/s），来自内核上一步回读；
 	// 约束在迭代内维护本地副本，制动与轮胎反作用实时更新它。
 	// 组模式下该字段存放该轮自身的角速度；组参考初始化时取
 	// GroupOmega = WheelAngularVelocity / GroupRatio（按槽位 Index 升序取首个有效值）。
