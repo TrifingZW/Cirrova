@@ -9,8 +9,8 @@ public class Cirrova : ModuleRules
 		// 物理后端依赖（Chaos / PhysicsCore）由 UBT 按目标平台补齐。
 		SetupModulePhysicsSupport(Target);
 
-		// 载具组件的公开头文件暴露容器类型，容器模块提供端口图与仿真核心。
-		PublicDependencyModuleNames.Add("CirrovaContainer");
+		// 载具组件的公开头文件暴露运行时句柄类型，仿真模块提供内核与 1D 求解核心。
+		PublicDependencyModuleNames.Add("CirrovaSimulation");
 
 		// 载具组件的公开配置暴露模块类型，模块包负责命令缓冲、注册表与内置效应器。
 		PublicDependencyModuleNames.Add("CirrovaModules");
