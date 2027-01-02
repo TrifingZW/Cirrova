@@ -1,13 +1,13 @@
-#include "CirrovaContainerUnits.h"
-#include "CirrovaContainerUnitHelpers.h"
+#include "CirrovaSimulationKernels.h"
+#include "CirrovaSimulationKernelHelpers.h"
 
 #include <algorithm>
 #include <cmath>
 #include <string>
 
-namespace CirrovaContainer
+namespace CirrovaSimulation
 {
-	FTrack::FTrack(std::vector<float> WheelRatios, const float InInertia, const float InMaxBrakeTorque)
+	FTrackKernel::FTrackKernel(std::vector<float> WheelRatios, const float InInertia, const float InMaxBrakeTorque)
 	{
 		WheelRatiosValue.reserve(WheelRatios.size());
 		for (const float Ratio : WheelRatios)
@@ -23,7 +23,7 @@ namespace CirrovaContainer
 			: 0.0f;
 	}
 
-	std::vector<FPortDescriptor> FTrack::PortDescriptors() const
+	std::vector<FPortDescriptor> FTrackKernel::PortDescriptors() const
 	{
 		std::vector<FPortDescriptor> Descriptors;
 		Descriptors.reserve(WheelRatiosValue.size() + 2);
@@ -38,7 +38,7 @@ namespace CirrovaContainer
 		return Descriptors;
 	}
 
-	FRotationalCoupling FTrack::RotationalCoupling(const FUnitContext&) const
+	FRotationalCoupling FTrackKernel::RotationalCoupling(const FKernelContext&) const
 	{
 		std::vector<std::pair<size_t, float>> Ratios;
 		Ratios.reserve(WheelRatiosValue.size());
@@ -49,7 +49,7 @@ namespace CirrovaContainer
 		return FRotationalCoupling::MakeRatios(std::move(Ratios));
 	}
 
-	float FTrack::Engagement(const FUnitContext& Context) const
+	float FTrackKernel::Engagement(const FKernelContext& Context) const
 	{
 		const FPortPayload* Payload = Context.Read(BrakePort());
 		if (Payload && Payload->Domain == EDomain::SignalScalar && std::isfinite(Payload->Signal))
@@ -59,14 +59,14 @@ namespace CirrovaContainer
 		return 0.0f;
 	}
 
-	std::vector<FRotationalConstraint> FTrack::RotationalConstraints(const FUnitContext& Context) const
+	std::vector<FRotationalConstraint> FTrackKernel::RotationalConstraints(const FKernelContext& Context) const
 	{
 		if (!(MaxBrakeTorqueValue > 0.0f)) { return {}; }
 		const float BrakeTorque = MaxBrakeTorqueValue * Engagement(Context);
 		return {FRotationalConstraint::Friction(DRIVE_PORT, std::nullopt, BrakeTorque)};
 	}
 
-	std::vector<FPortDescriptor> FTrackPair::PortDescriptors() const
+	std::vector<FPortDescriptor> FTrackPairKernel::PortDescriptors() const
 	{
 		return {
 			Detail::MakePortDescriptor("left_drive", EDomain::Rotational1D, EDirection::Bidirectional, 1),
@@ -76,12 +76,12 @@ namespace CirrovaContainer
 		};
 	}
 
-	FRotationalCoupling FTrackPair::RotationalCoupling(const FUnitContext&) const
+	FRotationalCoupling FTrackPairKernel::RotationalCoupling(const FKernelContext&) const
 	{
 		return FRotationalCoupling::MakeDisconnected();
 	}
 
-	std::vector<FRotationalConstraint> FTrackPair::RotationalConstraints(const FUnitContext& Context) const
+	std::vector<FRotationalConstraint> FTrackPairKernel::RotationalConstraints(const FKernelContext& Context) const
 	{
 		auto ReadRatio = [&Context](const size_t PortIndex, const float DefaultValue)
 		{

@@ -1,36 +1,24 @@
-#include "CirrovaContainerUnits.h"
-#include "CirrovaContainerUnitHelpers.h"
+#include "CirrovaSimulationKernels.h"
+#include "CirrovaSimulationKernelHelpers.h"
 
 #include <algorithm>
 #include <cmath>
-#include <string>
 
-namespace CirrovaContainer
+namespace CirrovaSimulation
 {
-	FChassis::FChassis(std::vector<FFrame> InMounts)
-		: Mounts(std::move(InMounts))
+	FChassisKernel::FChassisKernel(std::vector<FFrame> InMounts)
 	{
+		(void)InMounts;
 	}
 
-	std::vector<FPortDescriptor> FChassis::PortDescriptors() const
+	std::vector<FPortDescriptor> FChassisKernel::PortDescriptors() const
 	{
-		std::vector<FPortDescriptor> Descriptors;
-		Descriptors.reserve(Mounts.size());
-		for (size_t Index = 0; Index < Mounts.size(); ++Index)
-		{
-			const std::string Name = "mount" + std::to_string(Index);
-			Descriptors.push_back(Detail::MakePortDescriptor(Name.c_str(), EDomain::Spatial6DoF, EDirection::Bidirectional));
-		}
-		return Descriptors;
+		return {
+			Detail::MakePortDescriptor("mount", EDomain::Spatial6DoF, EDirection::Bidirectional, 8),
+		};
 	}
 
-	std::optional<FFrame> FChassis::PortMount(const size_t PortIndex) const
-	{
-		if (PortIndex >= Mounts.size()) { return std::nullopt; }
-		return Mounts[PortIndex];
-	}
-
-	FSuspension::FSuspension(
+	FSuspensionKernel::FSuspensionKernel(
 		const float InStiffness,
 		const float InDamping,
 		const float InRestLength,
@@ -45,7 +33,7 @@ namespace CirrovaContainer
 	{
 	}
 
-	std::vector<FPortDescriptor> FSuspension::PortDescriptors() const
+	std::vector<FPortDescriptor> FSuspensionKernel::PortDescriptors() const
 	{
 		return {
 			Detail::MakePortDescriptor("top", EDomain::Spatial6DoF, EDirection::Bidirectional),
@@ -53,14 +41,7 @@ namespace CirrovaContainer
 		};
 	}
 
-	std::optional<FFrame> FSuspension::PortMount(const size_t PortIndex) const
-	{
-		if (PortIndex != BOTTOM_PORT) { return std::nullopt; }
-		const float Translation[3] = {0.0f, -RestLengthValue, 0.0f};
-		return FFrame::FromTranslation(Translation);
-	}
-
-	FJointDesc FSuspension::SpatialJoint() const
+	FJointDesc FSuspensionKernel::SpatialJoint() const
 	{
 		return FJointDesc::PrismaticSpring(
 			0.0f,
@@ -74,12 +55,12 @@ namespace CirrovaContainer
 		);
 	}
 
-	FSteeringKnuckle::FSteeringKnuckle(const float InMaxBrakeTorque)
+	FSteeringKnuckleKernel::FSteeringKnuckleKernel(const float InMaxBrakeTorque)
 		: MaxBrakeTorqueValue(Detail::SanitizeNonNegativeFinite(InMaxBrakeTorque))
 	{
 	}
 
-	std::vector<FPortDescriptor> FSteeringKnuckle::PortDescriptors() const
+	std::vector<FPortDescriptor> FSteeringKnuckleKernel::PortDescriptors() const
 	{
 		return {
 			Detail::MakePortDescriptor("top", EDomain::Spatial6DoF, EDirection::Bidirectional),
@@ -90,12 +71,12 @@ namespace CirrovaContainer
 		};
 	}
 
-	FJointDesc FSteeringKnuckle::SpatialJoint() const
+	FJointDesc FSteeringKnuckleKernel::SpatialJoint() const
 	{
 		return FJointDesc::Revolute(0.0f, 1.0f, 0.0f);
 	}
 
-	float FSteeringKnuckle::Signal(const FUnitContext& Context, const size_t Index) const
+	float FSteeringKnuckleKernel::Signal(const FKernelContext& Context, const size_t Index) const
 	{
 		const FPortPayload* Payload = Context.Read(Index);
 		if (Payload && Payload->Domain == EDomain::SignalScalar && std::isfinite(Payload->Signal))
@@ -105,7 +86,7 @@ namespace CirrovaContainer
 		return 0.0f;
 	}
 
-	std::vector<FRotationalConstraint> FSteeringKnuckle::RotationalConstraints(const FUnitContext& Context) const
+	std::vector<FRotationalConstraint> FSteeringKnuckleKernel::RotationalConstraints(const FKernelContext& Context) const
 	{
 		const float Engagement = Signal(Context, BRAKE_PORT);
 		if (Engagement <= 0.0f) { return {}; }

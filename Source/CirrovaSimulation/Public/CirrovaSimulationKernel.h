@@ -1,18 +1,27 @@
 #pragma once
 
-#include "CirrovaContainerGraph.h"
+#include "CirrovaSimulationTopology.h"
 
 #include <optional>
+#include <utility>
+#include <vector>
 
-namespace CirrovaContainer
+namespace CirrovaSimulation
 {
-	/** 单元运行时上下文：只读访问所属节点的端口表与载荷表。 */
-	class FUnitContext
+	/** 内核运行时上下文：按端口索引读取载荷与连接状态。 */
+	class FKernelContext
 	{
 	public:
-		FUnitContext(const std::vector<FPortId>& InPorts, const FPortPayloads& InPayloads)
+		FKernelContext(const std::vector<FPortId>& InPorts, const FPortPayloads& InPayloads)
 			: Ports(InPorts)
 			, Payloads(InPayloads)
+		{
+		}
+
+		FKernelContext(const FTopology& InTopology, const std::vector<FPortId>& InPorts, const FPortPayloads& InPayloads)
+			: Ports(InPorts)
+			, Payloads(InPayloads)
+			, TopologyPtr(&InTopology)
 		{
 		}
 
@@ -22,15 +31,25 @@ namespace CirrovaContainer
 			return Payloads.Find(Ports[Index]);
 		}
 
+		/** 端口是否存在连接；无拓扑信息时按已连接处理。 */
+		bool IsConnected(const size_t Index) const
+		{
+			if (TopologyPtr == nullptr) { return true; }
+			if (Index >= Ports.size()) { return false; }
+			const FTopologyPort* Port = TopologyPtr->GetPort(Ports[Index]);
+			return Port != nullptr && !Port->ConnectedEdges.empty();
+		}
+
 		size_t Size() const { return Ports.size(); }
 		bool IsEmpty() const { return Ports.empty(); }
 
 	private:
 		const std::vector<FPortId>& Ports;
 		const FPortPayloads& Payloads;
+		const FTopology* TopologyPtr = nullptr;
 	};
 
-	/** 单元内部旋转端口之间的耦合方式。 */
+	/** 内核内部旋转端口之间的耦合方式。 */
 	struct FRotationalCoupling
 	{
 		enum class EKind
@@ -157,28 +176,22 @@ namespace CirrovaContainer
 		}
 	};
 
-	/** 零部件单元的统一接口；单元只声明自身能力，不感知图结构。 */
-	class CIRROVACONTAINER_API IUnit
+	/** 物理内核统一接口：声明端口与物理能力，不感知拓扑结构。 */
+	class CIRROVASIMULATION_API FCirrovaPhysicsKernel
 	{
 	public:
-		virtual ~IUnit() = default;
+		virtual ~FCirrovaPhysicsKernel() = default;
 
 		virtual std::vector<FPortDescriptor> PortDescriptors() const = 0;
 
-		/** 模块随编译计划暴露的元数据；内置单元默认不暴露。 */
-		virtual std::optional<FModuleMetadata> ModuleMetadata() const { return std::nullopt; }
-
-		/** 模块实例可选的执行模式；为空时编译期使用元数据执行类别。 */
-		virtual std::vector<FExecutionModeDesc> ModuleModes() const { return {}; }
-
-		/** 旋转部件的转动惯量，非旋转单元保持 0。 */
+		/** 旋转部件的转动惯量，非旋转内核保持 0。 */
 		virtual float RotationalInertia() const { return 0.0f; }
 
-		/** 单元所在旋转轴的最大角速度上限（rad/s）；0 表示不限。 */
+		/** 内核所在旋转轴的最大角速度上限（rad/s）；0 表示不限。 */
 		virtual float MaxAngularVelocity() const { return 0.0f; }
 
 		/** 作用在指定端口上的外力矩，非驱动端口返回 0。 */
-		virtual float PortTorque(const FUnitContext& Context, size_t PortIndex) const
+		virtual float PortTorque(const FKernelContext& Context, size_t PortIndex) const
 		{
 			(void)Context;
 			(void)PortIndex;
@@ -193,14 +206,14 @@ namespace CirrovaContainer
 		}
 
 		/** 内部旋转端口之间的耦合方式。 */
-		virtual FRotationalCoupling RotationalCoupling(const FUnitContext& Context) const
+		virtual FRotationalCoupling RotationalCoupling(const FKernelContext& Context) const
 		{
 			(void)Context;
 			return FRotationalCoupling::MakeRigid();
 		}
 
 		/** 1D 旋转域的速度级约束。 */
-		virtual std::vector<FRotationalConstraint> RotationalConstraints(const FUnitContext& Context) const
+		virtual std::vector<FRotationalConstraint> RotationalConstraints(const FKernelContext& Context) const
 		{
 			(void)Context;
 			return {};
@@ -209,7 +222,7 @@ namespace CirrovaContainer
 		/** 信号端口转发映射：`(输入端口索引, 输出端口索引)`。 */
 		virtual std::vector<std::pair<size_t, size_t>> SignalRoutes() const { return {}; }
 
-		/** 单元在空间连接上附加的相对运动自由度。 */
+		/** 内核在空间连接上附加的相对运动自由度。 */
 		virtual FJointDesc SpatialJoint() const { return FJointDesc::Rigid(); }
 
 		/** 是否为空间运动学树的根。 */

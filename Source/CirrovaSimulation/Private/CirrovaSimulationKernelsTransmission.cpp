@@ -1,13 +1,13 @@
-#include "CirrovaContainerUnits.h"
-#include "CirrovaContainerUnitHelpers.h"
+#include "CirrovaSimulationKernels.h"
+#include "CirrovaSimulationKernelHelpers.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 
-namespace CirrovaContainer
+namespace CirrovaSimulation
 {
-	FGearbox::FGearbox(
+	FGearboxKernel::FGearboxKernel(
 		std::vector<float> InForwardRatios,
 		std::vector<float> InReverseRatios,
 		const float InFinalDriveRatio,
@@ -21,7 +21,7 @@ namespace CirrovaContainer
 	{
 	}
 
-	std::vector<FPortDescriptor> FGearbox::PortDescriptors() const
+	std::vector<FPortDescriptor> FGearboxKernel::PortDescriptors() const
 	{
 		return {
 			Detail::MakePortDescriptor("gear", EDomain::SignalScalar, EDirection::Input),
@@ -30,7 +30,7 @@ namespace CirrovaContainer
 		};
 	}
 
-	float FGearbox::GearRatio(const int32_t Gear) const
+	float FGearboxKernel::GearRatio(const int32_t Gear) const
 	{
 		if (Gear == 0) { return 0.0f; }
 		if (!std::isfinite(FinalDriveValue) || FinalDriveValue <= 0.0f) { return 0.0f; }
@@ -57,7 +57,7 @@ namespace CirrovaContainer
 		return -Magnitude;
 	}
 
-	FRotationalCoupling FGearbox::RotationalCoupling(const FUnitContext& Context) const
+	FRotationalCoupling FGearboxKernel::RotationalCoupling(const FKernelContext& Context) const
 	{
 		const FPortPayload* Payload = Context.Read(GEAR_PORT);
 		if (!Payload || Payload->Domain != EDomain::SignalScalar || !std::isfinite(Payload->Signal))
@@ -87,13 +87,13 @@ namespace CirrovaContainer
 		return FRotationalCoupling::MakeRatios({{OUTPUT_PORT, Ratio}});
 	}
 
-	FClutch::FClutch(const float InMaxTorque, const float InInertia)
+	FClutchKernel::FClutchKernel(const float InMaxTorque, const float InInertia)
 		: MaxTorqueValue(Detail::SanitizeNonNegativeFinite(InMaxTorque))
 		, InertiaValue(Detail::SanitizeNonNegativeFinite(InInertia))
 	{
 	}
 
-	std::vector<FPortDescriptor> FClutch::PortDescriptors() const
+	std::vector<FPortDescriptor> FClutchKernel::PortDescriptors() const
 	{
 		return {
 			Detail::MakePortDescriptor("engage", EDomain::SignalScalar, EDirection::Input),
@@ -102,12 +102,12 @@ namespace CirrovaContainer
 		};
 	}
 
-	FRotationalCoupling FClutch::RotationalCoupling(const FUnitContext&) const
+	FRotationalCoupling FClutchKernel::RotationalCoupling(const FKernelContext&) const
 	{
 		return FRotationalCoupling::MakeDisconnected();
 	}
 
-	float FClutch::Engagement(const FUnitContext& Context) const
+	float FClutchKernel::Engagement(const FKernelContext& Context) const
 	{
 		const FPortPayload* Payload = Context.Read(ENGAGE_PORT);
 		if (Payload && Payload->Domain == EDomain::SignalScalar && std::isfinite(Payload->Signal))
@@ -117,19 +117,19 @@ namespace CirrovaContainer
 		return 0.0f;
 	}
 
-	std::vector<FRotationalConstraint> FClutch::RotationalConstraints(const FUnitContext& Context) const
+	std::vector<FRotationalConstraint> FClutchKernel::RotationalConstraints(const FKernelContext& Context) const
 	{
 		const float Value = Engagement(Context);
 		if (Value <= 0.0f) { return {}; }
 		return {FRotationalConstraint::Friction(INPUT_PORT, OUTPUT_PORT, Value * MaxTorqueValue)};
 	}
 
-	FBrake::FBrake(const float InMaxTorque)
+	FBrakeKernel::FBrakeKernel(const float InMaxTorque)
 		: MaxTorqueValue(Detail::SanitizeNonNegativeFinite(InMaxTorque))
 	{
 	}
 
-	std::vector<FPortDescriptor> FBrake::PortDescriptors() const
+	std::vector<FPortDescriptor> FBrakeKernel::PortDescriptors() const
 	{
 		return {
 			Detail::MakePortDescriptor("brake", EDomain::SignalScalar, EDirection::Input),
@@ -137,7 +137,7 @@ namespace CirrovaContainer
 		};
 	}
 
-	float FBrake::Engagement(const FUnitContext& Context) const
+	float FBrakeKernel::Engagement(const FKernelContext& Context) const
 	{
 		const FPortPayload* Payload = Context.Read(BRAKE_PORT);
 		if (Payload && Payload->Domain == EDomain::SignalScalar && std::isfinite(Payload->Signal))
@@ -147,7 +147,7 @@ namespace CirrovaContainer
 		return 0.0f;
 	}
 
-	std::vector<FRotationalConstraint> FBrake::RotationalConstraints(const FUnitContext& Context) const
+	std::vector<FRotationalConstraint> FBrakeKernel::RotationalConstraints(const FKernelContext& Context) const
 	{
 		const float Value = Engagement(Context);
 		if (Value <= 0.0f) { return {}; }

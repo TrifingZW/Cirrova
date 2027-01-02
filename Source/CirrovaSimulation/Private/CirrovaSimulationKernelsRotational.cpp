@@ -1,37 +1,27 @@
-#include "CirrovaContainerUnits.h"
-#include "CirrovaContainerUnitHelpers.h"
+#include "CirrovaSimulationKernels.h"
+#include "CirrovaSimulationKernelHelpers.h"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <string>
+#include <utility>
 
-namespace CirrovaContainer
+namespace CirrovaSimulation
 {
-	FEngine::FEngine(const float InMaxTorque, const float InMaxAngularVelocity, const float Inertia)
-		: FEngine(FEngineParams::Make(InMaxTorque, InMaxAngularVelocity, Inertia))
+	FEngineKernel::FEngineKernel(const float InMaxTorque, const float InMaxAngularVelocity, const float Inertia)
+		: FEngineKernel(FEngineParams::Make(InMaxTorque, InMaxAngularVelocity, Inertia))
 	{
 	}
 
-	FEngine::FEngine(const FEngineParams& Params)
+	FEngineKernel::FEngineKernel(const FEngineParams& Params)
 	{
 		const float Epsilon = std::numeric_limits<float>::epsilon();
 		MaxAngularVelocityValue = std::isfinite(Params.MaxAngularVelocity)
 			? std::fmax(Params.MaxAngularVelocity, Epsilon)
 			: Epsilon;
 		MaxTorqueValue = std::isfinite(Params.MaxTorque) ? std::fmax(Params.MaxTorque, 0.0f) : 0.0f;
-
-		for (FTorqueCurvePoint Point : Params.Curve)
-		{
-			if (!std::isfinite(Point.SpeedRatio) || !std::isfinite(Point.TorqueScale)) { continue; }
-			Point.SpeedRatio = std::clamp(Point.SpeedRatio, 0.0f, 1.0f);
-			Point.TorqueScale = std::clamp(Point.TorqueScale, 0.0f, 1.0f);
-			Curve.push_back(Point);
-		}
-		std::stable_sort(Curve.begin(), Curve.end(), [](const FTorqueCurvePoint& Left, const FTorqueCurvePoint& Right)
-		{
-			return Left.SpeedRatio < Right.SpeedRatio;
-		});
+		Curve = Detail::SanitizeTorqueCurve(Params.Curve);
 
 		IdleAngularVelocity = std::isfinite(Params.IdleAngularVelocity)
 			? std::clamp(Params.IdleAngularVelocity, 0.0f, MaxAngularVelocityValue)
@@ -45,30 +35,14 @@ namespace CirrovaContainer
 		InertiaValue = std::isfinite(Params.Inertia) ? std::fmax(Params.Inertia, 0.0f) : 0.0f;
 	}
 
-	float FEngine::TorqueScale(const float SpeedRatio) const
+	float FEngineKernel::TorqueScale(const float SpeedRatio) const
 	{
-		const float Epsilon = std::numeric_limits<float>::epsilon();
 		const float Ratio = std::isfinite(SpeedRatio) ? std::clamp(SpeedRatio, 0.0f, 1.0f) : 0.0f;
 		if (Curve.empty()) { return std::clamp(1.0f - Ratio, 0.0f, 1.0f); }
-		if (Curve.size() == 1) { return Curve[0].TorqueScale; }
-
-		FTorqueCurvePoint Previous = Curve[0];
-		for (size_t Index = 1; Index < Curve.size(); ++Index)
-		{
-			const FTorqueCurvePoint& Point = Curve[Index];
-			if (Ratio <= Point.SpeedRatio)
-			{
-				const float Width = Point.SpeedRatio - Previous.SpeedRatio;
-				if (Width <= Epsilon) { return Point.TorqueScale; }
-				const float T = std::clamp((Ratio - Previous.SpeedRatio) / Width, 0.0f, 1.0f);
-				return Previous.TorqueScale + (Point.TorqueScale - Previous.TorqueScale) * T;
-			}
-			Previous = Point;
-		}
-		return Curve.back().TorqueScale;
+		return Detail::SampleTorqueCurve(Curve, Ratio);
 	}
 
-	float FEngine::Torque(const float Throttle, const float AngularVelocity) const
+	float FEngineKernel::Torque(const float Throttle, const float AngularVelocity) const
 	{
 		const float Epsilon = std::numeric_limits<float>::epsilon();
 		const float ClampedThrottle = std::isfinite(Throttle) ? std::clamp(Throttle, 0.0f, 1.0f) : 0.0f;
@@ -86,14 +60,14 @@ namespace CirrovaContainer
 		return std::fmax(Full, Idle);
 	}
 
-	float FEngine::BrakingTorque(const float AngularVelocity) const
+	float FEngineKernel::BrakingTorque(const float AngularVelocity) const
 	{
 		if (EngineBrakingTorque <= 0.0f || !std::isfinite(AngularVelocity)) { return 0.0f; }
 		const float SpeedRatio = std::clamp(AngularVelocity / MaxAngularVelocityValue, 0.0f, 1.0f);
 		return EngineBrakingTorque * SpeedRatio;
 	}
 
-	float FEngine::Signal(const FUnitContext& Context, const size_t Index) const
+	float FEngineKernel::Signal(const FKernelContext& Context, const size_t Index) const
 	{
 		const FPortPayload* Payload = Context.Read(Index);
 		if (Payload && Payload->Domain == EDomain::SignalScalar && std::isfinite(Payload->Signal))
@@ -103,7 +77,7 @@ namespace CirrovaContainer
 		return 0.0f;
 	}
 
-	float FEngine::ShaftAngularVelocity(const FUnitContext& Context) const
+	float FEngineKernel::ShaftAngularVelocity(const FKernelContext& Context) const
 	{
 		const FPortPayload* Payload = Context.Read(SHAFT_PORT);
 		if (Payload && Payload->Domain == EDomain::Rotational1D && std::isfinite(Payload->AngularVelocity))
@@ -113,7 +87,7 @@ namespace CirrovaContainer
 		return 0.0f;
 	}
 
-	std::vector<FPortDescriptor> FEngine::PortDescriptors() const
+	std::vector<FPortDescriptor> FEngineKernel::PortDescriptors() const
 	{
 		return {
 			Detail::MakePortDescriptor("throttle", EDomain::SignalScalar, EDirection::Input),
@@ -121,12 +95,12 @@ namespace CirrovaContainer
 		};
 	}
 
-	float FEngine::RotationalInertia() const
+	float FEngineKernel::RotationalInertia() const
 	{
 		return InertiaValue;
 	}
 
-	float FEngine::PortTorque(const FUnitContext& Context, const size_t PortIndex) const
+	float FEngineKernel::PortTorque(const FKernelContext& Context, const size_t PortIndex) const
 	{
 		if (PortIndex != SHAFT_PORT) { return 0.0f; }
 		const float Throttle = Signal(Context, THROTTLE_PORT);
@@ -134,7 +108,7 @@ namespace CirrovaContainer
 		return Torque(Throttle, AngularVelocity);
 	}
 
-	std::vector<FRotationalConstraint> FEngine::RotationalConstraints(const FUnitContext& Context) const
+	std::vector<FRotationalConstraint> FEngineKernel::RotationalConstraints(const FKernelContext& Context) const
 	{
 		const float Throttle = Signal(Context, THROTTLE_PORT);
 		if (Throttle > 0.01f) { return {}; }
@@ -145,13 +119,13 @@ namespace CirrovaContainer
 		return {FRotationalConstraint::Friction(SHAFT_PORT, std::nullopt, Braking)};
 	}
 
-	FAxle::FAxle(const size_t InOutputCount, const float InInertia)
+	FAxleKernel::FAxleKernel(const size_t InOutputCount, const float InInertia)
 		: OutputCount(InOutputCount)
 		, InertiaValue(Detail::SanitizeNonNegativeFinite(InInertia))
 	{
 	}
 
-	std::vector<FPortDescriptor> FAxle::PortDescriptors() const
+	std::vector<FPortDescriptor> FAxleKernel::PortDescriptors() const
 	{
 		std::vector<FPortDescriptor> Descriptors;
 		Descriptors.reserve(OutputCount + 1);
@@ -165,20 +139,20 @@ namespace CirrovaContainer
 		return Descriptors;
 	}
 
-	FDifferential::FDifferential(const size_t InOutputCount, const float InMaxTorque, const float InInertia)
+	FDifferentialKernel::FDifferentialKernel(const size_t InOutputCount, const float InMaxTorque, const float InInertia)
 		: OutputCount(InOutputCount)
 		, MaxTorqueValue(Detail::SanitizeNonNegativeFinite(InMaxTorque))
 		, InertiaValue(Detail::SanitizeNonNegativeFinite(InInertia))
 	{
 	}
 
-	void FDifferential::SetSpeedRatioMode(const bool bEnable, const float InLimitedSlipRatio)
+	void FDifferentialKernel::SetSpeedRatioMode(const bool bEnable, const float InLimitedSlipRatio)
 	{
 		bSpeedRatioMode = bEnable;
 		LimitedSlipRatioValue = std::isfinite(InLimitedSlipRatio) ? InLimitedSlipRatio : 1.4f;
 	}
 
-	std::vector<FPortDescriptor> FDifferential::PortDescriptors() const
+	std::vector<FPortDescriptor> FDifferentialKernel::PortDescriptors() const
 	{
 		std::vector<FPortDescriptor> Descriptors;
 		Descriptors.reserve(OutputCount + 1);
@@ -191,12 +165,12 @@ namespace CirrovaContainer
 		return Descriptors;
 	}
 
-	FRotationalCoupling FDifferential::RotationalCoupling(const FUnitContext&) const
+	FRotationalCoupling FDifferentialKernel::RotationalCoupling(const FKernelContext&) const
 	{
 		return FRotationalCoupling::MakeDisconnected();
 	}
 
-	std::vector<FRotationalConstraint> FDifferential::RotationalConstraints(const FUnitContext&) const
+	std::vector<FRotationalConstraint> FDifferentialKernel::RotationalConstraints(const FKernelContext&) const
 	{
 		if (OutputCount == 0) { return {}; }
 
@@ -223,7 +197,7 @@ namespace CirrovaContainer
 		return Constraints;
 	}
 
-	FWheel::FWheel(
+	FWheelKernel::FWheelKernel(
 		const float InInertia,
 		const float InFrictionTorque,
 		const float InRadius,
@@ -237,22 +211,91 @@ namespace CirrovaContainer
 	{
 	}
 
-	std::vector<FPortDescriptor> FWheel::PortDescriptors() const
+	std::vector<FPortDescriptor> FWheelKernel::PortDescriptors() const
 	{
 		return {
-			Detail::MakePortDescriptor("shaft", EDomain::Rotational1D, EDirection::Input, 2),
+			Detail::MakePortDescriptor("shaft", EDomain::Rotational1D, EDirection::Bidirectional, 2),
 			Detail::MakePortDescriptor("mount", EDomain::Spatial6DoF, EDirection::Bidirectional),
 		};
 	}
 
-	FJointDesc FWheel::SpatialJoint() const
+	FJointDesc FWheelKernel::SpatialJoint() const
 	{
 		return FJointDesc::Revolute(1.0f, 0.0f, 0.0f);
 	}
 
-	std::vector<FRotationalConstraint> FWheel::RotationalConstraints(const FUnitContext&) const
+	std::vector<FRotationalConstraint> FWheelKernel::RotationalConstraints(const FKernelContext&) const
 	{
 		if (FrictionTorqueValue <= 0.0f) { return {}; }
 		return {FRotationalConstraint::Friction(SHAFT_PORT, std::nullopt, FrictionTorqueValue)};
+	}
+
+	FShaftLoadKernel::FShaftLoadKernel(
+		std::vector<FTorqueCurvePoint> InLoadCurve,
+		const float InMaxLoadTorqueNm,
+		const float InReferenceOmegaRadPerSec
+	)
+		: Curve(Detail::SanitizeTorqueCurve(std::move(InLoadCurve)))
+		, MaxLoadTorqueNm(Detail::SanitizeNonNegativeFinite(InMaxLoadTorqueNm))
+		, ReferenceOmegaRadPerSec(std::isfinite(InReferenceOmegaRadPerSec) ? std::fabs(InReferenceOmegaRadPerSec) : 0.0f)
+	{
+	}
+
+	float FShaftLoadKernel::TorqueScale(const float SpeedRatio) const
+	{
+		if (Curve.empty()) { return 1.0f; }
+		return Detail::SampleTorqueCurve(Curve, SpeedRatio);
+	}
+
+	float FShaftLoadKernel::LoadTorque(const float AngularVelocity, const float LoadSignal) const
+	{
+		if (!(MaxLoadTorqueNm > 0.0f)) { return 0.0f; }
+		if (!std::isfinite(AngularVelocity) || AngularVelocity == 0.0f) { return 0.0f; }
+		const float SignalValue = std::isfinite(LoadSignal) ? std::clamp(LoadSignal, 0.0f, 1.0f) : 1.0f;
+		if (SignalValue <= 0.0f) { return 0.0f; }
+		const float Ratio = ReferenceOmegaRadPerSec > 0.0f
+			? std::fabs(AngularVelocity) / ReferenceOmegaRadPerSec
+			: 0.0f;
+		const float Magnitude = TorqueScale(Ratio) * MaxLoadTorqueNm * SignalValue;
+		if (!std::isfinite(Magnitude) || Magnitude <= 0.0f) { return 0.0f; }
+		return AngularVelocity > 0.0f ? -Magnitude : Magnitude;
+	}
+
+	float FShaftLoadKernel::Signal(const FKernelContext& Context, const size_t Index, bool& bOutValid) const
+	{
+		const FPortPayload* Payload = Context.Read(Index);
+		if (!Payload || Payload->Domain != EDomain::SignalScalar || !std::isfinite(Payload->Signal))
+		{
+			bOutValid = false;
+			return 1.0f;
+		}
+		bOutValid = true;
+		return std::clamp(Payload->Signal, 0.0f, 1.0f);
+	}
+
+	std::vector<FPortDescriptor> FShaftLoadKernel::PortDescriptors() const
+	{
+		return {
+			Detail::MakePortDescriptor("shaft", EDomain::Rotational1D, EDirection::Bidirectional),
+			Detail::MakePortDescriptor("load", EDomain::SignalScalar, EDirection::Input),
+		};
+	}
+
+	float FShaftLoadKernel::PortTorque(const FKernelContext& Context, const size_t PortIndex) const
+	{
+		if (PortIndex != SHAFT_PORT) { return 0.0f; }
+		const FPortPayload* Shaft = Context.Read(SHAFT_PORT);
+		if (!Shaft || Shaft->Domain != EDomain::Rotational1D || !std::isfinite(Shaft->AngularVelocity))
+		{
+			return 0.0f;
+		}
+		float LoadSignal = 1.0f;
+		if (Context.IsConnected(LOAD_PORT))
+		{
+			bool bValid = false;
+			const float Value = Signal(Context, LOAD_PORT, bValid);
+			LoadSignal = bValid ? Value : 1.0f;
+		}
+		return LoadTorque(Shaft->AngularVelocity, LoadSignal);
 	}
 }

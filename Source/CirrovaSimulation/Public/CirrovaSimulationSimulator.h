@@ -1,18 +1,18 @@
 #pragma once
 
-#include "CirrovaContainerCompiler.h"
+#include "CirrovaSimulationExecution.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <vector>
 
-namespace CirrovaContainer
+namespace CirrovaSimulation
 {
 	/**
 	 * 1D 约束行持久状态标志（FCirrovaSolverPersistentRow::Flags）。
 	 *
-	 * 现有 1D 求解器每步重建约束行，PGS 与隐式 active-set 都不把上一行冲量作为下一步输入；
+	 * 1D 求解器每步重建约束行，PGS 与隐式 active-set 都不把上一行冲量作为下一步输入；
 	 * 这里记录最近一次求解得到的隐式 active-set 分类，供状态记录/重演核对。
 	 * Active 表示该行最终参与 KKT 等式/active 行（非滑移），Stick 表示有界行处于粘着
 	 * active 状态。现有实现没有 warm-start 字段，WarmStarted 保留但当前恒为 0。
@@ -53,28 +53,23 @@ namespace CirrovaContainer
 		IncompatibleSlot,
 	};
 
-	/** 载具仿真器：持有编辑态拓扑、编译产物与运行态载荷。 */
-	class CIRROVACONTAINER_API FSimulator
+	/** 载具仿真器：持有编译拓扑、执行数据与运行态载荷。 */
+	class CIRROVASIMULATION_API FSimulator
 	{
 	public:
-		/** 空拓扑仿真器。 */
-		FSimulator();
+		FSimulator() = default;
 
-		/** 编译初始拓扑并对齐载荷槽位；失败返回空。 */
+		/** 编译拓扑并对齐载荷槽位；失败返回空。 */
 		static std::unique_ptr<FSimulator> Create(
-			FGraph Topology,
+			FTopology Topology,
 			uint64_t Capabilities = 0,
 			FCompileError* OutError = nullptr
 		);
 
-		/** 复制当前拓扑并编译为独立分支；不继承载荷，不修改源。 */
-		std::unique_ptr<FSimulator> ForkTopology(FCompileError* OutError = nullptr) const;
-
-		/** 在同源、已编译且不同的仿真器间复制共有节点的端口载荷；失败不留下部分写入。 */
+		/** 按节点稳定模块 ID 与端口索引/域复制共有节点的端口载荷；失败不留下部分写入。 */
 		EInheritResult InheritPayloads(const FSimulator& Source);
 
-		FGraph& Graph() { return GraphValue; }
-		const FGraph& Graph() const { return GraphValue; }
+		const FTopology& Topology() const { return TopologyValue; }
 
 		FCompiledVehicle& Compiled() { return CompiledValue; }
 		const FCompiledVehicle& Compiled() const { return CompiledValue; }
@@ -85,7 +80,7 @@ namespace CirrovaContainer
 		uint64_t Capabilities() const { return CapabilityBits; }
 		void SetCapabilities(uint64_t Capabilities) { CapabilityBits = Capabilities; }
 
-		/** 1D 岛隐式耦合求解开关；默认关闭，保持 PGS 旧行为。 */
+		/** 1D 岛隐式耦合求解开关；默认关闭，保持 PGS 行为。 */
 		void SetImplicitIslandSolveEnabled(bool bEnabled) { bImplicitIslandSolve = bEnabled; }
 		bool IsImplicitIslandSolveEnabled() const { return bImplicitIslandSolve; }
 
@@ -110,7 +105,7 @@ namespace CirrovaContainer
 		/** 按当前拓扑与宿主能力立即重编译，并对齐载荷槽位；失败保留旧计划。 */
 		bool Recompile(FCompileError* OutError = nullptr);
 
-		/** 拓扑变更时先重编译，再同步控制信号；不推进 1D 动力流。 */
+		/** 同步控制信号；不推进 1D 动力流。 */
 		bool SyncSignals(FCompileError* OutError = nullptr);
 
 		/** 同步控制信号并推进一个物理帧；DeltaTime 非有限或非正值时返回 false 且不修改状态。 */
@@ -130,9 +125,9 @@ namespace CirrovaContainer
 		bool AddTorque(FPortId Port, float Torque);
 
 	private:
-		bool Initialize(FGraph Topology, uint64_t Capabilities, FCompileError* OutError);
+		bool Initialize(FTopology Topology, uint64_t Capabilities, FCompileError* OutError);
 
-		FGraph GraphValue;
+		FTopology TopologyValue;
 		FCompiledVehicle CompiledValue;
 		FPortPayloads PayloadValue;
 		uint64_t CapabilityBits = 0;

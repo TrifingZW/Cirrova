@@ -1,8 +1,14 @@
 #pragma once
 
-#include "CirrovaContainerGraph.h"
+#include "CirrovaSimulationTopology.h"
 
-namespace CirrovaContainer
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace CirrovaSimulation
 {
 	enum class ECompileErrorKind : int32_t
 	{
@@ -10,10 +16,8 @@ namespace CirrovaContainer
 		SignalCycle,
 		SpatialCycle,
 		SpatialDisconnected,
-		ModeUnresolved,
-		ModeAmbiguous,
 		DuplicateStableId,
-		/** 模块模式所需宿主能力缺失。 */
+		/** 模块所需宿主能力缺失。 */
 		UnknownCapability,
 		/** 端口域与边语义不匹配。 */
 		DomainMismatch,
@@ -21,16 +25,16 @@ namespace CirrovaContainer
 		CapacityExceeded,
 		/** 引用的节点或端口不存在。 */
 		UnknownPort,
+		/** 存在多个标记为空间根的内核。 */
+		MultipleSpatialRoots,
 	};
 
 	/** 拓扑编译失败原因。 */
-	struct CIRROVACONTAINER_API FCompileError
+	struct CIRROVASIMULATION_API FCompileError
 	{
 		ECompileErrorKind Kind = ECompileErrorKind::None;
 		std::vector<FPortId> Ports;
 		FNodeId Node;
-		uint64_t ModuleType = 0;
-		std::vector<uint32_t> ModeIds;
 		uint64_t StableId = 0;
 		FNodeId First;
 		FNodeId Second;
@@ -44,7 +48,7 @@ namespace CirrovaContainer
 		std::string ToString() const;
 	};
 
-	/** 1D 旋转动力岛：通过旋转边或单元内部潜在耦合相互连通的端口组。 */
+	/** 1D 旋转动力岛：通过旋转边或内核内部潜在耦合相互连通的端口组。 */
 	struct FDrivetrainIsland
 	{
 		std::vector<FPortId> PortValues;
@@ -74,14 +78,12 @@ namespace CirrovaContainer
 	struct FCompiledModule
 	{
 		FNodeId Node;
-		FModuleMetadata Metadata;
+		uint64_t StableModuleId = 0;
 		std::vector<FPortId> Ports;
-		uint32_t ModeId = 0;
-		uint32_t ClassMask = 0;
 	};
 
 	/** 拓扑编译产物：运行态使用的扁平化执行数据。 */
-	struct CIRROVACONTAINER_API FCompiledVehicle
+	struct CIRROVASIMULATION_API FCompiledVehicle
 	{
 		std::vector<std::pair<FPortId, FPortId>> SignalPlanValues;
 		std::vector<FDrivetrainIsland> DrivetrainIslandValues;
@@ -98,11 +100,11 @@ namespace CirrovaContainer
 	};
 
 	/** 将拓扑编译为运行态执行数据；能力位为 0。 */
-	CIRROVACONTAINER_API bool Compile(const FGraph& Graph, FCompiledVehicle& OutCompiled, FCompileError* OutError = nullptr);
+	CIRROVASIMULATION_API bool Compile(const FTopology& Topology, FCompiledVehicle& OutCompiled, FCompileError* OutError = nullptr);
 
 	/** 在给定宿主能力位下将拓扑编译为运行态执行数据；失败时不修改 OutCompiled。 */
-	CIRROVACONTAINER_API bool CompileWithCapabilities(
-		const FGraph& Graph,
+	CIRROVASIMULATION_API bool CompileWithCapabilities(
+		const FTopology& Topology,
 		uint64_t Capabilities,
 		FCompiledVehicle& OutCompiled,
 		FCompileError* OutError = nullptr

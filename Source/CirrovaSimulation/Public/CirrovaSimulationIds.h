@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-namespace CirrovaContainer
+namespace CirrovaSimulation
 {
 	/** 世代索引的失效值。 */
 	constexpr uint32_t InvalidIndex = 0xFFFFFFFFu;

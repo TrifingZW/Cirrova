@@ -1,18 +1,15 @@
 #pragma once
 
-#include "CirrovaContainerIds.h"
+#include "CirrovaSimulationIds.h"
 
 #include <cstdint>
-#include <optional>
 #include <string>
-#include <utility>
-#include <vector>
 
-#ifndef CIRROVACONTAINER_API
-#define CIRROVACONTAINER_API
+#ifndef CIRROVASIMULATION_API
+#define CIRROVASIMULATION_API
 #endif
 
-namespace CirrovaContainer
+namespace CirrovaSimulation
 {
 	/** 物理域：决定端口能否连接以及端口载荷语义。 */
 	enum class EDomain : int32_t
@@ -30,7 +27,7 @@ namespace CirrovaContainer
 		Bidirectional = 2,
 	};
 
-	/** 模块执行类别；容器只写入编译计划，具体执行由宿主负责。 */
+	/** 模块执行类别；内核只描述自身类别，具体执行由宿主负责。 */
 	enum class EExecutionClass : uint32_t
 	{
 		Signal = 0,
@@ -49,32 +46,13 @@ namespace CirrovaContainer
 		return Bit < 8u ? (1u << Bit) : 0u;
 	}
 
-	/** 端口描述符：单元实例化时声明的端口配置。 */
+	/** 端口描述符：内核实例化时声明的端口配置。 */
 	struct FPortDescriptor
 	{
 		std::string Name;
 		EDomain Domain = EDomain::SignalScalar;
 		EDirection Direction = EDirection::Input;
 		uint32_t MaxConnections = 1;
-	};
-
-	/** 外部模块随编译计划暴露的元数据。 */
-	struct FModuleMetadata
-	{
-		uint64_t ModuleType = 0;
-		uint64_t StableId = 0;
-		EExecutionClass ExecutionClass = EExecutionClass::Effector;
-	};
-
-	/** 模块的一种执行模式；编译期按连接与能力解析。 */
-	struct FExecutionModeDesc
-	{
-		uint32_t ModeId = 0;
-		int32_t Priority = 0;
-		uint32_t ClassMask = 0;
-		uint64_t RequiredCapabilities = 0;
-		std::vector<uint32_t> RequiredPorts;
-		std::vector<uint32_t> ForbiddenPorts;
 	};
 
 	/** 端口在一个物理帧内交换的数据。 */
@@ -139,7 +117,7 @@ namespace CirrovaContainer
 	};
 
 	/** 刚体变换：f32 平移与四元数，旋转分量顺序 (x, y, z, w)。 */
-	struct CIRROVACONTAINER_API FFrame
+	struct CIRROVASIMULATION_API FFrame
 	{
 		float Translation[3] = {0.0f, 0.0f, 0.0f};
 		float Rotation[4] = {0.0f, 0.0f, 0.0f, 1.0f};

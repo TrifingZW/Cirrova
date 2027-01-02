@@ -1,8 +1,8 @@
-#include "CirrovaContainerTypes.h"
+#include "CirrovaSimulationTypes.h"
 
 #include <array>
 
-namespace CirrovaContainer
+namespace CirrovaSimulation
 {
 	namespace
 	{

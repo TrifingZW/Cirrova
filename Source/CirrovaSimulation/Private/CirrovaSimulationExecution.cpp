@@ -1,6 +1,6 @@
-#include "CirrovaContainerCompiler.h"
+#include "CirrovaSimulationExecution.h"
 
-#include "CirrovaContainerUnit.h"
+#include "CirrovaSimulationKernel.h"
 
 #include <algorithm>
 #include <deque>
@@ -8,7 +8,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
-namespace CirrovaContainer
+namespace CirrovaSimulation
 {
 	namespace
 	{
@@ -32,86 +32,68 @@ namespace CirrovaContainer
 			return Stream.str();
 		}
 
-		std::string ModeListText(const std::vector<uint32_t>& ModeIds)
-		{
-			std::ostringstream Stream;
-			Stream << "[";
-			for (size_t Index = 0; Index < ModeIds.size(); ++Index)
-			{
-				if (Index > 0) { Stream << ", "; }
-				Stream << ModeIds[Index];
-			}
-			Stream << "]";
-			return Stream.str();
-		}
-
 		bool Fail(FCompileError& Error, FCompileError&& NewError)
 		{
 			Error = std::move(NewError);
 			return false;
 		}
 
-		bool ContainsPort(const std::vector<size_t>& Connected, const size_t Port)
+		bool IsSignalPort(const FTopology& Topology, const FPortId Port)
 		{
-			return std::find(Connected.begin(), Connected.end(), Port) != Connected.end();
-		}
-
-		bool IsSignalPort(const FGraph& Graph, const FPortId Port)
-		{
-			const FPort* Entry = Graph.GetPort(Port);
+			const FTopologyPort* Entry = Topology.GetPort(Port);
 			return Entry != nullptr && Entry->Desc.Domain == EDomain::SignalScalar;
 		}
 
-		bool IsRotationalPort(const FGraph& Graph, const FPortId Port)
+		bool IsRotationalPort(const FTopology& Topology, const FPortId Port)
 		{
-			const FPort* Entry = Graph.GetPort(Port);
+			const FTopologyPort* Entry = Topology.GetPort(Port);
 			return Entry != nullptr && Entry->Desc.Domain == EDomain::Rotational1D;
 		}
 
 		bool CompileSignalPlan(
-			const FGraph& Graph,
+			const FTopology& Topology,
 			std::vector<std::pair<FPortId, FPortId>>& OutPlan,
 			FCompileError& OutError
 		)
 		{
 			std::unordered_map<uint64_t, std::vector<std::pair<FPortId, FPortId>>> Outgoing;
 			std::unordered_map<uint64_t, size_t> Indegree;
-			for (const FEdgeId EdgeId : Graph.EdgeIds())
+			for (const FEdgeId EdgeId : Topology.EdgeIds())
 			{
-				const FEdge* Edge = Graph.GetEdge(EdgeId);
+				const FTopologyEdge* Edge = Topology.GetEdge(EdgeId);
 				if (!Edge || Edge->Domain != EDomain::SignalScalar) { continue; }
-				const FPort* Source = Graph.GetPort(Edge->SourcePort);
-				const FPort* Target = Graph.GetPort(Edge->TargetPort);
+				const FTopologyPort* Source = Topology.GetPort(Edge->SourcePort);
+				const FTopologyPort* Target = Topology.GetPort(Edge->TargetPort);
 				if (!Source || !Target) { continue; }
 				Outgoing[Source->Owner.Raw()].emplace_back(Edge->SourcePort, Edge->TargetPort);
 				++Indegree[Target->Owner.Raw()];
 			}
 
 			std::unordered_map<uint64_t, std::vector<std::pair<FPortId, FPortId>>> Routes;
-			std::vector<FNodeId> SignalUnits;
-			for (const FNodeId NodeId : Graph.NodeIds())
+			std::vector<FNodeId> SignalNodes;
+			for (const FNodeId NodeId : Topology.NodeIds())
 			{
-				const FNode* Node = Graph.GetNode(NodeId);
-				if (!Node || !Node->Unit) { continue; }
+				const FTopologyNode* Node = Topology.GetNode(NodeId);
+				if (!Node || !Node->Kernel) { continue; }
 				bool bAnySignal = false;
 				for (const FPortId Port : Node->Ports)
 				{
-					if (IsSignalPort(Graph, Port))
+					if (IsSignalPort(Topology, Port))
 					{
 						bAnySignal = true;
 						break;
 					}
 				}
 				if (!bAnySignal) { continue; }
-				SignalUnits.push_back(NodeId);
+				SignalNodes.push_back(NodeId);
 
 				std::vector<std::pair<FPortId, FPortId>> Mapped;
-				for (const auto& [Input, Output] : Node->Unit->SignalRoutes())
+				for (const auto& [Input, Output] : Node->Kernel->SignalRoutes())
 				{
 					if (Input >= Node->Ports.size() || Output >= Node->Ports.size()) { continue; }
 					const FPortId Source = Node->Ports[Input];
 					const FPortId Target = Node->Ports[Output];
-					if (IsSignalPort(Graph, Source) && IsSignalPort(Graph, Target))
+					if (IsSignalPort(Topology, Source) && IsSignalPort(Topology, Target))
 					{
 						Mapped.emplace_back(Source, Target);
 					}
@@ -120,31 +102,31 @@ namespace CirrovaContainer
 			}
 
 			std::deque<FNodeId> Queue;
-			for (const FNodeId NodeId : SignalUnits)
+			for (const FNodeId NodeId : SignalNodes)
 			{
 				if (Indegree.find(NodeId.Raw()) == Indegree.end()) { Queue.push_back(NodeId); }
 			}
 
 			std::vector<std::pair<FPortId, FPortId>> Plan;
-			Plan.reserve(Graph.EdgeIds().size());
+			Plan.reserve(Topology.EdgeIds().size());
 			std::unordered_set<uint64_t> Processed;
 			while (!Queue.empty())
 			{
-				const FNodeId Unit = Queue.front();
+				const FNodeId Node = Queue.front();
 				Queue.pop_front();
-				Processed.insert(Unit.Raw());
+				Processed.insert(Node.Raw());
 
-				if (const auto RouteIt = Routes.find(Unit.Raw()); RouteIt != Routes.end())
+				if (const auto RouteIt = Routes.find(Node.Raw()); RouteIt != Routes.end())
 				{
 					Plan.insert(Plan.end(), RouteIt->second.begin(), RouteIt->second.end());
 				}
 
-				const auto OutgoingIt = Outgoing.find(Unit.Raw());
+				const auto OutgoingIt = Outgoing.find(Node.Raw());
 				if (OutgoingIt == Outgoing.end()) { continue; }
 				for (const auto& [SourcePort, TargetPort] : OutgoingIt->second)
 				{
 					Plan.emplace_back(SourcePort, TargetPort);
-					const FPort* Target = Graph.GetPort(TargetPort);
+					const FTopologyPort* Target = Topology.GetPort(TargetPort);
 					if (!Target) { continue; }
 					const auto IndegreeIt = Indegree.find(Target->Owner.Raw());
 					if (IndegreeIt == Indegree.end()) { continue; }
@@ -153,17 +135,17 @@ namespace CirrovaContainer
 				}
 			}
 
-			if (Processed.size() != SignalUnits.size())
+			if (Processed.size() != SignalNodes.size())
 			{
 				std::vector<FPortId> CyclePorts;
-				for (const FNodeId NodeId : SignalUnits)
+				for (const FNodeId NodeId : SignalNodes)
 				{
 					if (Processed.find(NodeId.Raw()) != Processed.end()) { continue; }
-					const FNode* Node = Graph.GetNode(NodeId);
+					const FTopologyNode* Node = Topology.GetNode(NodeId);
 					if (!Node) { continue; }
 					for (const FPortId Port : Node->Ports)
 					{
-						if (IsSignalPort(Graph, Port)) { CyclePorts.push_back(Port); }
+						if (IsSignalPort(Topology, Port)) { CyclePorts.push_back(Port); }
 					}
 				}
 				FCompileError Error;
@@ -176,25 +158,25 @@ namespace CirrovaContainer
 			return true;
 		}
 
-		void CompileDrivetrainIslands(const FGraph& Graph, std::vector<FDrivetrainIsland>& OutIslands)
+		void CompileDrivetrainIslands(const FTopology& Topology, std::vector<FDrivetrainIsland>& OutIslands)
 		{
 			std::unordered_map<uint64_t, std::vector<FPortId>> Adjacency;
-			for (const FEdgeId EdgeId : Graph.EdgeIds())
+			for (const FEdgeId EdgeId : Topology.EdgeIds())
 			{
-				const FEdge* Edge = Graph.GetEdge(EdgeId);
+				const FTopologyEdge* Edge = Topology.GetEdge(EdgeId);
 				if (!Edge || Edge->Domain != EDomain::Rotational1D) { continue; }
 				Adjacency[Edge->SourcePort.Raw()].push_back(Edge->TargetPort);
 				Adjacency[Edge->TargetPort.Raw()].push_back(Edge->SourcePort);
 			}
 
-			for (const FNodeId NodeId : Graph.NodeIds())
+			for (const FNodeId NodeId : Topology.NodeIds())
 			{
-				const FNode* Node = Graph.GetNode(NodeId);
+				const FTopologyNode* Node = Topology.GetNode(NodeId);
 				if (!Node) { continue; }
 				std::vector<FPortId> RotationalPorts;
 				for (const FPortId Port : Node->Ports)
 				{
-					if (IsRotationalPort(Graph, Port)) { RotationalPorts.push_back(Port); }
+					if (IsRotationalPort(Topology, Port)) { RotationalPorts.push_back(Port); }
 				}
 				if (RotationalPorts.empty()) { continue; }
 				const FPortId First = RotationalPorts[0];
@@ -207,9 +189,9 @@ namespace CirrovaContainer
 
 			std::unordered_set<uint64_t> Visited;
 			std::vector<FDrivetrainIsland> Islands;
-			for (const FPortId PortId : Graph.PortIds())
+			for (const FPortId PortId : Topology.PortIds())
 			{
-				const FPort* Port = Graph.GetPort(PortId);
+				const FTopologyPort* Port = Topology.GetPort(PortId);
 				if (!Port || Port->Desc.Domain != EDomain::Rotational1D || !Visited.insert(PortId.Raw()).second)
 				{
 					continue;
@@ -223,7 +205,7 @@ namespace CirrovaContainer
 					Stack.pop_back();
 					Island.PortValues.push_back(Current);
 
-					const FPort* OwnerPort = Graph.GetPort(Current);
+					const FTopologyPort* OwnerPort = Topology.GetPort(Current);
 					if (OwnerPort && std::find(Island.NodeValues.begin(), Island.NodeValues.end(), OwnerPort->Owner) == Island.NodeValues.end())
 					{
 						Island.NodeValues.push_back(OwnerPort->Owner);
@@ -247,9 +229,9 @@ namespace CirrovaContainer
 					IslandOf.emplace(Port.Raw(), Index);
 				}
 			}
-			for (const FEdgeId EdgeId : Graph.EdgeIds())
+			for (const FEdgeId EdgeId : Topology.EdgeIds())
 			{
-				const FEdge* Edge = Graph.GetEdge(EdgeId);
+				const FTopologyEdge* Edge = Topology.GetEdge(EdgeId);
 				if (!Edge || Edge->Domain != EDomain::Rotational1D) { continue; }
 				const auto IslandIt = IslandOf.find(Edge->SourcePort.Raw());
 				if (IslandIt == IslandOf.end()) { continue; }
@@ -260,28 +242,34 @@ namespace CirrovaContainer
 		}
 
 		bool CompileSpatialTree(
-			const FGraph& Graph,
+			const FTopology& Topology,
 			std::vector<FSpatialLink>& OutLinks,
 			FCompileError& OutError
 		)
 		{
 			FNodeId Root;
 			bool bHasRoot = false;
-			for (const FNodeId NodeId : Graph.NodeIds())
+			for (const FNodeId NodeId : Topology.NodeIds())
 			{
-				const FNode* Node = Graph.GetNode(NodeId);
-				if (Node && Node->Unit && Node->Unit->IsSpatialRoot())
+				const FTopologyNode* Node = Topology.GetNode(NodeId);
+				if (!Node || !Node->Kernel || !Node->Kernel->IsSpatialRoot()) { continue; }
+				if (bHasRoot)
 				{
-					Root = NodeId;
-					bHasRoot = true;
-					break;
+					FCompileError Error;
+					Error.Kind = ECompileErrorKind::MultipleSpatialRoots;
+					Error.Node = NodeId;
+					Error.First = Root;
+					Error.Second = NodeId;
+					return Fail(OutError, std::move(Error));
 				}
+				Root = NodeId;
+				bHasRoot = true;
 			}
 			if (!bHasRoot)
 			{
-				for (const FEdgeId EdgeId : Graph.EdgeIds())
+				for (const FEdgeId EdgeId : Topology.EdgeIds())
 				{
-					const FEdge* Edge = Graph.GetEdge(EdgeId);
+					const FTopologyEdge* Edge = Topology.GetEdge(EdgeId);
 					if (Edge && Edge->Domain == EDomain::Spatial6DoF)
 					{
 						FCompileError Error;
@@ -294,17 +282,10 @@ namespace CirrovaContainer
 				return true;
 			}
 
-			std::unordered_map<uint64_t, FNodeId> Owners;
-			for (const FPortId PortId : Graph.PortIds())
-			{
-				const FPort* Port = Graph.GetPort(PortId);
-				if (Port && Port->Desc.Domain == EDomain::Spatial6DoF) { Owners.emplace(PortId.Raw(), Port->Owner); }
-			}
-
 			std::unordered_map<uint64_t, std::vector<std::pair<FPortId, FEdgeId>>> Adjacency;
-			for (const FEdgeId EdgeId : Graph.EdgeIds())
+			for (const FEdgeId EdgeId : Topology.EdgeIds())
 			{
-				const FEdge* Edge = Graph.GetEdge(EdgeId);
+				const FTopologyEdge* Edge = Topology.GetEdge(EdgeId);
 				if (!Edge || Edge->Domain != EDomain::Spatial6DoF) { continue; }
 				Adjacency[Edge->SourcePort.Raw()].emplace_back(Edge->TargetPort, Edge->Id);
 				Adjacency[Edge->TargetPort.Raw()].emplace_back(Edge->SourcePort, Edge->Id);
@@ -322,20 +303,19 @@ namespace CirrovaContainer
 				const FNodeId Parent = Queue.front().first;
 				const FFrame ParentPose = Queue.front().second;
 				Queue.pop_front();
-				const FNode* Node = Graph.GetNode(Parent);
-				if (!Node || !Node->Unit) { continue; }
+				const FTopologyNode* Node = Topology.GetNode(Parent);
+				if (!Node || !Node->Kernel) { continue; }
 
-				for (size_t ParentIndex = 0; ParentIndex < Node->Ports.size(); ++ParentIndex)
+				for (const FPortId Port : Node->Ports)
 				{
-					const FPortId Port = Node->Ports[ParentIndex];
 					const auto AdjacencyIt = Adjacency.find(Port.Raw());
 					if (AdjacencyIt == Adjacency.end()) { continue; }
 					for (const auto& [Neighbor, EdgeId] : AdjacencyIt->second)
 					{
 						if (!VisitedEdges.insert(EdgeId.Raw()).second) { continue; }
-						const auto OwnerIt = Owners.find(Neighbor.Raw());
-						if (OwnerIt == Owners.end()) { continue; }
-						const FNodeId Child = OwnerIt->second;
+						const FTopologyPort* NeighborPort = Topology.GetPort(Neighbor);
+						if (!NeighborPort) { continue; }
+						const FNodeId Child = NeighborPort->Owner;
 						if (!VisitedNodes.insert(Child.Raw()).second)
 						{
 							FCompileError Error;
@@ -344,28 +324,15 @@ namespace CirrovaContainer
 							return Fail(OutError, std::move(Error));
 						}
 
-						const FNode* ChildNode = Graph.GetNode(Child);
-						if (!ChildNode || !ChildNode->Unit) { continue; }
-						size_t ChildIndex = ChildNode->Ports.size();
-						for (size_t Index = 0; Index < ChildNode->Ports.size(); ++Index)
-						{
-							if (ChildNode->Ports[Index] == Neighbor)
-							{
-								ChildIndex = Index;
-								break;
-							}
-						}
-						if (ChildIndex >= ChildNode->Ports.size()) { continue; }
+						const FTopologyNode* ChildNode = Topology.GetNode(Child);
+						if (!ChildNode || !ChildNode->Kernel) { continue; }
 
-						const std::optional<FFrame> ParentMount = Node->Unit->PortMount(ParentIndex);
-						const std::optional<FFrame> ChildMount = ChildNode->Unit->PortMount(ChildIndex);
-						const FFrame ParentMountFrame = ParentMount ? *ParentMount : FFrame::Identity();
-						const FFrame ChildMountFrame = ChildMount ? *ChildMount : FFrame::Identity();
-						const FFrame RestPose = ParentMountFrame.Then(ChildMountFrame.Inverse());
-						const FFrame PoseInRoot = ParentPose.Then(RestPose);
+						const FFrame ChildPose = ChildNode->LocalTransform;
+						const FFrame RestPose = ParentPose.Inverse().Then(ChildPose);
+						const FFrame PoseInRoot = ChildPose;
 
 						std::optional<FPortId> ControlPort;
-						const std::optional<size_t> ControlIndex = ChildNode->Unit->SpatialControlPort();
+						const std::optional<size_t> ControlIndex = ChildNode->Kernel->SpatialControlPort();
 						if (ControlIndex && *ControlIndex < ChildNode->Ports.size())
 						{
 							ControlPort = ChildNode->Ports[*ControlIndex];
@@ -374,7 +341,7 @@ namespace CirrovaContainer
 						FSpatialLink Link;
 						Link.Parent = Parent;
 						Link.Child = Child;
-						Link.Joint = ChildNode->Unit->SpatialJoint();
+						Link.Joint = ChildNode->Kernel->SpatialJoint();
 						Link.ControlPort = ControlPort;
 						Link.RestPose = RestPose;
 						Link.PoseInRoot = PoseInRoot;
@@ -384,9 +351,9 @@ namespace CirrovaContainer
 				}
 			}
 
-			for (const FEdgeId EdgeId : Graph.EdgeIds())
+			for (const FEdgeId EdgeId : Topology.EdgeIds())
 			{
-				const FEdge* Edge = Graph.GetEdge(EdgeId);
+				const FTopologyEdge* Edge = Topology.GetEdge(EdgeId);
 				if (Edge && Edge->Domain == EDomain::Spatial6DoF && VisitedEdges.find(EdgeId.Raw()) == VisitedEdges.end())
 				{
 					FCompileError Error;
@@ -400,207 +367,47 @@ namespace CirrovaContainer
 			return true;
 		}
 
-		bool ResolveMode(
-			const FGraph& Graph,
-			const FNodeId NodeId,
-			const std::vector<FPortId>& Ports,
-			FModuleMetadata& Metadata,
-			const std::vector<FExecutionModeDesc>& Modes,
-			const uint64_t Capabilities,
-			uint32_t& OutModeId,
-			uint32_t& OutClassMask,
-			FCompileError& OutError
-		)
-		{
-			std::vector<size_t> Connected;
-			for (size_t Index = 0; Index < Ports.size(); ++Index)
-			{
-				const FPort* Port = Graph.GetPort(Ports[Index]);
-				if (Port && !Port->ConnectedEdges.empty()) { Connected.push_back(Index); }
-			}
-
-			// 完全未接线的模块保持惰性：不参与模式解析，沿用声明执行类别。
-			if (Connected.empty())
-			{
-				OutModeId = 0;
-				OutClassMask = ExecutionClassBit(Metadata.ExecutionClass);
-				OutError = FCompileError{};
-				return true;
-			}
-
-			std::vector<const FExecutionModeDesc*> Candidates;
-			std::vector<const FExecutionModeDesc*> CapabilityBlocked;
-			uint64_t MissingCapabilities = 0;
-			for (const FExecutionModeDesc& Mode : Modes)
-			{
-				bool bPortOk = true;
-				for (const uint32_t Port : Mode.RequiredPorts)
-				{
-					if (!ContainsPort(Connected, Port))
-					{
-						bPortOk = false;
-						break;
-					}
-				}
-				if (!bPortOk) { continue; }
-				for (const uint32_t Port : Mode.ForbiddenPorts)
-				{
-					if (ContainsPort(Connected, Port))
-					{
-						bPortOk = false;
-						break;
-					}
-				}
-				if (!bPortOk) { continue; }
-
-				const uint64_t Missing = Mode.RequiredCapabilities & ~Capabilities;
-				if (Missing != 0)
-				{
-					CapabilityBlocked.push_back(&Mode);
-					MissingCapabilities |= Missing;
-					continue;
-				}
-				Candidates.push_back(&Mode);
-			}
-
-			if (Candidates.empty())
-			{
-				FCompileError Error;
-				Error.Node = NodeId;
-				Error.ModuleType = Metadata.ModuleType;
-				if (!CapabilityBlocked.empty())
-				{
-					Error.Kind = ECompileErrorKind::UnknownCapability;
-					Error.MissingCapabilities = MissingCapabilities;
-					for (const FExecutionModeDesc* Mode : CapabilityBlocked) { Error.ModeIds.push_back(Mode->ModeId); }
-				}
-				else
-				{
-					Error.Kind = ECompileErrorKind::ModeUnresolved;
-					for (const FExecutionModeDesc& Mode : Modes) { Error.ModeIds.push_back(Mode.ModeId); }
-				}
-				return Fail(OutError, std::move(Error));
-			}
-
-			size_t MaxSpecificity = 0;
-			for (const FExecutionModeDesc* Mode : Candidates)
-			{
-				MaxSpecificity = std::max(MaxSpecificity, Mode->RequiredPorts.size());
-			}
-			std::vector<const FExecutionModeDesc*> TopSpecificity;
-			for (const FExecutionModeDesc* Mode : Candidates)
-			{
-				if (Mode->RequiredPorts.size() == MaxSpecificity) { TopSpecificity.push_back(Mode); }
-			}
-			int32_t MaxPriority = TopSpecificity.front()->Priority;
-			for (const FExecutionModeDesc* Mode : TopSpecificity)
-			{
-				MaxPriority = std::max(MaxPriority, Mode->Priority);
-			}
-			std::vector<const FExecutionModeDesc*> Tied;
-			for (const FExecutionModeDesc* Mode : TopSpecificity)
-			{
-				if (Mode->Priority == MaxPriority) { Tied.push_back(Mode); }
-			}
-			if (Tied.size() > 1)
-			{
-				FCompileError Error;
-				Error.Kind = ECompileErrorKind::ModeAmbiguous;
-				Error.Node = NodeId;
-				Error.ModuleType = Metadata.ModuleType;
-				for (const FExecutionModeDesc* Mode : Tied) { Error.ModeIds.push_back(Mode->ModeId); }
-				return Fail(OutError, std::move(Error));
-			}
-
-			const FExecutionModeDesc& Mode = *Tied[0];
-			uint32_t BitIndex = 32;
-			for (uint32_t Bit = 0; Bit < 32; ++Bit)
-			{
-				if ((Mode.ClassMask & (1u << Bit)) != 0)
-				{
-					BitIndex = Bit;
-					break;
-				}
-			}
-			if (BitIndex > 7)
-			{
-				FCompileError Error;
-				Error.Kind = ECompileErrorKind::ModeUnresolved;
-				Error.Node = NodeId;
-				Error.ModuleType = Metadata.ModuleType;
-				Error.ModeIds = {Mode.ModeId};
-				return Fail(OutError, std::move(Error));
-			}
-
-			Metadata.ExecutionClass = static_cast<EExecutionClass>(BitIndex);
-			OutModeId = Mode.ModeId;
-			OutClassMask = Mode.ClassMask;
-			OutError = FCompileError{};
-			return true;
-		}
-
 		bool CompileModules(
-			const FGraph& Graph,
-			const uint64_t Capabilities,
+			const FTopology& Topology,
 			std::vector<FCompiledModule>& OutModules,
 			FCompileError& OutError
 		)
 		{
 			std::unordered_map<uint64_t, FNodeId> SeenStable;
 			std::vector<FCompiledModule> Modules;
-			for (const FNodeId NodeId : Graph.NodeIds())
+			for (const FNodeId NodeId : Topology.NodeIds())
 			{
-				const FNode* Node = Graph.GetNode(NodeId);
-				if (!Node || !Node->Unit) { continue; }
-				const std::optional<FModuleMetadata> MetadataOpt = Node->Unit->ModuleMetadata();
-				if (!MetadataOpt) { continue; }
-				FModuleMetadata Metadata = *MetadataOpt;
+				const FTopologyNode* Node = Topology.GetNode(NodeId);
+				if (!Node || !Node->Kernel) { continue; }
 
-				if (Metadata.StableId != 0)
+				const uint64_t StableId = Node->StableModuleId;
+				if (StableId != 0)
 				{
-					const auto SeenIt = SeenStable.find(Metadata.StableId);
+					const auto SeenIt = SeenStable.find(StableId);
 					if (SeenIt != SeenStable.end())
 					{
 						FCompileError Error;
 						Error.Kind = ECompileErrorKind::DuplicateStableId;
-						Error.StableId = Metadata.StableId;
+						Error.StableId = StableId;
 						Error.First = SeenIt->second;
 						Error.Second = NodeId;
 						return Fail(OutError, std::move(Error));
 					}
-					SeenStable.emplace(Metadata.StableId, NodeId);
+					SeenStable.emplace(StableId, NodeId);
 				}
 
-				const std::vector<FExecutionModeDesc> Modes = Node->Unit->ModuleModes();
 				FCompiledModule Module;
 				Module.Node = NodeId;
-				Module.Metadata = Metadata;
+				Module.StableModuleId = StableId;
 				Module.Ports = Node->Ports;
-				if (Modes.empty())
-				{
-					Module.ModeId = 0;
-					Module.ClassMask = ExecutionClassBit(Metadata.ExecutionClass);
-				}
-				else
-				{
-					uint32_t ModeId = 0;
-					uint32_t ClassMask = 0;
-					if (!ResolveMode(Graph, NodeId, Node->Ports, Metadata, Modes, Capabilities, ModeId, ClassMask, OutError))
-					{
-						return false;
-					}
-					Module.Metadata = Metadata;
-					Module.ModeId = ModeId;
-					Module.ClassMask = ClassMask;
-				}
 				Modules.push_back(std::move(Module));
 			}
 
 			std::stable_sort(Modules.begin(), Modules.end(), [](const FCompiledModule& Left, const FCompiledModule& Right)
 			{
-				if (Left.Metadata.StableId != Right.Metadata.StableId)
+				if (Left.StableModuleId != Right.StableModuleId)
 				{
-					return Left.Metadata.StableId < Right.Metadata.StableId;
+					return Left.StableModuleId < Right.StableModuleId;
 				}
 				return Left.Node.Raw() < Right.Node.Raw();
 			});
@@ -623,20 +430,15 @@ namespace CirrovaContainer
 		case ECompileErrorKind::SpatialDisconnected:
 			Stream << "空间连接未连接到根节点：" << PortListText(Ports);
 			break;
-		case ECompileErrorKind::ModeUnresolved:
-			Stream << "模块执行模式无法解析：" << NodeText(Node) << " 类型 " << ModuleType
-				<< " 候选模式 " << ModeListText(ModeIds);
-			break;
-		case ECompileErrorKind::ModeAmbiguous:
-			Stream << "模块执行模式存在歧义：" << NodeText(Node) << " 类型 " << ModuleType
-				<< " 候选模式 " << ModeListText(ModeIds);
+		case ECompileErrorKind::MultipleSpatialRoots:
+			Stream << "存在多个空间根节点：" << NodeText(First) << " 与 " << NodeText(Second);
 			break;
 		case ECompileErrorKind::DuplicateStableId:
 			Stream << "稳定 ID " << StableId << " 重复：" << NodeText(First) << " 与 " << NodeText(Second);
 			break;
 		case ECompileErrorKind::UnknownCapability:
-			Stream << "模块执行模式所需宿主能力缺失：" << NodeText(Node) << " 类型 " << ModuleType
-				<< " 缺失能力位 " << MissingCapabilities << " 模式 " << ModeListText(ModeIds);
+			Stream << "模块所需宿主能力缺失：" << NodeText(Node)
+				<< " 缺失能力位 " << MissingCapabilities;
 			if (!StableKey.empty()) { Stream << " 键 " << StableKey; }
 			break;
 		case ECompileErrorKind::DomainMismatch:
@@ -675,33 +477,34 @@ namespace CirrovaContainer
 		}
 	}
 
-	bool Compile(const FGraph& Graph, FCompiledVehicle& OutCompiled, FCompileError* OutError)
+	bool Compile(const FTopology& Topology, FCompiledVehicle& OutCompiled, FCompileError* OutError)
 	{
-		return CompileWithCapabilities(Graph, 0, OutCompiled, OutError);
+		return CompileWithCapabilities(Topology, 0, OutCompiled, OutError);
 	}
 
 	bool CompileWithCapabilities(
-		const FGraph& Graph,
+		const FTopology& Topology,
 		const uint64_t Capabilities,
 		FCompiledVehicle& OutCompiled,
 		FCompileError* OutError
 	)
 	{
+		(void)Capabilities;
 		FCompiledVehicle Result;
 		FCompileError Error;
 
-		if (!CompileSignalPlan(Graph, Result.SignalPlanValues, Error))
+		if (!CompileSignalPlan(Topology, Result.SignalPlanValues, Error))
 		{
 			if (OutError) { *OutError = std::move(Error); }
 			return false;
 		}
-		CompileDrivetrainIslands(Graph, Result.DrivetrainIslandValues);
-		if (!CompileSpatialTree(Graph, Result.SpatialLinkValues, Error))
+		CompileDrivetrainIslands(Topology, Result.DrivetrainIslandValues);
+		if (!CompileModules(Topology, Result.ModuleValues, Error))
 		{
 			if (OutError) { *OutError = std::move(Error); }
 			return false;
 		}
-		if (!CompileModules(Graph, Capabilities, Result.ModuleValues, Error))
+		if (!CompileSpatialTree(Topology, Result.SpatialLinkValues, Error))
 		{
 			if (OutError) { *OutError = std::move(Error); }
 			return false;

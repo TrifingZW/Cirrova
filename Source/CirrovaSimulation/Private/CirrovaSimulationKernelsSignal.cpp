@@ -1,11 +1,11 @@
-#include "CirrovaContainerUnits.h"
-#include "CirrovaContainerUnitHelpers.h"
+#include "CirrovaSimulationKernels.h"
+#include "CirrovaSimulationKernelHelpers.h"
 
 #include <string>
 
-namespace CirrovaContainer
+namespace CirrovaSimulation
 {
-	std::vector<FPortDescriptor> FCockpitInput::PortDescriptors() const
+	std::vector<FPortDescriptor> FCockpitInputKernel::PortDescriptors() const
 	{
 		return {
 			Detail::MakePortDescriptor("throttle", EDomain::SignalScalar, EDirection::Output),
@@ -15,12 +15,12 @@ namespace CirrovaContainer
 		};
 	}
 
-	FSignalSplitter::FSignalSplitter(const size_t InOutputCount)
+	FSignalSplitterKernel::FSignalSplitterKernel(const size_t InOutputCount)
 		: OutputCount(InOutputCount)
 	{
 	}
 
-	std::vector<FPortDescriptor> FSignalSplitter::PortDescriptors() const
+	std::vector<FPortDescriptor> FSignalSplitterKernel::PortDescriptors() const
 	{
 		std::vector<FPortDescriptor> Descriptors;
 		Descriptors.reserve(OutputCount + 1);
@@ -33,7 +33,7 @@ namespace CirrovaContainer
 		return Descriptors;
 	}
 
-	std::vector<std::pair<size_t, size_t>> FSignalSplitter::SignalRoutes() const
+	std::vector<std::pair<size_t, size_t>> FSignalSplitterKernel::SignalRoutes() const
 	{
 		std::vector<std::pair<size_t, size_t>> Routes;
 		Routes.reserve(OutputCount);
@@ -42,5 +42,15 @@ namespace CirrovaContainer
 			Routes.emplace_back(INPUT_PORT, OutputPort(Index));
 		}
 		return Routes;
+	}
+
+	FModuleKernel::FModuleKernel(std::vector<FPortDescriptor> InPorts)
+		: PortValues(std::move(InPorts))
+	{
+	}
+
+	std::vector<FPortDescriptor> FModuleKernel::PortDescriptors() const
+	{
+		return PortValues;
 	}
 }

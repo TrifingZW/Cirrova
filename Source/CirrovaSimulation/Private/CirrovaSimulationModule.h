@@ -3,8 +3,8 @@
 #include "CoreMinimal.h"
 #include "Modules/ModuleManager.h"
 
-/** CirrovaContainer：多域端口图容器与 1D 仿真核心。 */
-class FCirrovaContainerModule final : public IModuleInterface
+/** CirrovaSimulation：运行时物理内核、拓扑编译与 1D 求解。 */
+class FCirrovaSimulationModule final : public IModuleInterface
 {
 public:
 	virtual void StartupModule() override {}

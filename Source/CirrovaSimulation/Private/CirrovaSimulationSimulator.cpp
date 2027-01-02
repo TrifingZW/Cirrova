@@ -1,85 +1,86 @@
-#include "CirrovaContainerSimulator.h"
+#include "CirrovaSimulationSimulator.h"
 
-#include "CirrovaContainerSolver1D.h"
+#include "CirrovaSimulationSolver1D.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <unordered_map>
 
-namespace CirrovaContainer
+namespace CirrovaSimulation
 {
-	FSimulator::FSimulator()
-	{
-		FCompileError Error;
-		Initialize(FGraph{}, 0, &Error);
-	}
-
-	bool FSimulator::Initialize(FGraph Topology, const uint64_t Capabilities, FCompileError* OutError)
+	bool FSimulator::Initialize(FTopology Topology, const uint64_t Capabilities, FCompileError* OutError)
 	{
 		FCompiledVehicle NewCompiled;
 		if (!CompileWithCapabilities(Topology, Capabilities, NewCompiled, OutError))
 		{
 			return false;
 		}
-		GraphValue = std::move(Topology);
+		TopologyValue = std::move(Topology);
 		CompiledValue = std::move(NewCompiled);
-		PayloadValue.Rebuild(GraphValue);
+		PayloadValue.Rebuild(TopologyValue);
 		CapabilityBits = Capabilities;
 		PersistentRowSnapshot.clear();
-		GraphValue.ClearDirty();
 		return true;
 	}
 
-	std::unique_ptr<FSimulator> FSimulator::Create(FGraph Topology, const uint64_t Capabilities, FCompileError* OutError)
+	std::unique_ptr<FSimulator> FSimulator::Create(
+		FTopology Topology,
+		const uint64_t Capabilities,
+		FCompileError* OutError
+	)
 	{
 		std::unique_ptr<FSimulator> Simulator = std::make_unique<FSimulator>();
 		if (!Simulator->Initialize(std::move(Topology), Capabilities, OutError)) { return nullptr; }
 		return Simulator;
 	}
 
-	std::unique_ptr<FSimulator> FSimulator::ForkTopology(FCompileError* OutError) const
-	{
-		std::unique_ptr<FSimulator> Simulator = std::make_unique<FSimulator>();
-		if (!Simulator->Initialize(GraphValue, CapabilityBits, OutError)) { return nullptr; }
-		Simulator->bImplicitIslandSolve = bImplicitIslandSolve;
-		return Simulator;
-	}
-
 	EInheritResult FSimulator::InheritPayloads(const FSimulator& Source)
 	{
-		if (!GraphValue.SameLineage(Source.GraphValue)) { return EInheritResult::Unrelated; }
-		if (GraphValue.IsDirty() || Source.GraphValue.IsDirty()) { return EInheritResult::DirtyPlan; }
-
-		std::vector<FPortId> SharedPorts;
-		for (const FNodeId NodeId : GraphValue.NodeIds())
+		struct FCopy
 		{
-			const FNode* Node = GraphValue.GetNode(NodeId);
-			const FNode* Other = Source.GraphValue.GetNode(NodeId);
-			if (!Node || !Other || !Node->Unit || !Other->Unit || Node->Unit.get() != Other->Unit.get())
+			FPortId Target;
+			FPortPayload Payload;
+		};
+
+		std::vector<FCopy> Copies;
+		bool bAnyNodeMatched = false;
+		for (const FNodeId NodeId : TopologyValue.NodeIds())
+		{
+			const FTopologyNode* Node = TopologyValue.GetNode(NodeId);
+			if (!Node || Node->StableModuleId == 0) { continue; }
+			const FNodeId SourceNodeId = Source.TopologyValue.FindNodeByStableId(Node->StableModuleId);
+			if (!SourceNodeId.IsValid()) { continue; }
+			const FTopologyNode* SourceNode = Source.TopologyValue.GetNode(SourceNodeId);
+			if (!SourceNode) { continue; }
+			bAnyNodeMatched = true;
+
+			const size_t Count = std::min(Node->Ports.size(), SourceNode->Ports.size());
+			for (size_t Index = 0; Index < Count; ++Index)
 			{
-				continue;
+				const FPortId TargetPort = Node->Ports[Index];
+				const FPortId SourcePort = SourceNode->Ports[Index];
+				const FTopologyPort* TargetEntry = TopologyValue.GetPort(TargetPort);
+				const FTopologyPort* SourceEntry = Source.TopologyValue.GetPort(SourcePort);
+				if (!TargetEntry || !SourceEntry) { return EInheritResult::IncompatibleSlot; }
+				if (TargetEntry->Desc.Domain != SourceEntry->Desc.Domain) { return EInheritResult::IncompatibleSlot; }
+
+				const FPortPayload* TargetPayload = PayloadValue.Find(TargetPort);
+				const FPortPayload* SourcePayload = Source.PayloadValue.Find(SourcePort);
+				if (!TargetPayload || !SourcePayload
+					|| TargetPayload->Domain != TargetEntry->Desc.Domain
+					|| SourcePayload->Domain != TargetEntry->Desc.Domain)
+				{
+					return EInheritResult::IncompatibleSlot;
+				}
+				Copies.push_back({TargetPort, *SourcePayload});
 			}
-			SharedPorts.insert(SharedPorts.end(), Node->Ports.begin(), Node->Ports.end());
 		}
 
-		for (const FPortId Port : SharedPorts)
+		if (!bAnyNodeMatched || Copies.empty()) { return EInheritResult::Unrelated; }
+		for (const FCopy& Copy : Copies)
 		{
-			const FPort* PortEntry = GraphValue.GetPort(Port);
-			const FPortPayload* TargetPayload = PayloadValue.Find(Port);
-			const FPortPayload* SourcePayload = Source.PayloadValue.Find(Port);
-			if (!PortEntry || !TargetPayload || !SourcePayload
-				|| TargetPayload->Domain != PortEntry->Desc.Domain
-				|| SourcePayload->Domain != PortEntry->Desc.Domain)
-			{
-				return EInheritResult::IncompatibleSlot;
-			}
-		}
-
-		for (const FPortId Port : SharedPorts)
-		{
-			const FPortPayload* SourcePayload = Source.PayloadValue.Find(Port);
-			if (!SourcePayload) { return EInheritResult::IncompatibleSlot; }
-			if (!PayloadValue.Write(Port, *SourcePayload)) { return EInheritResult::IncompatibleSlot; }
+			if (!PayloadValue.Write(Copy.Target, Copy.Payload)) { return EInheritResult::IncompatibleSlot; }
 		}
 		return EInheritResult::Ok;
 	}
@@ -87,21 +88,16 @@ namespace CirrovaContainer
 	bool FSimulator::Recompile(FCompileError* OutError)
 	{
 		FCompiledVehicle NewCompiled;
-		if (!CompileWithCapabilities(GraphValue, CapabilityBits, NewCompiled, OutError)) { return false; }
+		if (!CompileWithCapabilities(TopologyValue, CapabilityBits, NewCompiled, OutError)) { return false; }
 		CompiledValue = std::move(NewCompiled);
-		PayloadValue.Rebuild(GraphValue);
+		PayloadValue.Rebuild(TopologyValue);
 		PersistentRowSnapshot.clear();
-		GraphValue.ClearDirty();
 		return true;
 	}
 
 	bool FSimulator::SyncSignals(FCompileError* OutError)
 	{
-		if (GraphValue.IsDirty())
-		{
-			if (!Recompile(OutError)) { return false; }
-		}
-		else if (OutError != nullptr)
+		if (OutError != nullptr)
 		{
 			*OutError = FCompileError{};
 		}
@@ -119,7 +115,7 @@ namespace CirrovaContainer
 		if (!SyncSignals(OutError)) { return false; }
 		std::vector<FCirrovaSolverPersistentRow> Rows;
 		if (!Detail::Step1D(
-			GraphValue,
+			TopologyValue,
 			CompiledValue,
 			PayloadValue,
 			DeltaTime,
@@ -137,7 +133,7 @@ namespace CirrovaContainer
 		OutState = FCirrovaSolverPersistentState();
 
 		std::vector<uint32_t> Keys;
-		Detail::CollectSolverRowKeys(GraphValue, CompiledValue, PayloadValue, Keys);
+		Detail::CollectSolverRowKeys(TopologyValue, CompiledValue, PayloadValue, Keys);
 		std::unordered_map<uint32_t, const FCirrovaSolverPersistentRow*> SnapshotByKey;
 		SnapshotByKey.reserve(PersistentRowSnapshot.size());
 		for (const FCirrovaSolverPersistentRow& Snapshot : PersistentRowSnapshot)
@@ -166,7 +162,7 @@ namespace CirrovaContainer
 		if (InState.Rows.size() > FCirrovaSolverPersistentState::MaxPersistentRows) { return false; }
 
 		std::vector<uint32_t> Keys;
-		Detail::CollectSolverRowKeys(GraphValue, CompiledValue, PayloadValue, Keys);
+		Detail::CollectSolverRowKeys(TopologyValue, CompiledValue, PayloadValue, Keys);
 		if (InState.Rows.size() != Keys.size()) { return false; }
 
 		const int32_t ValidMask = static_cast<int32_t>(ECirrovaSolverRowFlags::ValidMask);
@@ -187,7 +183,7 @@ namespace CirrovaContainer
 
 	bool FSimulator::EffectiveInertia(const FPortId Port, float& OutInertia) const
 	{
-		const std::optional<float> Inertia = Detail::PortEffectiveInertia(GraphValue, CompiledValue, PayloadValue, Port);
+		const std::optional<float> Inertia = Detail::PortEffectiveInertia(TopologyValue, CompiledValue, PayloadValue, Port);
 		if (!Inertia) { return false; }
 		OutInertia = *Inertia;
 		return true;

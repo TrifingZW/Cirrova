@@ -1,6 +1,6 @@
-#include "CirrovaContainerSolver1D.h"
+#include "CirrovaSimulationSolver1D.h"
 
-#include "CirrovaContainerUnit.h"
+#include "CirrovaSimulationKernel.h"
 
 #include <algorithm>
 #include <cmath>
@@ -8,7 +8,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
-namespace CirrovaContainer
+namespace CirrovaSimulation
 {
 	namespace Detail
 	{
@@ -98,13 +98,13 @@ namespace CirrovaContainer
 				std::unordered_map<uint64_t, std::pair<size_t, float>> PortBody;
 			};
 
-			bool IsRotational(const FGraph& Graph, const FPortId Port)
+			bool IsRotational(const FTopology& Graph, const FPortId Port)
 			{
-				const FPort* Entry = Graph.GetPort(Port);
+				const FTopologyPort* Entry = Graph.GetPort(Port);
 				return Entry != nullptr && Entry->Desc.Domain == EDomain::Rotational1D;
 			}
 
-			FPortId FirstRotationalPort(const FGraph& Graph, const std::vector<FPortId>& Ports)
+			FPortId FirstRotationalPort(const FTopology& Graph, const std::vector<FPortId>& Ports)
 			{
 				for (const FPortId Port : Ports)
 				{
@@ -133,7 +133,7 @@ namespace CirrovaContainer
 			}
 
 			FRotationGraph BuildRotationGraph(
-				const FGraph& Graph,
+				const FTopology& Graph,
 				const FDrivetrainIsland& Island,
 				const FPortPayloads& Payloads
 			)
@@ -146,13 +146,13 @@ namespace CirrovaContainer
 
 				for (const FNodeId NodeId : Island.Nodes())
 				{
-					const FNode* Node = Graph.GetNode(NodeId);
-					if (!Node || !Node->Unit) { continue; }
+					const FTopologyNode* Node = Graph.GetNode(NodeId);
+					if (!Node || !Node->Kernel) { continue; }
 					const FPortId Anchor = FirstRotationalPort(Graph, Node->Ports);
 					if (!Anchor.IsValid()) { continue; }
 
-					const FUnitContext Context(Node->Ports, Payloads);
-					const FRotationalCoupling Coupling = Node->Unit->RotationalCoupling(Context);
+					const FKernelContext Context(Graph, Node->Ports, Payloads);
+					const FRotationalCoupling Coupling = Node->Kernel->RotationalCoupling(Context);
 					if (Coupling.Kind == FRotationalCoupling::EKind::Rigid)
 					{
 						for (const FPortId Port : Node->Ports)
@@ -235,7 +235,7 @@ namespace CirrovaContainer
 			}
 
 			void CollectInertia(
-				const FGraph& Graph,
+				const FTopology& Graph,
 				const FDrivetrainIsland& Island,
 				const std::unordered_map<uint64_t, std::pair<size_t, float>>& PortBody,
 				std::vector<FBody>& Bodies
@@ -243,8 +243,8 @@ namespace CirrovaContainer
 			{
 				for (const FNodeId NodeId : Island.Nodes())
 				{
-					const FNode* Node = Graph.GetNode(NodeId);
-					if (!Node || !Node->Unit) { continue; }
+					const FTopologyNode* Node = Graph.GetNode(NodeId);
+					if (!Node || !Node->Kernel) { continue; }
 					const std::pair<size_t, float>* Found = nullptr;
 					for (const FPortId Port : Node->Ports)
 					{
@@ -257,7 +257,7 @@ namespace CirrovaContainer
 					}
 					if (!Found) { continue; }
 
-					const float Inertia = Node->Unit->RotationalInertia();
+					const float Inertia = Node->Kernel->RotationalInertia();
 					const float Contribution = Inertia * Found->second * Found->second;
 					if (std::isfinite(Contribution) && Contribution > 0.0f)
 					{
@@ -267,7 +267,7 @@ namespace CirrovaContainer
 			}
 
 			void ApplyExternalTorques(
-				const FGraph& Graph,
+				const FTopology& Graph,
 				const FDrivetrainIsland& Island,
 				const FPortPayloads& Payloads,
 				const std::unordered_map<uint64_t, std::pair<size_t, float>>& PortBody,
@@ -278,9 +278,9 @@ namespace CirrovaContainer
 				std::vector<float> DriveImpulse(Bodies.size(), 0.0f);
 				for (const FNodeId NodeId : Island.Nodes())
 				{
-					const FNode* Node = Graph.GetNode(NodeId);
-					if (!Node || !Node->Unit) { continue; }
-					const FUnitContext Context(Node->Ports, Payloads);
+					const FTopologyNode* Node = Graph.GetNode(NodeId);
+					if (!Node || !Node->Kernel) { continue; }
+					const FKernelContext Context(Graph, Node->Ports, Payloads);
 					for (size_t Index = 0; Index < Node->Ports.size(); ++Index)
 					{
 						const FPortId Port = Node->Ports[Index];
@@ -289,7 +289,7 @@ namespace CirrovaContainer
 						const size_t BodyIndex = BodyIt->second.first;
 						const float Ratio = BodyIt->second.second;
 
-						const float Torque = Node->Unit->PortTorque(Context, Index) * Ratio;
+						const float Torque = Node->Kernel->PortTorque(Context, Index) * Ratio;
 						const float TorqueImpulse = Torque * DeltaTime;
 						if (std::isfinite(TorqueImpulse))
 						{
@@ -566,7 +566,7 @@ namespace CirrovaContainer
 			}
 
 			std::vector<FConstraintRow> BuildConstraints(
-				const FGraph& Graph,
+				const FTopology& Graph,
 				const FDrivetrainIsland& Island,
 				const FPortPayloads& Payloads,
 				const std::vector<FBody>& Bodies,
@@ -577,10 +577,10 @@ namespace CirrovaContainer
 				std::vector<FConstraintRow> Rows;
 				for (const FNodeId NodeId : Island.Nodes())
 				{
-					const FNode* Node = Graph.GetNode(NodeId);
-					if (!Node || !Node->Unit) { continue; }
-					const FUnitContext Context(Node->Ports, Payloads);
-					const std::vector<FRotationalConstraint> NodeConstraints = Node->Unit->RotationalConstraints(Context);
+					const FTopologyNode* Node = Graph.GetNode(NodeId);
+					if (!Node || !Node->Kernel) { continue; }
+					const FKernelContext Context(Graph, Node->Ports, Payloads);
+					const std::vector<FRotationalConstraint> NodeConstraints = Node->Kernel->RotationalConstraints(Context);
 					for (size_t ConstraintIndex = 0; ConstraintIndex < NodeConstraints.size(); ++ConstraintIndex)
 					{
 						const FRotationalConstraint& Constraint = NodeConstraints[ConstraintIndex];
@@ -973,7 +973,7 @@ namespace CirrovaContainer
 
 			/** 按端口所属单元的最大角速度上限折算并对称钳制刚体角速度（0 表示不限）。 */
 			void ApplyAngularVelocityLimits(
-				const FGraph& Graph,
+				const FTopology& Graph,
 				const FDrivetrainIsland& Island,
 				const std::unordered_map<uint64_t, std::pair<size_t, float>>& PortBody,
 				std::vector<FBody>& Bodies
@@ -982,9 +982,9 @@ namespace CirrovaContainer
 				std::vector<float> Limits(Bodies.size(), 0.0f);
 				for (const FNodeId NodeId : Island.Nodes())
 				{
-					const FNode* Node = Graph.GetNode(NodeId);
-					if (!Node || !Node->Unit) { continue; }
-					const float MaxAngularVelocity = Node->Unit->MaxAngularVelocity();
+					const FTopologyNode* Node = Graph.GetNode(NodeId);
+					if (!Node || !Node->Kernel) { continue; }
+					const float MaxAngularVelocity = Node->Kernel->MaxAngularVelocity();
 					if (!std::isfinite(MaxAngularVelocity) || MaxAngularVelocity <= 0.0f) { continue; }
 					for (const FPortId Port : Node->Ports)
 					{
@@ -1054,7 +1054,7 @@ namespace CirrovaContainer
 			}
 
 			void SolveIsland(
-				const FGraph& Graph,
+				const FTopology& Graph,
 				const FDrivetrainIsland& Island,
 				FPortPayloads& Payloads,
 				const float DeltaTime,
@@ -1120,7 +1120,7 @@ namespace CirrovaContainer
 		}
 
 		bool Step1D(
-			const FGraph& Graph,
+			const FTopology& Graph,
 			const FCompiledVehicle& Compiled,
 			FPortPayloads& Payloads,
 			const float DeltaTime,
@@ -1138,7 +1138,7 @@ namespace CirrovaContainer
 		}
 
 		void CollectSolverRowKeys(
-			const FGraph& Graph,
+			const FTopology& Graph,
 			const FCompiledVehicle& Compiled,
 			const FPortPayloads& Payloads,
 			std::vector<uint32_t>& OutKeys
@@ -1158,7 +1158,7 @@ namespace CirrovaContainer
 		}
 
 		std::optional<float> PortEffectiveInertia(
-			const FGraph& Graph,
+			const FTopology& Graph,
 			const FCompiledVehicle& Compiled,
 			const FPortPayloads& Payloads,
 			const FPortId Port
