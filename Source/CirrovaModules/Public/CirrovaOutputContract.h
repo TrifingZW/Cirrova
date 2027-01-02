@@ -36,7 +36,7 @@ enum class ECirrovaOutputUnit : uint8
 };
 
 /** 模块输出声明：类型级 schema，GT 计划与 PT 采样描述共用。 */
-struct CIRROVAMODULES_API FCirrovaModuleOutputSchema
+struct FCirrovaModuleOutputSchema
 {
 	FName Key;
 	ECirrovaSamplePhase Phase = ECirrovaSamplePhase::PostSolveResult;
@@ -48,7 +48,7 @@ struct CIRROVAMODULES_API FCirrovaModuleOutputSchema
 
 /** 模块输出值：与 schema 键对应，带有效位；无效值不伪装为零。 */
 USTRUCT(BlueprintType)
-struct CIRROVAMODULES_API FCirrovaModuleOutputValue
+struct FCirrovaModuleOutputValue
 {
 	GENERATED_BODY()
 

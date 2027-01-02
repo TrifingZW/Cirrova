@@ -37,7 +37,7 @@ struct FCirrovaCommandReceipt
  * 模块只能通过本缓冲修改物理；宿主在预求解阶段统一施加，保证线程、顺序与预算可控。
  * 命令按提交顺序保留；相同刚体的力由宿主聚合后施加。
  */
-class CIRROVAMODULES_API FCirrovaCommandBuffer
+class FCirrovaCommandBuffer
 {
 public:
 	void Reset()

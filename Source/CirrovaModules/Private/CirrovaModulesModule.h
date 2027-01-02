@@ -3,7 +3,7 @@
 #include "CoreMinimal.h"
 #include "Modules/ModuleManager.h"
 
-/** CirrovaModules：内置模块类型与宿主效应器。 */
+/** CirrovaModules：PT 侧模块执行运行时（命令缓冲、执行器接口与输出契约）。 */
 class FCirrovaModulesModule final : public IModuleInterface
 {
 public:
