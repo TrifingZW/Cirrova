@@ -1,401 +1,287 @@
 #include "CirrovaTestScenarios.h"
 
-#include "CirrovaModule.h"
+#include "CirrovaAuthoring.h"
+#include "CirrovaBuiltInModules.h"
+#include "CirrovaBuiltInStrategies.h"
+#include "CirrovaModuleClassCatalog.h"
 #include "CirrovaModuleGraphDocument.h"
-#include "CirrovaModuleRegistry.h"
+#include "UObject/StrongObjectPtr.h"
 
 namespace
 {
-	constexpr uint32 T33EffectorMask = 1u << static_cast<uint32>(CirrovaContainer::EExecutionClass::Effector);
-
-	class FT33NoopExecutor final : public FCirrovaModuleExecutor
+	UCirrovaModule* AddTestModule(
+		UCirrovaModuleGraph& Graph,
+		const int64 StableId,
+		UClass* ModuleClass,
+		const FTransform& LocalTransform = FTransform::Identity
+	)
 	{
-	public:
-		virtual void PreSolve(const FCirrovaModuleContext&, FCirrovaCommandBuffer&) override {}
-	};
-
-	FCirrovaModeSchema MakeT33Mode(const uint32 ModeId, const int32 Priority, const uint64 RequiredCapabilities)
-	{
-		FCirrovaModeSchema Mode;
-		Mode.ModeId = ModeId;
-		Mode.Priority = Priority;
-		Mode.ClassMask = T33EffectorMask;
-		Mode.RequiredCapabilities = RequiredCapabilities;
-		Mode.RequiredPorts.Add(0);
-		return Mode;
+		UCirrovaModule* Module = CreateModuleInstance(&Graph, ModuleClass);
+		FCirrovaGraphModule& Node = Graph.Modules.AddDefaulted_GetRef();
+		Node.StableId = StableId;
+		Node.bEnabled = true;
+		Node.LocalTransform = LocalTransform;
+		Node.Module = Module;
+		return Module;
 	}
 
-	FCirrovaModuleFactory MakeT33Factory()
+	bool HasParameter(const CirrovaAuthoring::FCirrovaModuleTypeInfo& Info, const FName Name)
 	{
-		return [](const FCirrovaModuleConfig&) -> TUniquePtr<FCirrovaModuleExecutor>
-		{
-			return MakeUnique<FT33NoopExecutor>();
-		};
+		return Info.Parameters.ContainsByPredicate(
+			[Name](const CirrovaAuthoring::FCirrovaParameterTypeInfo& Parameter)
+			{
+				return Parameter.Name == Name;
+			});
 	}
 
-	FCirrovaTestModuleConfig MakeBalloonConfig(const int64 StableId)
+	bool HasPort(const CirrovaAuthoring::FCirrovaModuleTypeInfo& Info, const FName Name)
 	{
-		FCirrovaTestModuleConfig Config;
-		Config.TypeId = TEXT("Balloon");
-		Config.StableId = StableId;
-		Config.Parameters.Add(TEXT("LiftN"), 6000.0f);
-		return Config;
+		return Info.Ports.ContainsByPredicate(
+			[Name](const CirrovaAuthoring::FCirrovaPortTypeInfo& Port)
+			{
+				return Port.Name == Name;
+			});
 	}
 
-	/** 模块描述符元数据、能力驱动模式解析与参数 schema 校验。 */
 	class FT33ModuleSchemaScenario final : public FCirrovaTestScenario
 	{
 	public:
 		FT33ModuleSchemaScenario() : FCirrovaTestScenario(TEXT("T33"), 15.0f) {}
 
-	private:
+	protected:
 		bool bRan = false;
-		bool bRegisteredTestTypes = false;
 
-		void OnBegin(FCirrovaTestHarness& Harness) override
+		void OnBegin(FCirrovaTestHarness&) override
 		{
-			FCirrovaTestVehicleSetup Setup;
-			Setup.bEnableAerodynamics = false;
-			Setup.bUseNativeSuspension = false;
-			Setup.ChassisMassKg = 1000.0f;
-			const FTransform Pose(Harness.GetTestOrigin() + FVector(0, 0, 5000));
-			ACirrovaTestVehicle* Rig = Harness.SpawnVehicle(Pose, Setup);
-			if (!Rig || !Rig->GetChassis() || !Rig->GetVehicleComponent())
-			{
-				Fail(TEXT("Could not spawn T33 vehicle"));
-				return;
-			}
-			Rig->GetChassis()->SetEnableGravity(false);
-			Rig->ZeroMotion();
-			Rig->KeepAwake();
-			Harness.SetVehicleLabel(0, TEXT("schema_test"));
+			FCirrovaModuleClassCatalog::Get().Refresh();
 		}
 
-		void OnTick(FCirrovaTestHarness& Harness, float) override
+		void OnTick(FCirrovaTestHarness&, float) override
 		{
 			if (bRan) { return; }
-			if (Elapsed < 0.25f || Harness.GetRegisteredVehicleCount() != 1) { return; }
-			ACirrovaTestVehicle* Rig = Harness.GetVehicle(0);
-			UCirrovaVehicleComponent* Component = IsValid(Rig) ? Rig->GetVehicleComponent() : nullptr;
-			if (!Component) { return; }
 			bRan = true;
-			RunChecks(*Component);
-			Complete(TEXT("模块描述符、能力模式解析与参数 schema 校验通过"));
+			RunChecks();
+			Complete(TEXT("模块类目录/契约/编写层参数/图校验与 JSON 版本 4 往返通过"));
 		}
 
-		void RegisterTestTypes()
+	private:
+		void CheckCatalogAndTypeInfo()
 		{
-			if (bRegisteredTestTypes) { return; }
-			bRegisteredTestTypes = true;
-			FCirrovaModuleRegistry& Registry = FCirrovaModuleRegistry::Get();
-			if (Registry.IsRegistered(FName(TEXT("T33DualMode")))) { return; }
-
-			FCirrovaModuleTypeDescriptor Dual = FCirrovaModuleTypeDescriptor::SignalEffector(
-				FName(TEXT("T33DualMode")), 9001);
-			Dual.Modes.Reset();
-			Dual.Modes.Add(MakeT33Mode(1, 0, 0));
-			Dual.Modes.Add(MakeT33Mode(3, 10, CirrovaHostCapability::EffectorImpulse));
-			AddCheck(Registry.Register(Dual, MakeT33Factory()), TEXT("Failed to register T33DualMode"));
-
-			FCirrovaModuleTypeDescriptor Ambiguous = FCirrovaModuleTypeDescriptor::SignalEffector(
-				FName(TEXT("T33Ambiguous")), 9002);
-			Ambiguous.Modes.Reset();
-			Ambiguous.Modes.Add(MakeT33Mode(10, 0, 0));
-			Ambiguous.Modes.Add(MakeT33Mode(11, 0, 0));
-			AddCheck(Registry.Register(Ambiguous, MakeT33Factory()), TEXT("Failed to register T33Ambiguous"));
-
-			FCirrovaModuleTypeDescriptor Unresolved = FCirrovaModuleTypeDescriptor::SignalEffector(
-				FName(TEXT("T33Unresolved")), 9003);
-			Unresolved.Modes.Reset();
-			Unresolved.Modes.Add(MakeT33Mode(20, 0, CirrovaHostCapability::EffectorImpulse));
-			AddCheck(Registry.Register(Unresolved, MakeT33Factory()), TEXT("Failed to register T33Unresolved"));
-		}
-
-		void CheckDescriptors()
-		{
-			FCirrovaModuleRegistry& Registry = FCirrovaModuleRegistry::Get();
-			FCirrovaModuleTypeDescriptor Balloon;
-			const bool bBalloon = Registry.GetDescriptor(FName(TEXT("Balloon")), Balloon);
-			AddCheck(bBalloon, TEXT("Balloon descriptor missing"));
-			if (bBalloon)
-			{
-				AddCheck(Balloon.Ports.Num() == 1,
-					FString::Printf(TEXT("Balloon ports=%d, expected 1"), Balloon.Ports.Num()));
-				if (Balloon.Ports.Num() == 1)
-				{
-					const FCirrovaPortSchema& Port = Balloon.Ports[0];
-					AddCheck(Port.Domain == CirrovaContainer::EDomain::SignalScalar
-						&& Port.Direction == CirrovaContainer::EDirection::Input
-						&& Port.MaxConnections == 1,
-						TEXT("Balloon port 0 must be a single-capacity scalar signal input"));
-				}
-				AddCheck(Balloon.Modes.Num() == 1,
-					FString::Printf(TEXT("Balloon modes=%d, expected 1"), Balloon.Modes.Num()));
-				if (Balloon.Modes.Num() == 1)
-				{
-					const FCirrovaModeSchema& Mode = Balloon.Modes[0];
-					AddCheck(Mode.ModeId == 1, FString::Printf(TEXT("Balloon mode id %u, expected 1"), Mode.ModeId));
-					AddCheck(Mode.RequiredPorts.Contains(0), TEXT("Balloon mode 1 does not require port 0"));
-					AddCheck((Mode.RequiredCapabilities & CirrovaHostCapability::EffectorForce) != 0,
-						TEXT("Balloon mode 1 does not require EffectorForce"));
-				}
-				AddCheck(Balloon.Parameters.Num() == 1,
-					FString::Printf(TEXT("Balloon parameters=%d, expected 1"), Balloon.Parameters.Num()));
-			}
-
-			FCirrovaParameterSchema Lift;
-			const bool bLift = Registry.GetParameterSchema(
-				FName(TEXT("Balloon")), FName(TEXT("LiftN")), Lift);
-			AddCheck(bLift, TEXT("Balloon LiftN schema missing"));
-			if (bLift)
-			{
-				AddCheck(Lift.Type == ECirrovaParameterType::Float, TEXT("Balloon LiftN type is not float"));
-				AddCheck(Lift.DefaultValue == 0.0f, TEXT("Balloon LiftN default is not 0"));
-				AddCheck(Lift.MinValue == 0.0f, TEXT("Balloon LiftN minimum is not 0"));
-				AddCheck(FMath::IsNearlyEqual(Lift.MaxValue, 1.0e7f), TEXT("Balloon LiftN maximum is not 1e7"));
-				AddCheck(Lift.Unit == TEXT("N"), TEXT("Balloon LiftN unit is not N"));
-				AddMetric(TEXT("balloon_lift_default_n"), Lift.DefaultValue);
-				AddMetric(TEXT("balloon_lift_max_n"), Lift.MaxValue);
-			}
-			FCirrovaParameterSchema Unknown;
-			AddCheck(!Registry.GetParameterSchema(FName(TEXT("Balloon")), FName(TEXT("Bogus")), Unknown),
-				TEXT("Unknown Balloon parameter resolved"));
-
-			FCirrovaModuleTypeDescriptor InvalidGraphId =
-				FCirrovaModuleTypeDescriptor::SignalEffector(FName(TEXT("T33Invalid")), 0);
-			AddCheck(!Registry.Register(InvalidGraphId, MakeT33Factory()),
-				TEXT("Descriptor with GraphTypeId 0 was accepted"));
-			FCirrovaModuleTypeDescriptor BadRange =
-				FCirrovaModuleTypeDescriptor::SignalEffector(FName(TEXT("T33BadRange")), 9010);
-			BadRange.Parameters.Add(FCirrovaParameterSchema(
-				FName(TEXT("Bad")), 5.0f, 0.0f, 1.0f));
-			AddCheck(!Registry.Register(BadRange, MakeT33Factory()),
-				TEXT("Descriptor with default outside range was accepted"));
-			FCirrovaModuleTypeDescriptor DuplicateBalloon =
-				FCirrovaModuleTypeDescriptor::SignalEffector(FName(TEXT("Balloon")), 9999);
-			AddCheck(!Registry.Register(DuplicateBalloon, MakeT33Factory()),
-				TEXT("Duplicate module type registration was accepted"));
-			FCirrovaModuleTypeDescriptor BalloonAfterDuplicates;
-			AddCheck(Registry.GetDescriptor(FName(TEXT("Balloon")), BalloonAfterDuplicates)
-				&& BalloonAfterDuplicates.GraphTypeId == 3,
-				TEXT("Failed registrations damaged existing Balloon descriptor"));
-
-			FCirrovaModuleTypeDescriptor Firework;
-			AddCheck(Registry.GetDescriptor(FName(TEXT("Firework")), Firework), TEXT("Firework descriptor missing"));
-			AddCheck(Firework.Parameters.Num() == 4,
-				FString::Printf(TEXT("Firework parameters=%d, expected 4"), Firework.Parameters.Num()));
-
-			FCirrovaModuleTypeDescriptor Umbrella;
-			AddCheck(Registry.GetDescriptor(FName(TEXT("Umbrella")), Umbrella), TEXT("Umbrella descriptor missing"));
-			AddCheck(Umbrella.Parameters.Num() == 2,
-				FString::Printf(TEXT("Umbrella parameters=%d, expected 2"), Umbrella.Parameters.Num()));
-			FCirrovaParameterSchema DragArea;
-			FCirrovaParameterSchema AirDensity;
-			const bool bDrag = Registry.GetParameterSchema(
-				FName(TEXT("Umbrella")), FName(TEXT("DragAreaM2")), DragArea);
-			const bool bAir = Registry.GetParameterSchema(
-				FName(TEXT("Umbrella")), FName(TEXT("AirDensityKgM3")), AirDensity);
-			AddCheck(bDrag && FMath::IsNearlyEqual(DragArea.DefaultValue, 1.0f),
-				TEXT("Umbrella DragAreaM2 default is not 1.0"));
-			AddCheck(bAir && FMath::IsNearlyEqual(AirDensity.DefaultValue, 1.225f),
-				TEXT("Umbrella AirDensityKgM3 default is not 1.225"));
-			if (bDrag) { AddMetric(TEXT("umbrella_drag_area_default_m2"), DragArea.DefaultValue); }
-			if (bAir) { AddMetric(TEXT("umbrella_air_density_default_kg_m3"), AirDensity.DefaultValue); }
-		}
-
-		void CheckDescriptorSync(UCirrovaVehicleComponent& Component)
-		{
-			FCirrovaModuleRegistry& Registry = FCirrovaModuleRegistry::Get();
-			FCirrovaTestModuleConfig Dual;
-			Dual.TypeId = TEXT("T33DualMode");
-			Dual.StableId = 101;
-			FString Error;
-			const bool bDualAccepted = Component.TrySetModuleGraph(MakeModuleGraphFromConfigs({Dual}), Error);
-			AddCheck(bDualAccepted, TEXT("Dual-mode module rejected: ") + Error);
-
-			uint32 ModeId = 0;
-			uint32 ClassMask = 0;
-			AddCheck(Component.GetModuleExecutionMode(101, ModeId, ClassMask),
-				TEXT("Dual-mode module 101 missing from accepted plan"));
-			AddCheck(ModeId == 1, FString::Printf(TEXT("Default capabilities selected mode %u, expected 1"), ModeId));
-			AddCheck(ClassMask == T33EffectorMask,
-				FString::Printf(TEXT("Dual-mode mask %u, expected %u"), ClassMask, T33EffectorMask));
-			AddMetric(TEXT("dual_fallback_mode"), ModeId);
-
-			const uint64 Saved = Registry.GetHostCapabilities();
-			Registry.SetHostCapabilities(Saved | CirrovaHostCapability::EffectorImpulse);
-			FString CapabilityError;
-			const bool bPremiumAccepted = Component.TrySetModuleGraph(MakeModuleGraphFromConfigs({Dual}), CapabilityError);
-			Registry.SetHostCapabilities(Saved);
-			AddCheck(bPremiumAccepted, TEXT("Premium capability submission rejected: ") + CapabilityError);
-			if (bPremiumAccepted)
-			{
-				uint32 PremiumMode = 0;
-				uint32 PremiumMask = 0;
-				AddCheck(Component.GetModuleExecutionMode(101, PremiumMode, PremiumMask),
-					TEXT("Dual-mode module 101 missing after capability switch"));
-				AddCheck(PremiumMode == 3,
-					FString::Printf(TEXT("EffectorImpulse selected mode %u, expected 3"), PremiumMode));
-				AddCheck(PremiumMask == T33EffectorMask,
-					FString::Printf(TEXT("Premium mask %u, expected %u"), PremiumMask, T33EffectorMask));
-				AddMetric(TEXT("dual_premium_mode"), PremiumMode);
-			}
-
-			FString RestoreError;
-			const bool bRestored = Component.TrySetModuleGraph(MakeModuleGraphFromConfigs({Dual}), RestoreError);
-			AddCheck(bRestored, TEXT("Fallback resubmission rejected: ") + RestoreError);
-			uint32 RestoredMode = 0;
-			uint32 RestoredMask = 0;
-			AddCheck(Component.GetModuleExecutionMode(101, RestoredMode, RestoredMask)
-				&& RestoredMode == 1 && RestoredMask == T33EffectorMask,
-				FString::Printf(TEXT("Restored mode %u/%u, expected 1/%u"),
-					RestoredMode, RestoredMask, T33EffectorMask));
-
-			FCirrovaTestModuleConfig Ambiguous;
-			Ambiguous.TypeId = TEXT("T33Ambiguous");
-			Ambiguous.StableId = 102;
-			FString AmbiguousError;
-			AddCheck(!Component.TrySetModuleGraph(MakeModuleGraphFromConfigs({Ambiguous}), AmbiguousError) && !AmbiguousError.IsEmpty(),
-				TEXT("Ambiguous modes should fail with a reason"));
-			uint32 AfterAmbiguousMode = 0;
-			uint32 AfterAmbiguousMask = 0;
-			AddCheck(Component.GetModuleExecutionMode(101, AfterAmbiguousMode, AfterAmbiguousMask)
-				&& AfterAmbiguousMode == 1 && AfterAmbiguousMask == T33EffectorMask,
-				TEXT("Ambiguous rejection changed the accepted module"));
-
-			FCirrovaTestModuleConfig Unresolved;
-			Unresolved.TypeId = TEXT("T33Unresolved");
-			Unresolved.StableId = 103;
-			FString UnresolvedError;
-			AddCheck(!Component.TrySetModuleGraph(MakeModuleGraphFromConfigs({Unresolved}), UnresolvedError) && !UnresolvedError.IsEmpty(),
-				TEXT("Unresolved mode should fail with a reason"));
-			AddCheck(UnresolvedError.Contains(TEXT("模式")),
-				TEXT("Unresolved mode error did not surface container error: ") + UnresolvedError);
-			uint32 AfterUnresolvedMode = 0;
-			uint32 AfterUnresolvedMask = 0;
-			AddCheck(Component.GetModuleExecutionMode(101, AfterUnresolvedMode, AfterUnresolvedMask)
-				&& AfterUnresolvedMode == 1 && AfterUnresolvedMask == T33EffectorMask,
-				TEXT("Unresolved rejection changed the accepted module"));
-		}
-
-		void CheckParameterValidation(UCirrovaVehicleComponent& Component)
-		{
-			FCirrovaModuleRegistry& Registry = FCirrovaModuleRegistry::Get();
-			const FCirrovaTestModuleConfig Balloon = MakeBalloonConfig(201);
-			FString Error;
-			const bool bBalloonAccepted = Component.TrySetModuleGraph(MakeModuleGraphFromConfigs({Balloon}), Error);
-			AddCheck(bBalloonAccepted, TEXT("Balloon with LiftN=6000 rejected: ") + Error);
-			uint32 ModeId = 0;
-			uint32 ClassMask = 0;
-			AddCheck(Component.GetModuleExecutionMode(201, ModeId, ClassMask)
-				&& ModeId == 1 && ClassMask == T33EffectorMask,
-				FString::Printf(TEXT("Balloon 201 mode %u/%u, expected 1/%u"),
-					ModeId, ClassMask, T33EffectorMask));
-
-			const auto ExpectRejected = [&](const FCirrovaTestModuleConfig& Bad, const TCHAR* Label)
-			{
-				FString RejectError;
-				const bool bAccepted = Component.TrySetModuleGraph(MakeModuleGraphFromConfigs({Bad}), RejectError);
-				AddCheck(!bAccepted && !RejectError.IsEmpty(),
-					FString::Printf(TEXT("%s: expected rejection with a reason"), Label));
-				TUniquePtr<FCirrovaModuleExecutor> Created = Registry.Create(Bad.ToConfig());
-				AddCheck(!Created.IsValid(),
-					FString::Printf(TEXT("%s: Registry.Create accepted invalid parameters"), Label));
-				uint32 KeptMode = 0;
-				uint32 KeptMask = 0;
-				AddCheck(Component.GetModuleExecutionMode(201, KeptMode, KeptMask)
-					&& KeptMode == 1 && KeptMask == T33EffectorMask,
-					FString::Printf(TEXT("%s: rejection changed accepted module 201"), Label));
+			FCirrovaModuleClassCatalog& Catalog = FCirrovaModuleClassCatalog::Get();
+			const TCHAR* BuiltInTypes[] = {
+				TEXT("Chassis"), TEXT("Wheel"), TEXT("Suspension"), TEXT("SteeringKnuckle"),
+				TEXT("Engine"), TEXT("Motor"), TEXT("Gearbox"), TEXT("Clutch"), TEXT("Differential"),
+				TEXT("Axle"), TEXT("Brake"), TEXT("Propeller"), TEXT("Thruster"), TEXT("Firework"),
+				TEXT("Balloon"), TEXT("Umbrella"), TEXT("Aerofoil"), TEXT("ShaftLoad")
 			};
+			for (const TCHAR* TypeText : BuiltInTypes)
+			{
+				UClass* ModuleClass = Catalog.FindClassByTypeId(FName(TypeText));
+				AddCheck(ModuleClass != nullptr, FString::Printf(TEXT("内置模块类 %s 未在目录中"), TypeText));
+				if (ModuleClass)
+				{
+					const UCirrovaModule* Default = Catalog.GetDefaultForClass(ModuleClass);
+					FString ContractError;
+					AddCheck(Default && Default->ValidateModuleContract(ContractError),
+						FString::Printf(TEXT("内置模块 %s 契约无效：%s"), TypeText, *ContractError));
+				}
+			}
 
-			FCirrovaTestModuleConfig UnknownKey = MakeBalloonConfig(201);
-			UnknownKey.Parameters.Add(TEXT("Bogus"), 1.0f);
-			ExpectRejected(UnknownKey, TEXT("unknown Balloon parameter"));
+			const CirrovaAuthoring::FCirrovaModuleTypeInfo WheelInfo =
+				CirrovaAuthoring::BuildModuleTypeInfo(UWheelModule::StaticClass());
+			AddCheck(WheelInfo.TypeId == FName(TEXT("Wheel")), TEXT("Wheel 模块类型信息 TypeId 错误"));
+			AddCheck(WheelInfo.bHasPhysicsStrategy, TEXT("Wheel 模块类型信息未识别物理策略"));
+			AddCheck(WheelInfo.PhysicsStrategyClassPath.ToString().Contains(TEXT("WheelPhysicsStrategy")),
+				TEXT("Wheel 模块物理策略类路径错误"));
+			AddCheck(HasPort(WheelInfo, FName(TEXT("shaft"))) && HasPort(WheelInfo, FName(TEXT("mount"))),
+				TEXT("Wheel 模块端口信息缺失"));
+			AddCheck(HasParameter(WheelInfo, FName(TEXT("RadiusM")))
+				&& HasParameter(WheelInfo, FName(TEXT("WheelInertia"))),
+				TEXT("Wheel 物理策略参数未进入类型信息"));
 
-			FCirrovaTestModuleConfig OutOfRange;
-			OutOfRange.TypeId = TEXT("Balloon");
-			OutOfRange.StableId = 201;
-			OutOfRange.Parameters.Add(TEXT("LiftN"), 2.0e7f);
-			ExpectRejected(OutOfRange, TEXT("out-of-range Balloon LiftN"));
+			const CirrovaAuthoring::FCirrovaModuleTypeInfo AerofoilInfo =
+				CirrovaAuthoring::BuildModuleTypeInfo(FName(TEXT("Aerofoil")));
+			AddCheck(AerofoilInfo.TypeId == FName(TEXT("Aerofoil")), TEXT("按 TypeId 构造类型信息失败"));
+			AddCheck(HasParameter(AerofoilInfo, FName(TEXT("ThrustN"))) == false,
+				TEXT("Aerofoil 类型信息不应包含 ThrustN"));
+			AddCheck(HasParameter(AerofoilInfo, FName(TEXT("Area"))), TEXT("Aerofoil 缺少 Area 参数"));
 
-			FCirrovaTestModuleConfig NonFinite;
-			NonFinite.TypeId = TEXT("Balloon");
-			NonFinite.StableId = 201;
-			NonFinite.Parameters.Add(TEXT("LiftN"), FMath::Sqrt(-1.0f));
-			ExpectRejected(NonFinite, TEXT("non-finite Balloon LiftN"));
-
-			FCirrovaTestModuleConfig Empty;
-			Empty.TypeId = TEXT("Balloon");
-			Empty.StableId = 203;
-			FString MissingError;
-			const bool bEmptyAccepted = Component.TrySetModuleGraph(MakeModuleGraphFromConfigs({Empty}), MissingError);
-			AddCheck(bEmptyAccepted,
-				TEXT("Balloon with missing LiftN rejected: ") + MissingError);
-			TUniquePtr<FCirrovaModuleExecutor> CreatedEmpty = Registry.Create(Empty.ToConfig());
-			AddCheck(CreatedEmpty.IsValid(), TEXT("Registry.Create rejected missing-parameter config"));
-			uint32 EmptyMode = 0;
-			uint32 EmptyMask = 0;
-			AddCheck(Component.GetModuleExecutionMode(203, EmptyMode, EmptyMask)
-				&& EmptyMode == 1 && EmptyMask == T33EffectorMask,
-				FString::Printf(TEXT("Balloon 203 mode %u/%u, expected 1/%u"),
-					EmptyMode, EmptyMask, T33EffectorMask));
-			FString ValidateError;
-			const bool bEmptyValid = Registry.ValidateConfig(Empty.ToConfig(), ValidateError);
-			AddCheck(bEmptyValid,
-				TEXT("Registry rejected missing-parameter config: ") + ValidateError);
-
-			FCirrovaTestModuleConfig Invalid = MakeBalloonConfig(203);
-			Invalid.Parameters.Add(TEXT("Bogus"), 1.0f);
-			FString InvalidError;
-			AddCheck(!Registry.ValidateConfig(Invalid.ToConfig(), InvalidError) && !InvalidError.IsEmpty(),
-				TEXT("Registry accepted a config with an unknown parameter"));
+			const TArray<CirrovaAuthoring::FCirrovaModuleTypeInfo> Library =
+				CirrovaAuthoring::GetModuleLibrary();
+			AddCheck(Library.Num() >= static_cast<int32>(UE_ARRAY_COUNT(BuiltInTypes)),
+				TEXT("模块库条目少于内置模块数"));
+			AddCheck(!CirrovaAuthoring::BuildTypeCatalog().Entries.IsEmpty(), TEXT("类型目录为空"));
 		}
 
-		void CheckGraphDocument(UCirrovaVehicleComponent& Component)
+		void CheckModuleContractValidation()
 		{
-			FCirrovaModuleGraphDocument Doc;
-			Doc.AssemblyId = 433;
-			FCirrovaGraphSource& Source = Doc.Sources.AddDefaulted_GetRef();
-			Source.StableId = 4001;
-			Source.Channel = TEXT("T33Boost");
-			FCirrovaGraphModule& Module = Doc.Modules.AddDefaulted_GetRef();
-			Module.StableId = 4002;
-			Module.TypeId = TEXT("Balloon");
-			Module.Parameters.Add(TEXT("LiftN"), 6000.0f);
-			Module.Parameters.Add(TEXT("Bogus"), 1.0f);
-			FCirrovaGraphEdge& Edge = Doc.Edges.AddDefaulted_GetRef();
-			Edge.StableId = 4003;
-			Edge.Source.NodeId = 4001;
-			Edge.Source.Port = CirrovaModuleGraph::SourcePort;
-			Edge.Target.NodeId = 4002;
-			Edge.Target.Port = FName(TEXT("Trigger"));
+			TStrongObjectPtr<UCirrovaModuleGraph> Graph(
+				NewObject<UCirrovaModuleGraph>(GetTransientPackage()));
+			UWheelModule* Wheel = Cast<UWheelModule>(AddTestModule(*Graph, 1, UWheelModule::StaticClass()));
+			AddCheck(Wheel != nullptr, TEXT("无法创建 Wheel 模块实例"));
+			if (!Wheel) { return; }
+			FString Error;
+			AddCheck(Wheel->ValidateModuleContract(Error), TEXT("新建 Wheel 模块契约应有效：") + Error);
 
-			FString DocError;
-			AddCheck(!Doc.Validate(DocError) && !DocError.IsEmpty(),
-				TEXT("Graph document with unknown parameter should fail validation"));
-			Module.Parameters.Remove(FName(TEXT("Bogus")));
-			DocError.Reset();
-			const bool bDocValid = Doc.Validate(DocError);
-			AddCheck(bDocValid, TEXT("Graph document validation failed: ") + DocError);
-			FString GraphError;
-			const bool bGraphAccepted = Component.TrySetModuleGraph(Doc, GraphError);
-			AddCheck(bGraphAccepted, TEXT("Graph document rejected: ") + GraphError);
-			uint32 ModeId = 0;
-			uint32 ClassMask = 0;
-			AddCheck(Component.GetModuleExecutionMode(4002, ModeId, ClassMask)
-				&& ModeId == 1 && ClassMask == T33EffectorMask,
-				FString::Printf(TEXT("Graph Balloon mode %u/%u, expected 1/%u"),
-					ModeId, ClassMask, T33EffectorMask));
+			if (Wheel->Ports.Num() > 0)
+			{
+				Wheel->Ports[0].Name = FName(TEXT("renamed"));
+				AddCheck(!Wheel->ValidateModuleContract(Error), TEXT("端口声明与物理策略不一致应被拒绝"));
+				AddCheck(!Error.IsEmpty(), TEXT("端口契约失败未返回原因"));
+			}
 		}
 
-		void RunChecks(UCirrovaVehicleComponent& Component)
+		void CheckGraphValidationAndRoundTrip()
 		{
-			RegisterTestTypes();
-			CheckDescriptors();
-			CheckDescriptorSync(Component);
-			CheckParameterValidation(Component);
-			CheckGraphDocument(Component);
-			AddMetric(TEXT("registered_test_types"), 3);
+			TStrongObjectPtr<UCirrovaModuleGraph> Graph(
+				NewObject<UCirrovaModuleGraph>(GetTransientPackage()));
+			FCirrovaGraphSource& Source = Graph->Sources.AddDefaulted_GetRef();
+			Source.StableId = 500;
+			Source.Channel = FName(TEXT("T33Run"));
+			UBalloonModule* Balloon = Cast<UBalloonModule>(
+				AddTestModule(*Graph, 501, UBalloonModule::StaticClass()));
+			if (UBalloonPhysicsStrategy* Strategy = Balloon
+				? Cast<UBalloonPhysicsStrategy>(Balloon->GetPhysics()) : nullptr)
+			{
+				Strategy->LiftN = 4321.0f;
+			}
+			if (Balloon)
+			{
+				FCirrovaModuleRoleBinding& Binding = Graph->Modules.Last().RoleBindings.AddDefaulted_GetRef();
+				Binding.SlotName = FName(TEXT("Module"));
+				Binding.RoleName = FName(TEXT("T33Balloon"));
+			}
+			FCirrovaGraphEdge& Edge = Graph->Edges.AddDefaulted_GetRef();
+			Edge.StableId = 601;
+			Edge.Source.NodeId = 500;
+			Edge.Source.Port = FName(TEXT("Value"));
+			Edge.Target.NodeId = 501;
+			Edge.Target.Port = FName(TEXT("trigger"));
+
+			const CirrovaAuthoring::FCirrovaModuleGraphValidationResult Valid =
+				CirrovaAuthoring::ValidateModuleGraphForHost(Graph.Get());
+			AddCheck(Valid.bValid, TEXT("有效模块图校验失败：") + Valid.Describe());
+
+			FString Json;
+			FString Error;
+			AddCheck(SerializeModuleGraphJson(*Graph, Json, Error),
+				TEXT("模块图序列化失败：") + Error);
+			AddCheck(Json.Contains(TEXT("\"Version\":4")), TEXT("模块图 JSON 版本不是 4"));
+			AddCheck(Json.Contains(TEXT("\"ModuleClass\""), ESearchCase::CaseSensitive)
+				&& Json.Contains(TEXT("Balloon"), ESearchCase::CaseSensitive),
+				TEXT("模块图 JSON 缺少模块类信息"));
+			AddCheck(Json.Contains(TEXT("LiftN"), ESearchCase::CaseSensitive)
+				&& Json.Contains(TEXT("4321"), ESearchCase::CaseSensitive),
+				TEXT("模块图 JSON 缺少物理策略反射属性"));
+			AddCheck(Json.Contains(TEXT("T33Balloon"), ESearchCase::CaseSensitive),
+				TEXT("模块图 JSON 缺少角色绑定"));
+
+			UCirrovaModuleGraph* Parsed = nullptr;
+			AddCheck(DeserializeModuleGraphJson(Json, GetTransientPackage(), Parsed, Error),
+				TEXT("模块图 JSON 反序列化失败：") + Error);
+			if (Parsed)
+			{
+				TStrongObjectPtr<UCirrovaModuleGraph> ParsedRef(Parsed);
+				const FCirrovaGraphModule* ParsedNode = Parsed->FindModule(501);
+				AddCheck(ParsedNode && ParsedNode->Module
+					&& ParsedNode->Module->TypeId == FName(TEXT("Balloon")),
+					TEXT("反序列化后模块实例或类型丢失"));
+				if (ParsedNode && ParsedNode->Module)
+				{
+					const UBalloonPhysicsStrategy* Strategy =
+						Cast<UBalloonPhysicsStrategy>(ParsedNode->Module->GetPhysics());
+					AddCheck(Strategy && FMath::IsNearlyEqual(Strategy->LiftN, 4321.0f, 1e-3f),
+						TEXT("反序列化后物理策略参数未保留"));
+					AddCheck(ParsedNode->RoleBindings.Num() == 1
+						&& ParsedNode->RoleBindings[0].RoleName == FName(TEXT("T33Balloon")),
+						TEXT("反序列化后角色绑定未保留"));
+				}
+				FString RoundTripJson;
+				AddCheck(SerializeModuleGraphJson(*Parsed, RoundTripJson, Error),
+					TEXT("反序列化后重新序列化失败：") + Error);
+				AddCheck(RoundTripJson.Equals(Json, ESearchCase::CaseSensitive),
+					TEXT("模块图 JSON 往返文本不一致"));
+				AddCheck(CirrovaAuthoring::ValidateModuleGraphForHost(Parsed).bValid,
+					TEXT("反序列化后的模块图校验失败"));
+			}
+
+			// 非法图：缺少模块实例与重复稳定标识。
+			{
+				TStrongObjectPtr<UCirrovaModuleGraph> Bad(
+					NewObject<UCirrovaModuleGraph>(GetTransientPackage()));
+				Bad->Modules.AddDefaulted();
+				Bad->Modules.Last().StableId = 1;
+				const CirrovaAuthoring::FCirrovaModuleGraphValidationResult Invalid =
+					CirrovaAuthoring::ValidateModuleGraphForHost(Bad.Get());
+				AddCheck(!Invalid.bValid, TEXT("缺少模块实例的图应校验失败"));
+			}
+			{
+				TStrongObjectPtr<UCirrovaModuleGraph> Bad(
+					NewObject<UCirrovaModuleGraph>(GetTransientPackage()));
+				AddTestModule(*Bad, 10, UBalloonModule::StaticClass());
+				AddTestModule(*Bad, 10, UBalloonModule::StaticClass());
+				const CirrovaAuthoring::FCirrovaModuleGraphValidationResult Invalid =
+					CirrovaAuthoring::ValidateModuleGraphForHost(Bad.Get());
+				AddCheck(!Invalid.bValid, TEXT("重复 StableId 的图应校验失败"));
+			}
+			{
+				TStrongObjectPtr<UCirrovaModuleGraph> Bad(
+					NewObject<UCirrovaModuleGraph>(GetTransientPackage()));
+				AddTestModule(*Bad, 10, UBalloonModule::StaticClass());
+				FCirrovaGraphEdge& BadEdge = Bad->Edges.AddDefaulted_GetRef();
+				BadEdge.StableId = 1;
+				BadEdge.Source.NodeId = 10;
+				BadEdge.Source.Port = FName(TEXT("trigger"));
+				BadEdge.Target.NodeId = 10;
+				BadEdge.Target.Port = FName(TEXT("missing"));
+				const CirrovaAuthoring::FCirrovaModuleGraphValidationResult Invalid =
+					CirrovaAuthoring::ValidateModuleGraphForHost(Bad.Get());
+				AddCheck(!Invalid.bValid, TEXT("非法端口/自连边应校验失败"));
+			}
+		}
+
+		void CheckAuthoringSessionParameters()
+		{
+			UCirrovaVehicleDefinition* Definition = NewObject<UCirrovaVehicleDefinition>(GetTransientPackage());
+			TStrongObjectPtr<UCirrovaVehicleDefinition> DefinitionRef(Definition);
+			CirrovaAuthoring::ApplySnapshotToDefinition(CirrovaAuthoring::FCirrovaAuthoringSnapshot(), Definition);
+			CirrovaAuthoring::FCirrovaAuthoringSession Session;
+			Session.InitializeFromDefinition(Definition);
+			int64 ModuleId = 0;
+			AddCheck(Session.CreateModule(UBalloonModule::StaticClass(), 701, FTransform::Identity, &ModuleId),
+				TEXT("编写会话创建 Balloon 模块失败"));
+			AddCheck(Session.SetModuleParameter(ModuleId, FName(TEXT("LiftN")), 1234.0f),
+				TEXT("编写会话设置物理策略参数失败"));
+			const UCirrovaModuleGraph* Graph = Session.GetModuleGraph();
+			const FCirrovaGraphModule* Node = Graph ? Graph->FindModule(701) : nullptr;
+			const UBalloonPhysicsStrategy* Strategy = Node && Node->Module
+				? Cast<UBalloonPhysicsStrategy>(Node->Module->GetPhysics()) : nullptr;
+			AddCheck(Strategy && FMath::IsNearlyEqual(Strategy->LiftN, 1234.0f, 1e-3f),
+				TEXT("编写会话参数未写入物理策略"));
+			AddCheck(Session.ResetModuleParameter(ModuleId, FName(TEXT("LiftN"))), TEXT("编写会话重置参数失败"));
+			Graph = Session.GetModuleGraph();
+			Node = Graph ? Graph->FindModule(701) : nullptr;
+			Strategy = Node && Node->Module
+			? Cast<UBalloonPhysicsStrategy>(Node->Module->GetPhysics()) : nullptr;
+			AddCheck(Strategy && !FMath::IsNearlyEqual(Strategy->LiftN, 1234.0f, 1e-3f),
+				TEXT("编写会话重置参数未恢复默认值"));
+			AddCheck(Session.SetModuleClass(ModuleId, UPropellerModule::StaticClass()),
+				TEXT("编写会话替换模块类失败"));
+			const FCirrovaGraphModule* Replaced = Session.GetModuleGraph()
+				? Session.GetModuleGraph()->FindModule(701) : nullptr;
+			AddCheck(Replaced && Replaced->Module
+				&& Replaced->Module->TypeId == FName(TEXT("Propeller")),
+				TEXT("模块类替换后节点未使用新类实例"));
+			AddCheck(!Session.SetModuleParameter(ModuleId, FName(TEXT("NoSuchParameter")), 1.0f),
+				TEXT("未知参数应被拒绝"));
+		}
+
+		void RunChecks()
+		{
+			CheckCatalogAndTypeInfo();
+			CheckModuleContractValidation();
+			CheckGraphValidationAndRoundTrip();
+			CheckAuthoringSessionParameters();
 		}
 	};
 }

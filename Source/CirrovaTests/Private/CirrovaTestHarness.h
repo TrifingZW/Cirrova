@@ -80,6 +80,13 @@ public:
 	);
 	void DestroySpawned();
 
+	/**
+	 * 销毁世界中非夹具创建的载具（关卡预置），返回请求销毁的 Actor 数量。
+	 *
+	 * 这些载具随地图加载即注册进调度器，会在所有场景的全局计数中留下固定偏移。
+	 */
+	int32 DestroyBaselineVehicles();
+
 	int32 GetVehicleCount() const { return Vehicles.Num(); }
 	ACirrovaTestVehicle* GetVehicle(int32 Index) const;
 

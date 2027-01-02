@@ -36,6 +36,7 @@ private:
 #pragma region Internal Function
 
 	void ParseCommandLine();
+	void AdvanceBaselinePurge(float DeltaTime);
 	void StartNextScenario();
 	void FinishActiveScenario();
 	void FinishAll();
@@ -47,6 +48,8 @@ private:
 
 	TArray<FString> ScenarioQueue;
 	int32 NextScenarioIndex = 0;
+	int32 BaselinePurgeZeroFrames = 0;
+	float BaselinePurgeElapsed = 0.0f;
 	TUniquePtr<FCirrovaTestHarness> Harness;
 	TUniquePtr<FCirrovaTestScenario> ActiveScenario;
 	TArray<FCirrovaTestScenarioResult> Results;
@@ -56,6 +59,7 @@ private:
 	bool bEnabled = false;
 	bool bQuitWhenDone = true;
 	bool bFinishedAll = false;
+	bool bWaitingForBaselinePurge = false;
 	bool bAppliedFixedFrameRate = false;
 	bool bSavedUseFixedFrameRate = false;
 	float SavedFixedFrameRate = 30.0f;

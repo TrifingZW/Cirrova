@@ -1,7 +1,6 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "CirrovaModuleDefinition.h"
 #include "CirrovaRoleContract.h"
 #include "CirrovaVehicleComponent.h"
 #include "CirrovaVehicleDefinition.h"
@@ -143,16 +142,6 @@ private:
 	TMap<FName, FVector> MountRelativeLocations;
 
 	TFunction<void(UCirrovaVehicleComponent&)> CustomizeComponent;
-};
-
-/** 测试用节点级定义覆盖：与 T166 基础定义同 TypeId，但提供 Trigger 端口与更宽的 Gain 范围。 */
-UCLASS()
-class UTestOverrideModuleDefinition : public UCirrovaModuleDefinition
-{
-	GENERATED_BODY()
-
-public:
-	UTestOverrideModuleDefinition();
 };
 
 /** 默认定义资产与角色安装绑定构造函数；测试可直接使用。 */

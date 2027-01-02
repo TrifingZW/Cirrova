@@ -25,7 +25,8 @@ namespace
 
 	constexpr float PerfSettleSeconds = 0.45f;
 	constexpr float PerfMeasureSeconds = 1.1f;
-	constexpr int32 PerfExtraObservationCount = 6;
+	constexpr int32 PerfExtraModuleCount = 6;
+	constexpr int32 PerfExtraModuleStableIdBase = 2200;
 	constexpr int32 PerfBehaviorCount = 6;
 	constexpr int32 PerfBehaviorStableIdBase = 2000;
 
@@ -81,14 +82,6 @@ namespace
 		return static_cast<double>(Stats.PeakUsedPhysical) / (1024.0 * 1024.0);
 	}
 
-	bool PlanHasObservationKey(const FCirrovaGtPlan& Plan, const FName Key)
-	{
-		for (const FCirrovaGtObservation& Observation : Plan.Observations)
-		{
-			if (Observation.StableKey == Key) { return true; }
-		}
-		return false;
-	}
 
 	bool IsNonNegativeFinite(const float Value)
 	{
@@ -101,7 +94,7 @@ namespace
 		{
 		case 0: return TEXT("legacy_no_asset");
 		case 1: return TEXT("definition_bound");
-		case 2: return TEXT("multi_observation");
+		case 2: return TEXT("multi_module");
 		case 3: return TEXT("multi_behavior");
 		case 4: return TEXT("presentation_on");
 		case 5: return TEXT("presentation_off");
@@ -142,14 +135,13 @@ namespace
 		FCirrovaRoleTopologySnapshot StageBaseTopology;
 		int32 StageBaseInstances = 0;
 		int32 StageBaseSubscriptions = 0;
-		int32 LastPlanObservations = 0;
 
 		TStrongObjectPtr<UCirrovaVehicleDefinition> Definition;
 		TStrongObjectPtr<UCirrovaTestPresentationTarget> PresentationTarget;
 		USceneComponent* VisualTarget = nullptr;
 		TStrongObjectPtr<UTestCounterBehavior> BehaviorTemplates[PerfBehaviorCount];
 		TArray<FName> PerfBehaviorIds;
-		TArray<FName> ExtraObservationKeys;
+		TArray<int64> ExtraModuleStableIds;
 		TArray<FCirrovaPresentationBinding> PresentationBindings;
 
 		void CaptureStageBase(UCirrovaVehicleComponent* Component)
@@ -337,63 +329,25 @@ namespace
 
 				if (StageIndex == 2)
 				{
-					FCirrovaVehicleTopologySpec Spec = Component->BuildStandardVehicleTopology();
-					AddCheck(Spec.Nodes.Num() > 0 && Spec.Edges.Num() > 0 && Spec.Observations.Num() > 0,
-						TEXT("T147 standard topology is incomplete"));
-					FCirrovaObservationSpec BaseObservation;
-					bool bFoundBase = false;
-					for (const FCirrovaObservationSpec& Candidate : Spec.Observations)
+					TArray<FCirrovaTestModuleConfig> ExtraModules;
+					ExtraModuleStableIds.Reset();
+					for (int32 Index = 0; Index < PerfExtraModuleCount; ++Index)
 					{
-						if (Candidate.bPrimaryTachometer) { continue; }
-						if (Candidate.Kind != CirrovaTopology::EObservationKind::RotationalOmega) { continue; }
-						if (!bFoundBase)
-						{
-							BaseObservation = Candidate;
-							bFoundBase = true;
-						}
-						if (Candidate.StableKey.ToString().Contains(TEXT("Wheel.")))
-						{
-							BaseObservation = Candidate;
-							break;
-						}
+						FCirrovaTestModuleConfig Config;
+						Config.TypeId = FName(TEXT("Propeller"));
+						Config.StableId = PerfExtraModuleStableIdBase + Index;
+						Config.Channel = FName(*FString::Printf(TEXT("Perf.Extra.%d"), Index));
+						Config.LocalTransform = FTransform::Identity;
+						Config.Parameters.Add(FName(TEXT("ThrustN")), 0.0f);
+						Config.Parameters.Add(FName(TEXT("MaxThrustN")), 0.0f);
+						ExtraModules.Add(Config);
+						ExtraModuleStableIds.Add(Config.StableId);
 					}
-					if (!bFoundBase)
-					{
-						for (const FCirrovaObservationSpec& Candidate : Spec.Observations)
-						{
-							if (Candidate.bPrimaryTachometer) { continue; }
-							BaseObservation = Candidate;
-							bFoundBase = true;
-							break;
-						}
-					}
-					if (!bFoundBase && Spec.Observations.Num() > 0)
-					{
-						BaseObservation = Spec.Observations[0];
-						bFoundBase = true;
-					}
-					if (!bFoundBase)
-					{
-						Fail(TEXT("T147 standard topology has no observation to clone"));
-						return;
-					}
-					const int32 BaseEdges = Spec.Edges.Num();
-					ExtraObservationKeys.Reset();
-					for (int32 Index = 0; Index < PerfExtraObservationCount; ++Index)
-					{
-						FCirrovaObservationSpec Extra = BaseObservation;
-						Extra.StableKey = FName(*FString::Printf(TEXT("Perf.Obs.%d"), Index));
-						Extra.bPrimaryTachometer = false;
-						Extra.bContinuous = true;
-						Spec.Observations.Add(Extra);
-						ExtraObservationKeys.Add(Extra.StableKey);
-					}
-					AddCheck(Spec.Edges.Num() == BaseEdges,
-						TEXT("T147 adding observations changed spec edge count"));
+					TStrongObjectPtr<UCirrovaModuleGraph> Graph(Vehicle->BuildModuleGraph(ExtraModules));
 					FString Error;
-					if (!Component->TrySetVehicleTopology(Spec, Error))
+					if (!Graph.IsValid() || !Component->TrySetModuleGraph(Graph.Get(), Error))
 					{
-						Fail(TEXT("T147 TrySetVehicleTopology failed: ") + Error);
+						Fail(TEXT("T147 TrySetModuleGraph failed: ") + Error);
 						return;
 					}
 					if (!Component->TryRebuildTopology(Error))
@@ -408,8 +362,7 @@ namespace
 
 				if (StageIndex == 3)
 				{
-					FName ObservationKey = ExtraObservationKeys.Num() > 0 ? ExtraObservationKeys[0] : NAME_None;
-					if (ObservationKey.IsNone())
+					FName ObservationKey = NAME_None;
 					{
 						FCirrovaGtPlan Plan;
 						if (Component->GetAppliedGtPlan(Plan) && Plan.Observations.Num() > 0)
@@ -700,7 +653,6 @@ namespace
 					TEXT("T147 baseline stage unexpectedly has gameplay behaviors"));
 				AddCheck(Plan.Observations.Num() > 0,
 					TEXT("T147 legacy_no_asset applied plan has no observations"));
-				LastPlanObservations = Plan.Observations.Num();
 			}
 			else if (StageIndex == 1)
 			{
@@ -712,38 +664,30 @@ namespace
 					TEXT("T147 definition_bound did not advance confirmed revision"));
 				AddCheck(Plan.Observations.Num() > 0,
 					TEXT("T147 definition_bound applied plan has no observations"));
-				LastPlanObservations = Plan.Observations.Num();
 			}
 			else if (StageIndex == 2)
 			{
-				AddCheck(Component->HasExplicitVehicleTopology(),
-					TEXT("T147 multi_observation did not keep explicit topology"));
-				int32 FoundExtraKeys = 0;
-				int32 ValidExtraSamples = 0;
-				for (const FName Key : ExtraObservationKeys)
+				int32 FoundModuleOutputs = 0;
+				for (const int64 StableId : ExtraModuleStableIds)
 				{
-					if (PlanHasObservationKey(Plan, Key)) { ++FoundExtraKeys; }
-					FCirrovaObservationSample Sample;
-					if (Component->TryGetObservationSample(Key, Sample)
-						&& Sample.bValid && FMath::IsFinite(Sample.Value))
+					FCirrovaModuleOutputValue Output;
+					if (Component->TryGetModuleOutputValue(StableId, FName(TEXT("ThrustN")), Output)
+						&& Output.bValid && FMath::IsFinite(Output.Value))
 					{
-						++ValidExtraSamples;
+						++FoundModuleOutputs;
 					}
 				}
-				AddCheck(FoundExtraKeys == ExtraObservationKeys.Num(), FString::Printf(
-					TEXT("T147 multi_observation plan only contains %d/%d extra observation keys"),
-					FoundExtraKeys,
-					ExtraObservationKeys.Num()
+				AddCheck(FoundModuleOutputs == ExtraModuleStableIds.Num(), FString::Printf(
+					TEXT("T147 multi_module only produced %d/%d extra module outputs"),
+					FoundModuleOutputs,
+					ExtraModuleStableIds.Num()
 				));
-				AddCheck(Plan.Observations.Num() >= LastPlanObservations + ExtraObservationKeys.Num(),
-					TEXT("T147 multi_observation plan observation count did not grow by extra observations"));
-				AddCheck(TopologyCountsEqual(StageBaseTopology, Topology),
-					TEXT("T147 multi_observation adding observations changed topology counts"));
+				AddCheck(Topology.GraphEdgeCount > StageBaseTopology.GraphEdgeCount,
+					TEXT("T147 multi_module did not grow topology edge count"));
+				AddCheck(Topology.RotationalIslandCount > StageBaseTopology.RotationalIslandCount,
+					TEXT("T147 multi_module did not add rotational islands for extra modules"));
 				AddCheck(Confirmed > StageBaseRevision,
-					TEXT("T147 multi_observation topology rebuild did not advance revision"));
-				AddCheck(ValidExtraSamples > 0,
-					TEXT("T147 multi_observation produced no valid extra observation samples"));
-				LastPlanObservations = Plan.Observations.Num();
+					TEXT("T147 multi_module module edit did not advance revision"));
 			}
 			else if (StageIndex == 3)
 			{
@@ -824,7 +768,7 @@ namespace
 				Phase = EPhase::Done;
 				Complete(TEXT(
 					"T147 five-configuration perf comparison measured: "
-					"legacy_no_asset, definition_bound, multi_observation, multi_behavior, "
+					"legacy_no_asset, definition_bound, multi_module, multi_behavior, "
 					"presentation_on, presentation_off on the same world/vehicle/build/60Hz input; "
 					"GT/PT stage times, memory, queue/revision/topology and output counts are recorded "
 					"as t147_<variant>_* metrics (informational, not pass thresholds)."

@@ -95,7 +95,7 @@ namespace CirrovaTest
 	TUniquePtr<FCirrovaTestScenario> CreateTankStateScenario(const FString& Name);
 	TUniquePtr<FCirrovaTestScenario> CreateRoleScenario(const FString& Name);
 	TUniquePtr<FCirrovaTestScenario> CreateTopologyScenario(const FString& Name);
-	TUniquePtr<FCirrovaTestScenario> CreateModuleDefinitionScenario(const FString& Name);
+	TUniquePtr<FCirrovaTestScenario> CreateModuleClassScenario(const FString& Name);
 	TUniquePtr<FCirrovaTestScenario> CreatePhase4Scenario(const FString& Name);
 	TUniquePtr<FCirrovaTestScenario> CreatePresentationHandlerScenario(const FString& Name);
 	TUniquePtr<FCirrovaTestScenario> CreateRuntimeModuleRefreshScenario(const FString& Name);

@@ -4,7 +4,7 @@
 #include "CirrovaGameplayBehavior.h"
 #include "CirrovaTestModuleBehaviorFixtures.generated.h"
 
-/** 模块定义/覆盖测试用标记行为：记录生命周期计数，并提供可被 ConfigJson 覆盖的 Tag。 */
+/** 模块类测试用标记行为：记录生命周期计数，并提供可被 ConfigJson 覆盖的 Tag。 */
 UCLASS()
 class UT154MarkerBehavior : public UCirrovaGameplayBehavior
 {

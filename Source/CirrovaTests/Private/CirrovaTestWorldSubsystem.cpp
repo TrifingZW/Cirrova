@@ -8,6 +8,13 @@
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
 
+namespace
+{
+	// 基线载具的销毁与调度器注销跨帧生效，连续多帧计数为 0 才视为稳定。
+	constexpr int32 BaselinePurgeStableFrames = 2;
+	constexpr float BaselinePurgeTimeoutSeconds = 5.0f;
+}
+
 bool UCirrovaTestWorldSubsystem::ShouldCreateSubsystem(UObject* Outer) const
 {
 	if (!Super::ShouldCreateSubsystem(Outer)) { return false; }
@@ -54,7 +61,22 @@ void UCirrovaTestWorldSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 		ScenarioQueue.Num(),
 		*OutputDir
 	);
-	StartNextScenario();
+
+	// 关卡预置载具随地图加载即注册进调度器，会污染所有场景的全局计数基线；
+	// 先移除并等待其完成注销，再启动首个场景。
+	const int32 RemovedBaselineVehicles = Harness->DestroyBaselineVehicles();
+	if (RemovedBaselineVehicles > 0)
+	{
+		UE_LOG(
+			LogCirrova,
+			Display,
+			TEXT("Cirrova 测试：已移除 %d 辆关卡基线载具，等待调度器清零。"),
+			RemovedBaselineVehicles
+		);
+	}
+	bWaitingForBaselinePurge = true;
+	BaselinePurgeZeroFrames = 0;
+	BaselinePurgeElapsed = 0.0f;
 }
 
 void UCirrovaTestWorldSubsystem::Deinitialize()
@@ -86,6 +108,12 @@ void UCirrovaTestWorldSubsystem::Tick(const float DeltaTime)
 			FinishActiveScenario();
 		}
 		FinishAll();
+		return;
+	}
+
+	if (bWaitingForBaselinePurge)
+	{
+		AdvanceBaselinePurge(DeltaTime);
 		return;
 	}
 
@@ -193,6 +221,42 @@ void UCirrovaTestWorldSubsystem::ParseCommandLine()
 	}
 
 	bEnabled = true;
+}
+
+void UCirrovaTestWorldSubsystem::AdvanceBaselinePurge(const float DeltaTime)
+{
+	BaselinePurgeElapsed += DeltaTime;
+
+	const bool bBaselineCleared = Harness->GetRegisteredVehicleCount() == 0
+		&& Harness->GetActiveWheelConstraintCount() == 0;
+	BaselinePurgeZeroFrames = bBaselineCleared ? BaselinePurgeZeroFrames + 1 : 0;
+
+	if (BaselinePurgeZeroFrames >= BaselinePurgeStableFrames)
+	{
+		bWaitingForBaselinePurge = false;
+		UE_LOG(
+			LogCirrova,
+			Display,
+			TEXT("Cirrova 测试：世界基线已清零（等待 %.2f s），开始执行场景。"),
+			BaselinePurgeElapsed
+		);
+		StartNextScenario();
+		return;
+	}
+
+	if (BaselinePurgeElapsed >= BaselinePurgeTimeoutSeconds)
+	{
+		bWaitingForBaselinePurge = false;
+		UE_LOG(
+			LogCirrova,
+			Error,
+			TEXT("Cirrova 测试：等待世界基线清零超时（%.1f s，载具 %d，轮胎约束 %d），放弃等待。"),
+			BaselinePurgeTimeoutSeconds,
+			Harness->GetRegisteredVehicleCount(),
+			Harness->GetActiveWheelConstraintCount()
+		);
+		StartNextScenario();
+	}
 }
 
 void UCirrovaTestWorldSubsystem::StartNextScenario()

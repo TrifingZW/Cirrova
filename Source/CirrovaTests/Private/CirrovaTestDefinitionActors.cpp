@@ -1,36 +1,14 @@
 #include "CirrovaTestDefinitionActors.h"
 
+#include "CirrovaBuiltInModules.h"
+#include "CirrovaBuiltInStrategies.h"
+#include "CirrovaInputContract.h"
+#include "CirrovaTestVehicle.h"
 #include "Components/BoxComponent.h"
 #include "Components/SceneComponent.h"
 #include "PhysicsEngine/BodyInstance.h"
 #include "UObject/Package.h"
-
-UTestOverrideModuleDefinition::UTestOverrideModuleDefinition()
-{
-	TypeId = FName(TEXT("T166Module"));
-	DisplayName = FText::FromString(TEXT("T166 覆盖定义"));
-	Description = FText::FromString(TEXT("T166 节点级定义覆盖测试用定义"));
-	Category = ECirrovaModuleCategory::GameplayDevice;
-	ExecutionClass = ECirrovaModuleExecutionClass::Effector;
-	GraphTypeId = 991166;
-	ExecutorId = NAME_None;
-	TopologyBinding.bCreatesTopologyNode = true;
-	TopologyBinding.NodeKind = FName(TEXT("T166Node"));
-
-	FCirrovaModulePortDefinition& Trigger = Ports.AddDefaulted_GetRef();
-	Trigger.Name = FName(TEXT("Trigger"));
-	Trigger.Domain = ECirrovaModulePortDomain::SignalScalar;
-	Trigger.Direction = ECirrovaModulePortDirection::Input;
-	Trigger.MaxConnections = 1;
-
-	FCirrovaDefinitionParameterSchema Gain;
-	Gain.Name = FName(TEXT("Gain"));
-	Gain.Type = ECirrovaParameterValueType::Float;
-	Gain.DefaultValue = FCirrovaParameterValue::MakeFloat(1.0f);
-	Gain.MinValue = FCirrovaParameterValue::MakeFloat(0.0f);
-	Gain.MaxValue = FCirrovaParameterValue::MakeFloat(10.0f);
-	Parameters.Add(MoveTemp(Gain));
-}
+#include "UObject/StrongObjectPtr.h"
 
 namespace
 {
@@ -55,7 +33,6 @@ namespace
 		if (!Chassis) { return; }
 		Chassis->SetMobility(EComponentMobility::Movable);
 		Chassis->SetBoxExtent(ExtentCm);
-		// 测试夹具禁用休眠：休眠会跳过约束求解，静摩擦与悬挂力会读到零值。
 		Chassis->BodyInstance.SleepFamily = ESleepFamily::Custom;
 		Chassis->BodyInstance.CustomSleepThresholdMultiplier = 0.0f;
 		Chassis->SetSimulatePhysics(true);
@@ -318,116 +295,13 @@ namespace CirrovaTestDefinition
 		UObject* SafeOuter = IsValid(Outer) ? Outer : static_cast<UObject*>(GetTransientPackage());
 		UCirrovaVehicleDefinition* Definition = NewObject<UCirrovaVehicleDefinition>(SafeOuter);
 		if (!Definition) { return nullptr; }
-
-		const auto AddContract = [Definition](
-			const TCHAR* Name,
-			const ECirrovaInputContractValueType Type,
-			const float MinValue,
-			const float MaxValue,
-			const float DefaultValue,
-			const TCHAR* Unit,
-			const TCHAR* Semantics,
-			const TCHAR* Description,
-			const bool bOneShot = false,
-			const bool bContinuous = true)
-		{
-			FCirrovaInputContractEntry Entry;
-			Entry.Name = FName(Name);
-			Entry.Type = Type;
-			Entry.MinValue = MinValue;
-			Entry.MaxValue = MaxValue;
-			Entry.DefaultScalar = DefaultValue;
-			Entry.DefaultVector = FVector::ZeroVector;
-			Entry.Unit = Unit;
-			Entry.Semantics = FText::FromString(Semantics);
-			Entry.Description = FText::FromString(Description);
-			Entry.bOneShot = bOneShot;
-			Entry.bContinuous = bContinuous;
-			Definition->InputContract.Add(MoveTemp(Entry));
-		};
-		AddContract(TEXT("Throttle"), ECirrovaInputContractValueType::Float, 0.0f, 1.0f, 0.0f,
-			TEXT("比例"), TEXT("油门开度，0 为关闭，1 为全开"), TEXT("发动机/电动机油门输入"));
-		AddContract(TEXT("Steering"), ECirrovaInputContractValueType::Float, -1.0f, 1.0f, 0.0f,
-			TEXT("比例"), TEXT("转向输入，-1 向左，+1 向右"), TEXT("转向输入"));
-		AddContract(TEXT("Brake"), ECirrovaInputContractValueType::Float, 0.0f, 1.0f, 0.0f,
-			TEXT("比例"), TEXT("制动强度，0 为松开，1 为全制动"), TEXT("制动输入"));
-		AddContract(TEXT("Handbrake"), ECirrovaInputContractValueType::Float, 0.0f, 1.0f, 0.0f,
-			TEXT("比例"), TEXT("手刹/驻车制动力度"), TEXT("手刹输入"));
-		AddContract(TEXT("Clutch"), ECirrovaInputContractValueType::Float, 0.0f, 1.0f, 0.0f,
-			TEXT("比例"), TEXT("离合器接合量，0 为分离，1 为接合"), TEXT("离合器输入"));
-		AddContract(TEXT("Boost"), ECirrovaInputContractValueType::Float, 0.0f, 1.0f, 0.0f,
-			TEXT("比例"), TEXT("增压/加速请求量"), TEXT("增压输入"));
-		AddContract(TEXT("Pitch"), ECirrovaInputContractValueType::Float, -1.0f, 1.0f, 0.0f,
-			TEXT("比例"), TEXT("俯仰控制输入，-1 至 +1"), TEXT("俯仰控制"));
-		AddContract(TEXT("Roll"), ECirrovaInputContractValueType::Float, -1.0f, 1.0f, 0.0f,
-			TEXT("比例"), TEXT("横滚控制输入，-1 至 +1"), TEXT("横滚控制"));
-		AddContract(TEXT("Yaw"), ECirrovaInputContractValueType::Float, -1.0f, 1.0f, 0.0f,
-			TEXT("比例"), TEXT("偏航控制输入，-1 至 +1"), TEXT("偏航控制"));
-		AddContract(TEXT("Gear"), ECirrovaInputContractValueType::Int, 0.0f, 8.0f, 1.0f,
-			TEXT("挡"), TEXT("当前挡位索引"), TEXT("变速箱挡位"));
-		AddContract(TEXT("Reverse"), ECirrovaInputContractValueType::Bool, 0.0f, 1.0f, 0.0f,
-			TEXT(""), TEXT("倒挡开关"), TEXT("倒挡请求"));
-		AddContract(TEXT("ChangeUp"), ECirrovaInputContractValueType::Bool, 0.0f, 1.0f, 0.0f,
-			TEXT(""), TEXT("升挡脉冲"), TEXT("升挡请求"), true, false);
-		AddContract(TEXT("ChangeDown"), ECirrovaInputContractValueType::Bool, 0.0f, 1.0f, 0.0f,
-			TEXT(""), TEXT("降挡脉冲"), TEXT("降挡请求"), true, false);
-		AddContract(TEXT("TransmissionNeutral"), ECirrovaInputContractValueType::Bool, 0.0f, 1.0f, 0.0f,
-			TEXT(""), TEXT("回空挡脉冲"), TEXT("变速箱回空挡请求"), true, false);
-		AddContract(TEXT("EngineEnabled"), ECirrovaInputContractValueType::Bool, 0.0f, 1.0f, 1.0f,
-			TEXT(""), TEXT("动力启用状态"), TEXT("发动机/电动机启停使能"));
-		AddContract(TEXT("LeftTrackRatio"), ECirrovaInputContractValueType::Float, -1.0f, 1.0f, 0.0f,
-			TEXT("比例"), TEXT("左履带转向比例，-1 至 +1"), TEXT("履带左侧驱动比例"));
-		AddContract(TEXT("RightTrackRatio"), ECirrovaInputContractValueType::Float, -1.0f, 1.0f, 0.0f,
-			TEXT("比例"), TEXT("右履带转向比例，-1 至 +1"), TEXT("履带右侧驱动比例"));
-
-		FCirrovaModuleGraphDocument& Graph = Definition->ModuleGraph;
-		Graph.AssemblyId = StableIdBase > 0 ? StableIdBase : 1;
-
-		const auto AddSource = [&Graph](const int64 StableId, const TCHAR* Channel)
-		{
-			FCirrovaGraphSource& Source = Graph.Sources.AddDefaulted_GetRef();
-			Source.StableId = StableId;
-			Source.Channel = FName(Channel);
-		};
-		constexpr int64 SourceThrottle = 101;
-		constexpr int64 SourceBrake = 102;
-		constexpr int64 SourceSteering = 103;
-		AddSource(SourceThrottle, TEXT("Throttle"));
-		AddSource(SourceBrake, TEXT("Brake"));
-		AddSource(SourceSteering, TEXT("Steering"));
-
-		const auto AddModule = [&Graph](
-			const int64 StableId,
-			const TCHAR* TypeId,
-			const FVector& Location = FVector::ZeroVector) -> FCirrovaGraphModule&
-		{
-			FCirrovaGraphModule& Module = Graph.Modules.AddDefaulted_GetRef();
-			Module.StableId = StableId;
-			Module.TypeId = FName(TypeId);
-			Module.bEnabled = true;
-			Module.LocalTransform = FTransform(FRotator::ZeroRotator, Location);
-			return Module;
-		};
-		const auto AddRoleBinding = [](FCirrovaGraphModule& Module, const TCHAR* SlotName, const TCHAR* RoleName)
-		{
-			FCirrovaModuleRoleBinding& Binding = Module.RoleBindings.AddDefaulted_GetRef();
-			Binding.SlotName = FName(SlotName);
-			Binding.RoleName = FName(RoleName);
-		};
-
-		FCirrovaGraphModule& Chassis = AddModule(1, TEXT("Chassis"));
-		AddRoleBinding(Chassis, TEXT("Chassis"), TEXT("Chassis"));
-		FCirrovaGraphModule& Engine = AddModule(2, TEXT("Engine"));
-		AddRoleBinding(Engine, TEXT("Engine"), TEXT("Engine"));
-		Engine.Parameters.Add(FName(TEXT("EngineMaxTorque")), FCirrovaParameterValue::MakeFloat(400.0f));
-		FCirrovaGraphModule& Axle = AddModule(3, TEXT("Axle"));
-		AddRoleBinding(Axle, TEXT("Shaft"), TEXT("Axle"));
+		Definition->InputContract = CirrovaInputContract::BuildDefaultContract();
 
 		struct FDefaultWheel
 		{
 			const TCHAR* RoleName;
 			FVector Location;
-			bool bFront;
+			bool bSteerable;
 		};
 		const FDefaultWheel DefaultWheels[] = {
 			{ TEXT("FrontLeft"), FVector(140.0f, -80.0f, 0.0f), true },
@@ -437,55 +311,67 @@ namespace CirrovaTestDefinition
 		};
 		const int64 WheelIdBase = StableIdBase >= 4 ? static_cast<int64>(StableIdBase) : 4;
 		const int32 WheelCount = static_cast<int32>(UE_ARRAY_COUNT(DefaultWheels));
-		int64 WheelIds[UE_ARRAY_COUNT(DefaultWheels)] = {};
+		TArray<FCirrovaWheelConfig> WheelConfigs;
+		WheelConfigs.SetNum(WheelCount);
+		TArray<int64> WheelNodeIds;
+		WheelNodeIds.SetNum(WheelCount);
 		for (int32 Index = 0; Index < WheelCount; ++Index)
 		{
-			WheelIds[Index] = WheelIdBase + Index + 1;
-			FCirrovaGraphModule& Wheel = AddModule(WheelIds[Index], TEXT("Wheel"), DefaultWheels[Index].Location);
-			AddRoleBinding(Wheel, TEXT("Wheel"), DefaultWheels[Index].RoleName);
-			if (DefaultWheels[Index].bFront)
+			WheelNodeIds[Index] = WheelIdBase + Index + 1;
+			WheelConfigs[Index] = MakeDefaultWheelConfig(static_cast<int32>(WheelNodeIds[Index]), DefaultWheels[Index].bSteerable);
+			WheelConfigs[Index].MountLocation = DefaultWheels[Index].Location;
+		}
+
+		TStrongObjectPtr<UCirrovaVehicleComponent> ComponentDefaults(
+			NewObject<UCirrovaVehicleComponent>(GetTransientPackage()));
+		UCirrovaModuleGraph* Graph = MakeDefaultVehicleGraph(
+			Definition,
+			WheelConfigs,
+			TArray<FCirrovaAxleConfig>(),
+			ECirrovaDriveLayout::AWD,
+			*ComponentDefaults,
+			nullptr,
+			&WheelNodeIds);
+		if (!Graph) { return nullptr; }
+		Definition->ModuleGraph = Graph;
+
+		int32 WheelIndex = 0;
+		bool bAxleRoleAssigned = false;
+		for (FCirrovaGraphModule& Node : Graph->Modules)
+		{
+			if (!Node.Module) { continue; }
+			const UCirrovaModule& Module = *Node.Module;
+			if (Module.TypeId == FName(TEXT("Wheel")))
 			{
-				Wheel.Parameters.Add(FName(TEXT("Steerable")), FCirrovaParameterValue::MakeBool(true));
+				FCirrovaModuleRoleBinding& Binding = Node.RoleBindings.AddDefaulted_GetRef();
+				Binding.SlotName = FName(TEXT("Wheel"));
+				Binding.RoleName = FName(DefaultWheels[FMath::Clamp(WheelIndex, 0, WheelCount - 1)].RoleName);
+				++WheelIndex;
 			}
-		}
-
-		int64 NextEdgeId = 201;
-		const auto AddEdge = [&Graph, &NextEdgeId](
-			const int64 SourceNodeId,
-			const FName SourcePort,
-			const int64 TargetNodeId,
-			const FName TargetPort)
-		{
-			FCirrovaGraphEdge& Edge = Graph.Edges.AddDefaulted_GetRef();
-			Edge.StableId = NextEdgeId++;
-			Edge.Source.NodeId = SourceNodeId;
-			Edge.Source.Port = SourcePort;
-			Edge.Target.NodeId = TargetNodeId;
-			Edge.Target.Port = TargetPort;
-		};
-		const FName BodyPort(TEXT("Body"));
-		const FName MountPort(TEXT("Mount"));
-		const FName ShaftPort(TEXT("Shaft"));
-		const FName InPort(TEXT("In"));
-		const FName OutPort(TEXT("Out"));
-		const FName ThrottlePort(TEXT("Throttle"));
-		const FName BrakePort(TEXT("Brake"));
-
-		AddEdge(1, BodyPort, 2, MountPort);
-		AddEdge(1, BodyPort, 3, MountPort);
-		for (const int64 WheelId : WheelIds)
-		{
-			AddEdge(1, BodyPort, WheelId, MountPort);
-		}
-		AddEdge(2, ShaftPort, 3, InPort);
-		for (const int64 WheelId : WheelIds)
-		{
-			AddEdge(3, OutPort, WheelId, ShaftPort);
-		}
-		AddEdge(SourceThrottle, CirrovaModuleGraph::SourcePort, 2, ThrottlePort);
-		for (const int64 WheelId : WheelIds)
-		{
-			AddEdge(SourceBrake, CirrovaModuleGraph::SourcePort, WheelId, BrakePort);
+			else if (Module.TypeId == FName(TEXT("Chassis")))
+			{
+				FCirrovaModuleRoleBinding& Binding = Node.RoleBindings.AddDefaulted_GetRef();
+				Binding.SlotName = FName(TEXT("Chassis"));
+				Binding.RoleName = FName(TEXT("Chassis"));
+			}
+			else if (Module.TypeId == FName(TEXT("Engine")) || Module.TypeId == FName(TEXT("Motor")))
+			{
+				FCirrovaModuleRoleBinding& Binding = Node.RoleBindings.AddDefaulted_GetRef();
+				Binding.SlotName = FName(TEXT("Engine"));
+				Binding.RoleName = FName(TEXT("Engine"));
+				if (const UEnginePhysicsStrategy* Strategy = Cast<UEnginePhysicsStrategy>(Module.GetPhysics()))
+				{
+					const_cast<UEnginePhysicsStrategy*>(Strategy)->MaxTorque = 400.0f;
+				}
+			}
+			else if (!bAxleRoleAssigned
+				&& (Module.TypeId == FName(TEXT("Differential")) || Module.TypeId == FName(TEXT("Axle"))))
+			{
+				bAxleRoleAssigned = true;
+				FCirrovaModuleRoleBinding& Binding = Node.RoleBindings.AddDefaulted_GetRef();
+				Binding.SlotName = Module.RoleSlots.Num() > 0 ? Module.RoleSlots[0].SlotName : FName(TEXT("Shaft"));
+				Binding.RoleName = FName(TEXT("Axle"));
+			}
 		}
 		return Definition;
 	}

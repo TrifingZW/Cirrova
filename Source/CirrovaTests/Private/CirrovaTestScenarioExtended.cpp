@@ -1690,12 +1690,11 @@ namespace
 					{
 						TArray<FCirrovaWheelConfig> Mutated = OriginalWheels;
 						Mutate(Mutated);
-						Base->SetTestPresetConfiguration(Mutated, OriginalAxles, OriginalLayout,
-							Roles.RoleDeclarations, Roles.RoleProviderBindings);
 						FString RebuildError;
-						AddCheck(!Base->TryRebuildTopology(RebuildError),
-							FString::Printf(TEXT("%s 未被拒绝"), Label));
-						Base->SetTestPresetConfiguration(OriginalWheels, OriginalAxles, OriginalLayout,
+						const bool bRebuilt = ApplyTestPresetWithModuleGraph(*Base, Mutated, OriginalAxles, OriginalLayout,
+							Roles.RoleDeclarations, Roles.RoleProviderBindings, &RebuildError);
+						AddCheck(!bRebuilt, FString::Printf(TEXT("%s 未被拒绝"), Label));
+						ApplyTestPresetWithModuleGraph(*Base, OriginalWheels, OriginalAxles, OriginalLayout,
 							Roles.RoleDeclarations, Roles.RoleProviderBindings);
 					};
 					ExpectRejected(TEXT("非法半径配置"),
@@ -2441,8 +2440,9 @@ namespace
 			FillDefaultTestPresetRoles(Roles);
 			const auto ApplyWheels = [&](const TArray<FCirrovaWheelConfig>& Wheels)
 			{
-				Vehicle->SetTestPresetConfiguration(Wheels, OriginalAxles, OriginalLayout,
-					Roles.RoleDeclarations, Roles.RoleProviderBindings);
+				FString ApplyError;
+				ApplyTestPresetWithModuleGraph(*Vehicle, Wheels, OriginalAxles, OriginalLayout,
+					Roles.RoleDeclarations, Roles.RoleProviderBindings, &ApplyError);
 			};
 			auto ExpectReject = [&](const TCHAR* Label, TFunctionRef<void()> Mutate, TFunctionRef<void()> Restore)
 			{

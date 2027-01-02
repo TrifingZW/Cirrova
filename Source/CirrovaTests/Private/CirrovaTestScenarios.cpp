@@ -294,7 +294,7 @@ TUniquePtr<FCirrovaTestScenario> CirrovaTest::CreateScenario(const FString& Name
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateTrackerScenario(Name)) { return Scenario; }
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateJoltScenarioPart1(Name)) { return Scenario; }
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateJoltScenarioPart2(Name)) { return Scenario; }
-	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateModuleDefinitionScenario(Name)) { return Scenario; }
+	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateModuleClassScenario(Name)) { return Scenario; }
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreatePhase4Scenario(Name)) { return Scenario; }
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreatePresentationHandlerScenario(Name)) { return Scenario; }
 	if (TUniquePtr<FCirrovaTestScenario> Scenario = CreateRuntimeModuleRefreshScenario(Name)) { return Scenario; }

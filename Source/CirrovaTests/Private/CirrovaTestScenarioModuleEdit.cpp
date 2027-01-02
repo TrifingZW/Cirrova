@@ -1,4 +1,5 @@
 #include "CirrovaTestScenarios.h"
+#include "UObject/StrongObjectPtr.h"
 
 namespace
 {
@@ -51,21 +52,21 @@ namespace
 			Rig->ZeroMotion();
 		}
 
-		bool Apply(UCirrovaVehicleComponent& Vehicle, const TArray<FCirrovaTestModuleConfig>& Candidate)
+		bool Apply(ACirrovaTestVehicle& Rig, UCirrovaVehicleComponent& Vehicle, const TArray<FCirrovaTestModuleConfig>& Candidate)
 		{
+			TStrongObjectPtr<UCirrovaModuleGraph> Graph(Rig.BuildModuleGraph(Candidate));
 			FString Error;
-			if (Vehicle.TrySetModuleGraph(MakeModuleGraphFromConfigs(Candidate), Error)) { return true; }
+			if (Vehicle.TrySetModuleGraph(Graph.Get(), Error)) { return true; }
 			Fail(TEXT("Valid edit rejected: ") + Error);
 			return false;
 		}
 
-		void ExpectRejection(UCirrovaVehicleComponent& Vehicle, const FCirrovaTestModuleConfig& Bad, const TCHAR* Label)
+		void ExpectRejection(ACirrovaTestVehicle& Rig, UCirrovaVehicleComponent& Vehicle, const FCirrovaTestModuleConfig& Bad, const TCHAR* Label)
 		{
+			const TArray<FCirrovaTestModuleConfig> Candidate = {NamedSide, Bad};
+			TStrongObjectPtr<UCirrovaModuleGraph> Graph(Rig.BuildModuleGraph(Candidate));
 			FString Error;
-			const bool bAccepted = Vehicle.TrySetModuleGraph(
-				MakeModuleGraphFromConfigs({NamedSide, Bad}),
-				Error
-			);
+			const bool bAccepted = Vehicle.TrySetModuleGraph(Graph.Get(), Error);
 			AddCheck(!bAccepted && !Error.IsEmpty(), FString::Printf(TEXT("%s: expected false and a reason"), Label));
 			AddCheck(!Vehicle.SetTriggerChannel(Bad.Channel, true), TEXT("Rejected channel became addressable"));
 		}
@@ -123,7 +124,7 @@ namespace
 				RemovalVx = V.X;
 				Forward.StableId = 50;
 				Forward.Channel = Rocket.Channel = TEXT("Cold");
-				if (!Apply(Vehicle, {PrivateOpposite, NamedSide, Forward, PrivateSide, Rocket})) { return; }
+				if (!Apply(*Rig, Vehicle, {PrivateOpposite, NamedSide, Forward, PrivateSide, Rocket})) { return; }
 				AddCheck(!Vehicle.SetTriggerChannel(TEXT("Launch"), true), TEXT("Removed Launch still resolves"));
 				Phase = EPhase::Rewired;
 				break;
@@ -132,28 +133,28 @@ namespace
 				AddCheck(FMath::Abs(V.X - RemovalVx) < 0.6, TEXT("Removed thruster did not promptly coast at its attained speed"));
 				CheckBurn();
 				Forward.Channel = Rocket.Channel = TEXT("Hot");
-				if (!Apply(Vehicle, {Rocket, Forward, NamedSide, PrivateSide, PrivateOpposite})) { return; }
+				if (!Apply(*Rig, Vehicle, {Rocket, Forward, NamedSide, PrivateSide, PrivateOpposite})) { return; }
 				AddCheck(Vehicle.SetTriggerChannel(TEXT("Hot"), true), TEXT("New Hot channel unavailable on return"));
 				{
 					FCirrovaTestModuleConfig Bad = NamedSide;
 					Bad.Channel = TEXT("Rejected");
-					ExpectRejection(Vehicle, Bad, TEXT("duplicate StableId"));
+					ExpectRejection(*Rig, Vehicle, Bad, TEXT("duplicate StableId"));
 					Bad.StableId = 99;
 					Bad.TypeId = TEXT("T28UnknownType");
-					ExpectRejection(Vehicle, Bad, TEXT("unknown TypeId"));
+					ExpectRejection(*Rig, Vehicle, Bad, TEXT("unknown TypeId"));
 				}
 				Phase = EPhase::Rollback;
 				break;
 			case EPhase::Rollback:
 				CheckMotion(TEXT("rollback"), FVector(Accel, 2 * Accel, 0));
 				CheckBurn(); // Hot drove +X, but must not reignite the spent rocket.
-				if (!Apply(Vehicle, {NamedSide})) { return; }
+				if (!Apply(*Rig, Vehicle, {NamedSide})) { return; }
 				Phase = EPhase::Removed;
 				break;
 			case EPhase::Removed:
 				CheckMotion(TEXT("removed"), FVector(0, Accel, 0));
 				StartVz = V.Z;
-				if (!Apply(Vehicle, {Rocket, PrivateSide, NamedSide})) { return; }
+				if (!Apply(*Rig, Vehicle, {Rocket, PrivateSide, NamedSide})) { return; }
 				AddCheck(Vehicle.SetTriggerChannel(TEXT("Hot"), true), TEXT("Re-added Hot channel unavailable"));
 				Phase = EPhase::Readded;
 				break;

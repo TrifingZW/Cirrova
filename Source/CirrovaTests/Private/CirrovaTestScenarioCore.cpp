@@ -1,11 +1,11 @@
 #include "CirrovaTestScenarios.h"
 
-#include "CirrovaContainerSelfTests.h"
+#include "CirrovaSimulationSelfTests.h"
 #include "Containers/StringConv.h"
 
 namespace
 {
-	/** CORE：容器与物理核心的独立自检，不创建或查询场景世界。 */
+	/** CORE：CirrovaSimulation 内核与直接编译核心的独立自检，不创建或查询场景世界。 */
 	class FCoreSelfTestScenario final : public FCirrovaTestScenario
 	{
 	public:
@@ -14,7 +14,7 @@ namespace
 	protected:
 		void OnBegin(FCirrovaTestHarness&) override
 		{
-			const FCirrovaCoreSelfTestResult SelfTest = RunCirrovaContainerSelfTests();
+			const FCirrovaSimulationSelfTestResult SelfTest = RunCirrovaSimulationSelfTests();
 			for (const std::string& Failure : SelfTest.Failures)
 			{
 				AddFailure(FString(UTF8_TO_TCHAR(Failure.c_str())));

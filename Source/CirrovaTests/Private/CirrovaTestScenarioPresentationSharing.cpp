@@ -417,9 +417,9 @@ namespace
 			}
 			DefinitionAsset = TStrongObjectPtr<UCirrovaVehicleDefinition>(Definition);
 			int32 WheelModuleCount = 0;
-			for (const FCirrovaGraphModule& Module : Definition->ModuleGraph.Modules)
+			for (const FCirrovaGraphModule& Module : Definition->ModuleGraph->Modules)
 			{
-				if (Module.bEnabled && Module.TypeId == FName(TEXT("Wheel"))) { ++WheelModuleCount; }
+				if (Module.bEnabled && Module.Module && Module.Module->TypeId == FName(TEXT("Wheel"))) { ++WheelModuleCount; }
 			}
 			AddCheck(
 				WheelModuleCount == PresentationWheelCount,

@@ -2,7 +2,8 @@
 
 #include "CirrovaEngineAero.h"
 #include "CirrovaModule.h"
-#include "CirrovaModuleRegistry.h"
+#include "CirrovaModuleClassCatalog.h"
+#include "CirrovaTestModuleFixtures.h"
 #include "CirrovaTestSupport.h"
 
 using namespace CirrovaTestSupport;
@@ -11,64 +12,9 @@ namespace
 {
 #pragma region 测试模块
 
-	/** 上下文探针执行器：把物理线程收到的上下文编码进动画状态供 GT 断言。 */
-	class FContextProbeExecutor final : public FCirrovaModuleExecutor
-	{
-	public:
-		virtual void PreSolve(const FCirrovaModuleContext& Context, FCirrovaCommandBuffer&) override
-		{
-			const FCirrovaModulePortSample* TriggerSample = Context.FindSignalInput(FName(TEXT("Trigger")));
-			const float Level = TriggerSample && TriggerSample->bValid && FMath::IsFinite(TriggerSample->Value)
-				? FMath::Clamp(TriggerSample->Value, 0.0f, 1.0f)
-				: 0.0f;
-			TriggerLevel = Level;
-			Throttle = Context.Throttle;
-			Steering = Context.Steering;
-			VehicleSpeed = Context.VehicleSpeedMps;
-			bTriggered = Level > 0.5f;
-			bEngineEnabled = Context.bEngineEnabled;
-			Gear = Context.CurrentGear;
-			EngineRPM = Context.EngineRPM;
-		}
-
-		virtual void GetAnimationState(FCirrovaModuleAnimationState& Out) const override
-		{
-			Out = FCirrovaModuleAnimationState();
-			Out.bTranslate = true;
-			Out.LocalTranslation = FVector(TriggerLevel, Throttle, VehicleSpeed);
-			Out.bRotate = true;
-			Out.LocalRotation = FQuat(FVector::UpVector, bTriggered ? PI : 0.0f);
-			Out.Scalar = (bEngineEnabled ? 1.0f : -1.0f)
-				+ static_cast<float>(Gear) * 0.001f + Steering * 0.0001f;
-		}
-
-	private:
-		float TriggerLevel = -1.0f;
-		float Throttle = 0.0f;
-		float Steering = 0.0f;
-		float VehicleSpeed = 0.0f;
-		bool bTriggered = false;
-		bool bEngineEnabled = true;
-		int32 Gear = 0;
-		float EngineRPM = 0.0f;
-	};
-
 	void EnsureContextProbeRegistered()
 	{
-		static bool bRegistered = false;
-		if (bRegistered) { return; }
-		bRegistered = true;
-		FCirrovaModuleRegistry& Registry = FCirrovaModuleRegistry::Get();
-		if (Registry.IsRegistered(FName(TEXT("ContextProbe")))) { return; }
-		const FCirrovaModuleTypeDescriptor Descriptor =
-			FCirrovaModuleTypeDescriptor::SignalEffector(FName(TEXT("ContextProbe")), 99ULL);
-		Registry.Register(
-			Descriptor,
-			[](const FCirrovaModuleConfig&) -> TUniquePtr<FCirrovaModuleExecutor>
-			{
-				return MakeUnique<FContextProbeExecutor>();
-			}
-		);
+		FCirrovaModuleClassCatalog::Get().Refresh();
 	}
 
 	FCirrovaTestModuleConfig MakeWingConfig(const float AreaM2, const float CamberDeg)
@@ -176,8 +122,13 @@ namespace
 			const auto Wing2 = CirrovaEngine::EvaluateAerofoil(Params, Input);
 			AddCheck(FMath::Abs(Wing2.LocalCenterShiftM) > FMath::Abs(Wing1.LocalCenterShiftM) * 1.5f, TEXT("ChordM 未缩放升力中心偏移"));
 
-			AddCheck(FCirrovaModuleRegistry::Get().IsRegistered(FName(TEXT("Aerofoil"))), TEXT("Aerofoil 未注册"));
-			AddCheck(FCirrovaModuleRegistry::Get().GetGraphTypeId(FName(TEXT("Aerofoil"))) == 6ULL, TEXT("Aerofoil GraphTypeId 应为 6"));
+			AddCheck(FCirrovaModuleClassCatalog::Get().FindClassByTypeId(FName(TEXT("Aerofoil"))) != nullptr, TEXT("Aerofoil 模块类未注册"));
+			if (UClass* WingClass = FCirrovaModuleClassCatalog::Get().FindClassByTypeId(FName(TEXT("Aerofoil"))))
+			{
+				const UCirrovaModule* Default = WingClass->GetDefaultObject<UCirrovaModule>();
+				FString ContractError;
+				AddCheck(Default && Default->ValidateModuleContract(ContractError), TEXT("Aerofoil 模块契约无效：") + ContractError);
+			}
 
 			// 运行时：空中带速载具，翼面升力使下落明显慢于对照。
 			const FTransform Ground = Harness.MakeFlatGround(Harness.GetTestOrigin(), 800.0f);

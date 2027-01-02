@@ -4,7 +4,7 @@
 #include "CirrovaCommandBuffer.h"
 #include "CirrovaGameplayBehavior.h"
 #include "CirrovaModule.h"
-#include "CirrovaModuleRegistry.h"
+#include "CirrovaModuleRuntime.h"
 #include "CirrovaTestPumpExample.generated.h"
 
 namespace CirrovaTestPump
@@ -19,6 +19,19 @@ namespace CirrovaTestPump
 	};
 
 	bool ValidateParams(const FPumpParams& Params, FString* OutError = nullptr);
+
+	/** 构造测试泵/调速/预算耗尽执行器。 */
+	TSharedPtr<FCirrovaModuleExecutor, ESPMode::ThreadSafe> CreatePumpExecutor(
+		const FPumpParams& Params,
+		float MinActiveOmegaRadPerSec = 1.0e-3f
+	);
+	TSharedPtr<FCirrovaModuleExecutor, ESPMode::ThreadSafe> CreatePumpGovernorExecutor(
+		float TargetOmegaRadPerSec,
+		float MaxTorqueNm,
+		float ProportionalGain,
+		float IntegralGain
+	);
+	TSharedPtr<FCirrovaModuleExecutor, ESPMode::ThreadSafe> CreatePumpBudgetHogExecutor();
 	/** 正向抽水负载扭矩（N·m）：-Δp·D/(2π·ηm)。 */
 	float LoadTorqueNm(const FPumpParams& Params);
 	/** 有效转角 Δθ(rad) 对应体积（m³）：ηv·D·Δθ/(2π)。 */
@@ -285,5 +298,5 @@ private:
 	TArray<float> LastEffectiveAngleRad;
 };
 
-/** 注册测试扩展模块类型（Pump / PumpGovernor / PumpBudgetHog）。幂等。 */
+/** 刷新模块类目录（测试扩展模块类为原生类，目录自动发现）。 */
 void RegisterTestPumpExampleModules();

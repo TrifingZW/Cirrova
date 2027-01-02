@@ -19,7 +19,7 @@ public class CirrovaTests : ModuleRules
 				"Engine",
 				"Cirrova",
 				"CirrovaModules",
-				"CirrovaContainer",
+				"CirrovaSimulation",
 				"CirrovaEngine"
 			]
 		);

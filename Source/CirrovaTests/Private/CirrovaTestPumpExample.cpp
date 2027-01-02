@@ -1,6 +1,6 @@
 #include "CirrovaTestPumpExample.h"
 
-#include "CirrovaModuleRegistry.h"
+#include "CirrovaModuleClassCatalog.h"
 #include "CirrovaVehicleComponent.h"
 
 namespace
@@ -35,7 +35,8 @@ namespace
 
 	float ReadPumpTriggerLevel(const FCirrovaModuleContext& Context)
 	{
-		const FCirrovaModulePortSample* Sample = Context.FindSignalInput(FName(TEXT("Trigger")));
+		const FCirrovaModulePortSample* Sample = Context.FindSignalInput(FName(TEXT("trigger")));
+		if (!Sample) { Sample = Context.FindSignalInput(FName(TEXT("Trigger"))); }
 		if (!Sample || !Sample->bValid || !FMath::IsFinite(Sample->Value)) { return 0.0f; }
 		return FMath::Clamp(Sample->Value, 0.0f, 1.0f);
 	}
@@ -44,9 +45,9 @@ namespace
 	{
 		for (const FCirrovaModuleShaftSample& Sample : Context.Shafts)
 		{
-			if (Sample.Name == FName(TEXT("Shaft"))) { return &Sample; }
+			if (Sample.Name == FName(TEXT("shaft")) || Sample.Name == FName(TEXT("Shaft"))) { return &Sample; }
 		}
-		return Context.FindShaft(0);
+		return Context.FindShaft(1);
 	}
 
 	float SanitizeCapacity(const float CapacityM3)
@@ -101,23 +102,12 @@ namespace
 			TEXT("最后一个物理子步是否处于正向有效抽水状态"));
 	}
 
-	CirrovaTestPump::FPumpParams ReadPumpParams(const FCirrovaModuleConfig& Config)
-	{
-		CirrovaTestPump::FPumpParams Params;
-		Params.DisplacementM3PerRev = Config.GetParameter(ParamDisplacement, Params.DisplacementM3PerRev);
-		Params.PressureDeltaPa = Config.GetParameter(ParamPressureDelta, Params.PressureDeltaPa);
-		Params.VolumetricEfficiency = Config.GetParameter(ParamVolumetricEfficiency, Params.VolumetricEfficiency);
-		Params.MechanicalEfficiency = Config.GetParameter(ParamMechanicalEfficiency, Params.MechanicalEfficiency);
-		return Params;
-	}
-
 	class FPumpModule final : public FCirrovaModuleExecutor
 	{
 	public:
-		FPumpModule(const FCirrovaModuleConfig& Config, const CirrovaTestPump::FPumpParams& InParams)
+		FPumpModule(const CirrovaTestPump::FPumpParams& InParams, const float InMinActiveOmegaRadPerSec)
 			: Params(InParams)
-			, MinActiveOmegaRadPerSec(FMath::Max(
-				Config.GetParameter(ParamMinActiveOmega, PumpDefaultMinActiveOmega), 0.0f))
+			, MinActiveOmegaRadPerSec(FMath::Max(InMinActiveOmegaRadPerSec, 0.0f))
 		{
 		}
 
@@ -259,7 +249,7 @@ namespace
 				Out.Add(Output);
 			};
 			Add(OutShaftOmega, LastSubstepOmegaRad, ECirrovaOutputUnit::RadiansPerSecond,
-				ECirrovaSamplePhase::PostSolveResult, bLastSubstepConnected);
+				ECirrovaSamplePhase::PostSolveResult, bHaveSubstepSample);
 			Add(OutCumulativeShaftAngle, CumulativeShaftAngleRad, ECirrovaOutputUnit::Radians,
 				ECirrovaSamplePhase::PostSolveResult, bCumulativeAngleValid);
 			Add(OutEffectiveAngle, EffectiveAngleRad, ECirrovaOutputUnit::Radians,
@@ -306,7 +296,7 @@ namespace
 
 	private:
 		CirrovaTestPump::FPumpParams Params;
-		float MinActiveOmegaRadPerSec = PumpDefaultMinActiveOmega;
+		float MinActiveOmegaRadPerSec = 1.0e-3f;
 
 		float CumulativeShaftAngleRad = 0.0f;
 		float EffectiveAngleRad = 0.0f;
@@ -330,11 +320,16 @@ namespace
 	class FPumpGovernorModule final : public FCirrovaModuleExecutor
 	{
 	public:
-		explicit FPumpGovernorModule(const FCirrovaModuleConfig& Config)
-			: TargetOmegaRadPerSec(Config.GetParameter(ParamTargetOmega, 125.663706f))
-			, MaxTorqueNm(FMath::Max(Config.GetParameter(ParamMaxTorque, 100.0f), 0.0f))
-			, ProportionalGain(FMath::Max(Config.GetParameter(ParamProportionalGain, 20.0f), 0.0f))
-			, IntegralGain(FMath::Max(Config.GetParameter(ParamIntegralGain, 5.0f), 0.0f))
+		FPumpGovernorModule(
+			const float InTargetOmegaRadPerSec,
+			const float InMaxTorqueNm,
+			const float InProportionalGain,
+			const float InIntegralGain
+		)
+			: TargetOmegaRadPerSec(InTargetOmegaRadPerSec)
+			, MaxTorqueNm(FMath::Max(InMaxTorqueNm, 0.0f))
+			, ProportionalGain(FMath::Max(InProportionalGain, 0.0f))
+			, IntegralGain(FMath::Max(InIntegralGain, 0.0f))
 		{
 		}
 
@@ -396,14 +391,33 @@ namespace
 		}
 	};
 
-	FCirrovaPortSchema MakeInputPort(const FName Name, const CirrovaContainer::EDomain Domain)
+}
+
+namespace CirrovaTestPump
+{
+	TSharedPtr<FCirrovaModuleExecutor, ESPMode::ThreadSafe> CreatePumpExecutor(
+		const FPumpParams& Params,
+		const float MinActiveOmegaRadPerSec
+	)
 	{
-		FCirrovaPortSchema Port;
-		Port.Name = Name;
-		Port.Domain = Domain;
-		Port.Direction = CirrovaContainer::EDirection::Input;
-		Port.MaxConnections = 1;
-		return Port;
+		if (!ValidateParams(Params)) { return nullptr; }
+		return MakeShared<FPumpModule, ESPMode::ThreadSafe>(Params, MinActiveOmegaRadPerSec);
+	}
+
+	TSharedPtr<FCirrovaModuleExecutor, ESPMode::ThreadSafe> CreatePumpGovernorExecutor(
+		const float TargetOmegaRadPerSec,
+		const float MaxTorqueNm,
+		const float ProportionalGain,
+		const float IntegralGain
+	)
+	{
+		return MakeShared<FPumpGovernorModule, ESPMode::ThreadSafe>(
+			TargetOmegaRadPerSec, MaxTorqueNm, ProportionalGain, IntegralGain);
+	}
+
+	TSharedPtr<FCirrovaModuleExecutor, ESPMode::ThreadSafe> CreatePumpBudgetHogExecutor()
+	{
+		return MakeShared<FPumpBudgetHogModule, ESPMode::ThreadSafe>();
 	}
 }
 
@@ -1131,120 +1145,7 @@ namespace CirrovaTestPump
 
 void RegisterTestPumpExampleModules()
 {
-	FCirrovaModuleRegistry& Registry = FCirrovaModuleRegistry::Get();
-	constexpr uint32 EffectorBit = 1u << static_cast<uint32>(CirrovaContainer::EExecutionClass::Effector);
-	constexpr uint32 DrivetrainBit = 1u << static_cast<uint32>(CirrovaContainer::EExecutionClass::Drivetrain1D);
-
-	if (!Registry.IsRegistered(FName(TEXT("Pump"))))
-	{
-		FCirrovaModuleTypeDescriptor Descriptor;
-		Descriptor.TypeId = FName(TEXT("Pump"));
-		Descriptor.GraphTypeId = 9101;
-		Descriptor.ExecutionClass = CirrovaContainer::EExecutionClass::Effector;
-		Descriptor.Ports.Add(MakeInputPort(FName(TEXT("Trigger")), CirrovaContainer::EDomain::SignalScalar));
-		Descriptor.Ports.Add(MakeInputPort(FName(TEXT("Shaft")), CirrovaContainer::EDomain::Rotational1D));
-
-		FCirrovaModeSchema Mode;
-		Mode.ModeId = 1;
-		Mode.Priority = 0;
-		Mode.ClassMask = DrivetrainBit | EffectorBit;
-		Mode.RequiredCapabilities = CirrovaHostCapability::Drivetrain1D;
-		Mode.RequiredPorts.Add(0);
-		Mode.RequiredPorts.Add(1);
-		Descriptor.Modes.Add(Mode);
-
-		Descriptor.Parameters.Add(FCirrovaParameterSchema(
-			ParamDisplacement, 5.0e-5f, 1.0e-9f, 1.0e3f,
-			TEXT("m^3/rev"), TEXT("泵每转排量 D")));
-		Descriptor.Parameters.Add(FCirrovaParameterSchema(
-			ParamPressureDelta, 100000.0f, 0.0f, 1.0e9f,
-			TEXT("Pa"), TEXT("泵进出口压差 Δp")));
-		Descriptor.Parameters.Add(FCirrovaParameterSchema(
-			ParamVolumetricEfficiency, 1.0f, 0.0f, 1.0f,
-			TEXT(""), TEXT("容积效率 ηv，位于 (0,1]"), true, false));
-		Descriptor.Parameters.Add(FCirrovaParameterSchema(
-			ParamMechanicalEfficiency, 1.0f, 0.0f, 1.0f,
-			TEXT(""), TEXT("机械效率 ηm，位于 (0,1]"), true, false));
-		Descriptor.Parameters.Add(FCirrovaParameterSchema(
-			ParamMinActiveOmega, PumpDefaultMinActiveOmega, 0.0f, 1.0e3f,
-			TEXT("rad/s"), TEXT("正向抽水的最小轴角速度")));
-		AddPumpOutputSchemas(Descriptor.Outputs);
-
-		Registry.Register(
-			Descriptor,
-			[](const FCirrovaModuleConfig& Config) -> TUniquePtr<FCirrovaModuleExecutor>
-			{
-				const CirrovaTestPump::FPumpParams Params = ReadPumpParams(Config);
-				if (!CirrovaTestPump::ValidateParams(Params)) { return nullptr; }
-				return MakeUnique<FPumpModule>(Config, Params);
-			}
-		);
-	}
-
-	if (!Registry.IsRegistered(FName(TEXT("PumpGovernor"))))
-	{
-		FCirrovaModuleTypeDescriptor Descriptor;
-		Descriptor.TypeId = FName(TEXT("PumpGovernor"));
-		Descriptor.GraphTypeId = 9102;
-		Descriptor.ExecutionClass = CirrovaContainer::EExecutionClass::Effector;
-		Descriptor.Ports.Add(MakeInputPort(FName(TEXT("Trigger")), CirrovaContainer::EDomain::SignalScalar));
-		Descriptor.Ports.Add(MakeInputPort(FName(TEXT("Shaft")), CirrovaContainer::EDomain::Rotational1D));
-
-		FCirrovaModeSchema Mode;
-		Mode.ModeId = 1;
-		Mode.Priority = 0;
-		Mode.ClassMask = DrivetrainBit | EffectorBit;
-		Mode.RequiredCapabilities = CirrovaHostCapability::Drivetrain1D;
-		Mode.RequiredPorts.Add(1);
-		Descriptor.Modes.Add(Mode);
-
-		Descriptor.Parameters.Add(FCirrovaParameterSchema(
-			ParamTargetOmega, 125.663706f, -10000.0f, 10000.0f,
-			TEXT("rad/s"), TEXT("目标轴角速度")));
-		Descriptor.Parameters.Add(FCirrovaParameterSchema(
-			ParamMaxTorque, 100.0f, 0.0f, 1.0e5f,
-			TEXT("N·m"), TEXT("最大调节扭矩")));
-		Descriptor.Parameters.Add(FCirrovaParameterSchema(
-			ParamProportionalGain, 20.0f, 0.0f, 1000.0f,
-			TEXT("N·m/(rad/s)"), TEXT("比例增益")));
-		Descriptor.Parameters.Add(FCirrovaParameterSchema(
-			ParamIntegralGain, 5.0f, 0.0f, 1000.0f,
-			TEXT("N·m/rad"), TEXT("积分增益")));
-
-		Registry.Register(
-			Descriptor,
-			[](const FCirrovaModuleConfig& Config) -> TUniquePtr<FCirrovaModuleExecutor>
-			{
-				return MakeUnique<FPumpGovernorModule>(Config);
-			}
-		);
-	}
-
-	if (!Registry.IsRegistered(FName(TEXT("PumpBudgetHog"))))
-	{
-		FCirrovaModuleTypeDescriptor Descriptor;
-		Descriptor.TypeId = FName(TEXT("PumpBudgetHog"));
-		Descriptor.GraphTypeId = 9103;
-		Descriptor.ExecutionClass = CirrovaContainer::EExecutionClass::Effector;
-		Descriptor.Ports.Add(MakeInputPort(FName(TEXT("Trigger")), CirrovaContainer::EDomain::SignalScalar));
-		Descriptor.Ports.Add(MakeInputPort(FName(TEXT("Shaft")), CirrovaContainer::EDomain::Rotational1D));
-
-		FCirrovaModeSchema Mode;
-		Mode.ModeId = 1;
-		Mode.Priority = 0;
-		Mode.ClassMask = DrivetrainBit | EffectorBit;
-		Mode.RequiredCapabilities = CirrovaHostCapability::Drivetrain1D;
-		Mode.RequiredPorts.Add(1);
-		Descriptor.Modes.Add(Mode);
-
-		Registry.Register(
-			Descriptor,
-			[](const FCirrovaModuleConfig&) -> TUniquePtr<FCirrovaModuleExecutor>
-			{
-				return MakeUnique<FPumpBudgetHogModule>();
-			}
-		);
-	}
+	FCirrovaModuleClassCatalog::Get().Refresh();
 }
 
 FName UTestPumpTankManagerBehavior::GetSpeedKey(const int64 PumpStableId) const

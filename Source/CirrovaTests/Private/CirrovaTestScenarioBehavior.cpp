@@ -1103,20 +1103,21 @@ namespace
 		int64 RevisionBeforeGraph = 0;
 		int32 ReentrantInstanceSlotBefore = INDEX_NONE;
 
-		static FCirrovaModuleGraphDocument MakeModuleDocument(
-			const int64 AssemblyId,
+		static TStrongObjectPtr<UCirrovaModuleGraph> MakeModuleDocument(
+			ACirrovaTestVehicle* TestVehicle,
 			const FName TypeId,
 			const int64 ModuleStableId
 		)
 		{
-			FCirrovaModuleGraphDocument Doc;
-			Doc.AssemblyId = AssemblyId;
-			FCirrovaGraphModule Module;
-			Module.StableId = ModuleStableId;
-			Module.TypeId = TypeId;
-			Module.LocalTransform = FTransform::Identity;
-			Doc.Modules.Add(MoveTemp(Module));
-			return Doc;
+			FCirrovaTestModuleConfig Config;
+			Config.TypeId = TypeId;
+			Config.StableId = ModuleStableId;
+			TArray<FCirrovaTestModuleConfig> Configs;
+			Configs.Add(Config);
+			UCirrovaModuleGraph* Graph = TestVehicle
+				? TestVehicle->BuildModuleGraph(Configs)
+				: MakeModuleGraphFromConfigs(Configs);
+			return TStrongObjectPtr<UCirrovaModuleGraph>(Graph);
 		}
 
 		void OnBegin(FCirrovaTestHarness& Harness) override
@@ -1263,14 +1264,14 @@ namespace
 				RevisionBefore = Component->GetConfirmedModuleRevision();
 				RevisionB = RevisionBefore + 1;
 				RevisionC = RevisionBefore + 2;
-				const FCirrovaModuleGraphDocument DocB =
-					MakeModuleDocument(13401, FName(TEXT("Thruster")), 13401);
-				const FCirrovaModuleGraphDocument DocC =
-					MakeModuleDocument(13401, FName(TEXT("Propeller")), 13402);
+				const TStrongObjectPtr<UCirrovaModuleGraph> DocB =
+					MakeModuleDocument(Vehicle, FName(TEXT("Thruster")), 13401);
+				const TStrongObjectPtr<UCirrovaModuleGraph> DocC =
+					MakeModuleDocument(Vehicle, FName(TEXT("Propeller")), 13402);
 				FString ErrorB;
 				FString ErrorC;
-				const bool bAcceptedB = Component->TrySetModuleGraph(DocB, ErrorB);
-				const bool bAcceptedC = Component->TrySetModuleGraph(DocC, ErrorC);
+				const bool bAcceptedB = Component->TrySetModuleGraph(DocB.Get(), ErrorB);
+				const bool bAcceptedC = Component->TrySetModuleGraph(DocC.Get(), ErrorC);
 				AddCheck(bAcceptedB, TEXT("T134 DocB rejected: ") + ErrorB);
 				AddCheck(bAcceptedC, TEXT("T134 DocC rejected: ") + ErrorC);
 				if (!bAcceptedB || !bAcceptedC) { return; }
@@ -1308,10 +1309,10 @@ namespace
 						FName(TEXT("Thruster")), 13401, FName(TEXT("ThrusterCounter"))) == nullptr,
 					TEXT("T134 skipped-revision behavior unexpectedly present"));
 
-				const FCirrovaModuleGraphDocument DocD =
-					MakeModuleDocument(13401, FName(TEXT("Thruster")), 13401);
+				const TStrongObjectPtr<UCirrovaModuleGraph> DocD =
+					MakeModuleDocument(Vehicle, FName(TEXT("Thruster")), 13401);
 				FString ErrorD;
-				const bool bAcceptedD = Component->TrySetModuleGraph(DocD, ErrorD);
+				const bool bAcceptedD = Component->TrySetModuleGraph(DocD.Get(), ErrorD);
 				AddCheck(bAcceptedD, TEXT("T134 DocD rejected: ") + ErrorD);
 				if (!bAcceptedD) { return; }
 				Phase = EPhase::ActivateWait;

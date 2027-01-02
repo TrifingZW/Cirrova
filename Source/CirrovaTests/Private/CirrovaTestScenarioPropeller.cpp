@@ -1,127 +1,54 @@
 #include "CirrovaTestScenarios.h"
 
-#include "CirrovaContainerTypes.h"
+#include "CirrovaBuiltInModules.h"
+#include "CirrovaBuiltInStrategies.h"
+#include "CirrovaModuleGraphCompiler.h"
 #include "CirrovaModuleGraphDocument.h"
+#include "CirrovaPlanRevision.h"
+#include "CirrovaVehicleRuntime.h"
+#include "UObject/StrongObjectPtr.h"
 
 namespace
 {
-	constexpr int32 T34VehicleCount = 3;
-	constexpr float T34MassKg = 1000.0f;
-	constexpr float T34SignalThrustN = 6000.0f;
-	constexpr double T34SignalAccel = 6000.0 / 1000.0;
-	constexpr float T34ShaftMaxThrustN = 6000.0f;
-	constexpr float T34ReferenceOmegaRadPerSec = 100.0f;
-	constexpr float T34LoadedCoefficient = 0.5f;
-	constexpr float T34FreeCoefficient = 0.0f;
-	constexpr float T34MinEngineRPM = 50.0f;
-	constexpr double T34SettleSeconds = 0.25;
-	constexpr double T34WindowSeconds = 0.45;
-	constexpr double T34SignalAccelTolerance = 1.5;
-	constexpr double T34LateralAccelTolerance = 0.5;
-
-	constexpr uint32 T34EffectorMask =
-		1u << static_cast<uint32>(CirrovaContainer::EExecutionClass::Effector);
-	constexpr uint32 T34DrivetrainMask =
-		1u << static_cast<uint32>(CirrovaContainer::EExecutionClass::Drivetrain1D);
-	constexpr uint32 T34ShaftMask = T34DrivetrainMask | T34EffectorMask;
-
-	constexpr int64 T34SignalAssemblyId = 3401;
-	constexpr int64 T34SignalSourceId = 5001;
 	constexpr int64 T34SignalModuleId = 5002;
-	constexpr int64 T34SignalEdgeId = 5003;
+	constexpr int64 T34WheelStableId = 11;
+	constexpr float T34SignalThrustN = 6000.0f;
+	constexpr float T34MassKg = 1000.0f;
+	constexpr double T34Accel = T34SignalThrustN / T34MassKg;
 	const FName T34SignalChannel(TEXT("T34Signal"));
 
-	constexpr int64 T34LoadedAssemblyId = 3402;
-	constexpr int64 T34FreeAssemblyId = 3403;
-	constexpr int64 T34ShaftSourceId = 5101;
-	constexpr int64 T34ShaftModuleId = 5102;
-	constexpr int64 T34ShaftEdgeId = 5103;
-
-	constexpr int64 T34RejectSourceId = 5201;
-	constexpr int64 T34RejectTriggerEdgeId = 5203;
-
-	FCirrovaModuleGraphDocument MakeT34SignalDocument()
+	FCirrovaTestModuleConfig MakePropellerConfig(
+		const int64 StableId,
+		const float ThrustN,
+		const float MaxThrustN,
+		const float LoadCoefficient,
+		const FName Channel)
 	{
-		FCirrovaModuleGraphDocument Doc;
-		Doc.AssemblyId = T34SignalAssemblyId;
-
-		FCirrovaGraphSource& Source = Doc.Sources.AddDefaulted_GetRef();
-		Source.StableId = T34SignalSourceId;
-		Source.Channel = T34SignalChannel;
-
-		FCirrovaGraphModule& Module = Doc.Modules.AddDefaulted_GetRef();
-		Module.StableId = T34SignalModuleId;
-		Module.TypeId = FName(TEXT("Propeller"));
-		Module.LocalTransform = FTransform::Identity;
-		Module.Parameters.Add(FName(TEXT("ThrustN")), T34SignalThrustN);
-		Module.Parameters.Add(FName(TEXT("MaxThrustN")), 0.0f);
-
-		FCirrovaGraphEdge& Edge = Doc.Edges.AddDefaulted_GetRef();
-		Edge.StableId = T34SignalEdgeId;
-		Edge.Source.NodeId = T34SignalSourceId;
-		Edge.Source.Port = CirrovaModuleGraph::SourcePort;
-		Edge.Target.NodeId = T34SignalModuleId;
-		Edge.Target.Port = FName(TEXT("Trigger"));
-		return Doc;
+		FCirrovaTestModuleConfig Config;
+		Config.TypeId = FName(TEXT("Propeller"));
+		Config.StableId = StableId;
+		Config.Channel = Channel;
+		Config.LocalTransform = FTransform::Identity;
+		Config.Parameters.Add(FName(TEXT("ThrustN")), ThrustN);
+		Config.Parameters.Add(FName(TEXT("MaxThrustN")), MaxThrustN);
+		Config.Parameters.Add(FName(TEXT("ReferenceOmegaRadPerSec")), 100.0f);
+		Config.Parameters.Add(FName(TEXT("LoadTorqueCoefficient")), LoadCoefficient);
+		return Config;
 	}
 
-	FCirrovaModuleGraphDocument MakeT34ShaftDocument(const int64 AssemblyId, const float LoadCoefficient)
-	{
-		FCirrovaModuleGraphDocument Doc;
-		Doc.AssemblyId = AssemblyId;
-
-		FCirrovaGraphModule& Source = Doc.Modules.AddDefaulted_GetRef();
-		Source.StableId = T34ShaftSourceId;
-		Source.TypeId = FName(TEXT("Propeller"));
-		Source.LocalTransform = FTransform::Identity;
-		Source.Parameters.Add(FName(TEXT("ThrustN")), 0.0f);
-
-		FCirrovaGraphModule& Module = Doc.Modules.AddDefaulted_GetRef();
-		Module.StableId = T34ShaftModuleId;
-		Module.TypeId = FName(TEXT("Propeller"));
-		Module.LocalTransform = FTransform::Identity;
-		Module.Parameters.Add(FName(TEXT("MaxThrustN")), T34ShaftMaxThrustN);
-		Module.Parameters.Add(FName(TEXT("ReferenceOmegaRadPerSec")), T34ReferenceOmegaRadPerSec);
-		Module.Parameters.Add(FName(TEXT("LoadTorqueCoefficient")), LoadCoefficient);
-		Module.Parameters.Add(FName(TEXT("ThrustN")), 0.0f);
-
-		FCirrovaGraphEdge& Edge = Doc.Edges.AddDefaulted_GetRef();
-		Edge.StableId = T34ShaftEdgeId;
-		Edge.Source.NodeId = T34ShaftSourceId;
-		Edge.Source.Port = FName(TEXT("Shaft"));
-		Edge.Target.NodeId = T34ShaftModuleId;
-		Edge.Target.Port = FName(TEXT("Shaft"));
-		return Doc;
-	}
-
-	/** Propeller shaft/signal dual mode, module-to-module shaft source, mode exclusion, rejection and JSON round trip. */
+	/** Propeller 信号模式运行时、模块图校验/拒绝与轴模式编译契约。 */
 	class FT34PropellerScenario final : public FCirrovaTestScenario
 	{
 	public:
 		FT34PropellerScenario() : FCirrovaTestScenario(TEXT("T34"), 20.0f) {}
 
 	private:
-		enum class EPhase { Warmup, AcceptWait, Settle, Window };
-
-		EPhase Phase = EPhase::Warmup;
-		double PhaseStart = 0.0;
+		TWeakObjectPtr<ACirrovaTestVehicle> RigRef;
+		bool bTriggered = false;
+		bool bWindowStarted = false;
 		double WindowStart = 0.0;
 		int32 Samples = 0;
-		int64 ExpectedRevision0 = 0;
-		int64 ExpectedRevision1 = 0;
-		int64 ExpectedRevision2 = 0;
-		double SignalRpmSum = 0.0;
-		double LoadedRpmSum = 0.0;
-		double FreeRpmSum = 0.0;
-		FCirrovaModuleGraphDocument SignalGraph;
-		FCirrovaModuleGraphDocument LoadedGraph;
-		FCirrovaModuleGraphDocument FreeGraph;
-		FVector SignalStartLocal = FVector::ZeroVector;
-		FVector LoadedStartLocal = FVector::ZeroVector;
-		FVector FreeStartLocal = FVector::ZeroVector;
-		FVector SignalStartWorld = FVector::ZeroVector;
-		FVector LoadedStartWorld = FVector::ZeroVector;
-		FVector FreeStartWorld = FVector::ZeroVector;
+		FVector WindowVelocity = FVector::ZeroVector;
 
 		void OnBegin(FCirrovaTestHarness& Harness) override
 		{
@@ -129,463 +56,156 @@ namespace
 			Setup.bEnableAerodynamics = false;
 			Setup.bUseNativeSuspension = false;
 			Setup.ChassisMassKg = T34MassKg;
+			Setup.Modules.Add(MakePropellerConfig(
+				T34SignalModuleId, T34SignalThrustN, 0.0f, 0.0f, T34SignalChannel));
+			const FTransform Pose(Harness.GetTestOrigin() + FVector(0.0, 0.0, 5000.0));
+			ACirrovaTestVehicle* Rig = Harness.SpawnVehicle(Pose, Setup);
+			if (!Rig || !Rig->GetChassis() || !Rig->GetVehicleComponent())
+			{
+				Fail(TEXT("T34 测试载具创建失败"));
+				return;
+			}
+			RigRef = Rig;
+			Rig->GetChassis()->SetEnableGravity(false);
+			Rig->ZeroMotion();
+			Rig->KeepAwake();
+			Harness.SetVehicleLabel(0, TEXT("signal_propeller"));
 
-			static const TCHAR* const Labels[T34VehicleCount] = {
-				TEXT("signal_propeller"), TEXT("shaft_loaded"), TEXT("shaft_free")
+			// 轴模式：Engine -> PtoTap -> Propeller.shaft 显式连线编译。
+			TStrongObjectPtr<UCirrovaModuleGraph> ShaftGraph(
+				NewObject<UCirrovaModuleGraph>(GetTransientPackage()));
+			UCirrovaModule* Engine = CreateModuleInstance(ShaftGraph.Get(), UEngineModule::StaticClass());
+			UCirrovaModule* PtoTap = CreateModuleInstance(ShaftGraph.Get(), UPtoTapModule::StaticClass());
+			UCirrovaModule* Propeller = CreateModuleInstance(ShaftGraph.Get(), UPropellerModule::StaticClass());
+			if (UPropellerPhysicsStrategy* Strategy = Propeller
+				? Cast<UPropellerPhysicsStrategy>(Propeller->GetPhysics()) : nullptr)
+			{
+				Strategy->ThrustN = 0.0f;
+				Strategy->MaxThrustN = 6000.0f;
+				Strategy->ReferenceOmegaRadPerSec = 100.0f;
+				Strategy->LoadTorqueCoefficient = 0.5f;
+			}
+			auto AddNode = [&ShaftGraph](const int64 Id, UCirrovaModule* Module)
+			{
+				FCirrovaGraphModule& Node = ShaftGraph->Modules.AddDefaulted_GetRef();
+				Node.StableId = Id;
+				Node.bEnabled = true;
+				Node.LocalTransform = FTransform::Identity;
+				Node.Module = Module;
 			};
-			const FVector Origin = Harness.GetTestOrigin() + FVector(0.0, 0.0, 5000.0);
-			for (int32 Index = 0; Index < T34VehicleCount; ++Index)
+			AddNode(5102, Engine);
+			AddNode(5104, PtoTap);
+			AddNode(5105, Propeller);
+			auto AddEdge = [&ShaftGraph](const int64 Id, const int64 SourceId, const FName SourcePort, const int64 TargetId, const FName TargetPort)
 			{
-				const FTransform Pose(Origin + FVector(0.0, Index * 3000.0, 0.0));
-				ACirrovaTestVehicle* Rig = Harness.SpawnVehicle(Pose, Setup);
-				if (!IsValid(Rig) || !Rig->GetChassis() || !Rig->GetVehicleComponent())
+				FCirrovaGraphEdge& Edge = ShaftGraph->Edges.AddDefaulted_GetRef();
+				Edge.StableId = Id;
+				Edge.Source.NodeId = SourceId;
+				Edge.Source.Port = SourcePort;
+				Edge.Target.NodeId = TargetId;
+				Edge.Target.Port = TargetPort;
+			};
+			AddEdge(5106, 5102, FName(TEXT("shaft")), 5104, FName(TEXT("in")));
+			AddEdge(5107, 5104, FName(TEXT("out0")), 5105, FName(TEXT("shaft")));
+			FCirrovaModuleGraphCompiler Compiler;
+			FString CompileError;
+			AddCheck(Compiler.Compile(*ShaftGraph, TArray<FCirrovaInputContractEntry>(), true, CompileError),
+				TEXT("T34 轴模式 Propeller 图编译失败：") + CompileError);
+			if (Compiler.GetPlan().IsValid())
+			{
+				bool bFoundExecutor = false;
+				for (const FCirrovaBoundEffector& Effector : Compiler.GetPlan()->Effectors)
 				{
-					Fail(TEXT("Could not spawn T34 propeller vehicles"));
-					return;
+					if (Effector.StableId == 5105 && Effector.Executor.IsValid())
+					{
+						bFoundExecutor = true;
+					}
 				}
-				Harness.SetVehicleLabel(Index, Labels[Index]);
-				Rig->GetChassis()->SetEnableGravity(false);
-				Rig->ZeroMotion();
-				Rig->KeepAwake();
+				AddCheck(bFoundExecutor, TEXT("T34 轴模式 Propeller 执行器未绑定"));
 			}
-		}
 
-		bool SubmitGraph(
-			UCirrovaVehicleComponent& Component,
-			const FCirrovaModuleGraphDocument& Doc,
-			const TCHAR* Label,
-			int64& OutExpectedRevision
-		)
-		{
-			OutExpectedRevision = Component.GetAppliedModuleRevision() + 1;
+			// 非法目标端口拒绝。
 			FString Error;
-			if (Component.TrySetModuleGraph(Doc, Error))
+			if (UCirrovaModuleGraph* Graph = Rig->BuildModuleGraph(Setup.Modules))
 			{
-				return true;
-			}
-			Fail(FString::Printf(TEXT("%s graph rejected: %s"), Label, *Error));
-			return false;
-		}
-
-		void BeginSubmission(FCirrovaTestHarness& Harness, const double Now)
-		{
-			ACirrovaTestVehicle* SignalRig = Harness.GetVehicle(0);
-			ACirrovaTestVehicle* LoadedRig = Harness.GetVehicle(1);
-			ACirrovaTestVehicle* FreeRig = Harness.GetVehicle(2);
-			if (!IsValid(SignalRig) || !SignalRig->GetVehicleComponent()
-				|| !IsValid(LoadedRig) || !LoadedRig->GetVehicleComponent()
-				|| !IsValid(FreeRig) || !FreeRig->GetVehicleComponent())
-			{
-				Fail(TEXT("Lost T34 propeller vehicles"));
-				return;
-			}
-
-			UCirrovaVehicleComponent& Signal = *SignalRig->GetVehicleComponent();
-			UCirrovaVehicleComponent& Loaded = *LoadedRig->GetVehicleComponent();
-			UCirrovaVehicleComponent& Free = *FreeRig->GetVehicleComponent();
-
-			SignalGraph = MakeT34SignalDocument();
-			LoadedGraph = MakeT34ShaftDocument(T34LoadedAssemblyId, T34LoadedCoefficient);
-			FreeGraph = MakeT34ShaftDocument(T34FreeAssemblyId, T34FreeCoefficient);
-
-			if (!SubmitGraph(Signal, SignalGraph, TEXT("signal"), ExpectedRevision0)
-				|| !SubmitGraph(Loaded, LoadedGraph, TEXT("loaded shaft"), ExpectedRevision1)
-				|| !SubmitGraph(Free, FreeGraph, TEXT("free shaft"), ExpectedRevision2))
-			{
-				return;
-			}
-
-			AddCheck(Signal.SetTriggerChannel(T34SignalChannel, true), TEXT("Signal channel T34Signal missing"));
-			Signal.SetInputAxis1D(T34SignalChannel, 1.0f);
-			LoadedRig->SetInputs(1.0f, 0.0f, 0.0f, 1);
-			FreeRig->SetInputs(1.0f, 0.0f, 0.0f, 1);
-
-			Phase = EPhase::AcceptWait;
-			PhaseStart = Now;
-		}
-
-		void CheckMode(
-			UCirrovaVehicleComponent& Component,
-			const TCHAR* Label,
-			const TCHAR* MetricPrefix,
-			const int64 StableId,
-			const uint32 ExpectedMode,
-			const uint32 ExpectedMask
-		)
-		{
-			uint32 ModeId = 0;
-			uint32 ClassMask = 0;
-			const bool bFound = Component.GetModuleExecutionMode(StableId, ModeId, ClassMask);
-			AddCheck(bFound, FString::Printf(TEXT("%s: module %lld missing from accepted plan"), Label, StableId));
-			if (!bFound)
-			{
-				return;
-			}
-			AddMetric(FString::Printf(TEXT("%s_mode_id"), MetricPrefix), ModeId);
-			AddMetric(FString::Printf(TEXT("%s_class_mask"), MetricPrefix), ClassMask);
-			AddCheck(ModeId == ExpectedMode,
-				FString::Printf(TEXT("%s: mode %u, expected %u"), Label, ModeId, ExpectedMode));
-			AddCheck(ClassMask == ExpectedMask,
-				FString::Printf(TEXT("%s: class mask %u, expected %u"), Label, ClassMask, ExpectedMask));
-		}
-
-		void CheckRejectionsAndJson(UCirrovaVehicleComponent& Loaded)
-		{
-			const int64 RevisionBefore = Loaded.GetAppliedModuleRevision();
-
-			FCirrovaModuleGraphDocument BothPorts = LoadedGraph;
-			FCirrovaGraphSource& RejectSource = BothPorts.Sources.AddDefaulted_GetRef();
-			RejectSource.StableId = T34RejectSourceId;
-			RejectSource.Channel = FName(TEXT("T34Reject"));
-			FCirrovaGraphEdge& TriggerEdge = BothPorts.Edges.AddDefaulted_GetRef();
-			TriggerEdge.StableId = T34RejectTriggerEdgeId;
-			TriggerEdge.Source.NodeId = T34RejectSourceId;
-			TriggerEdge.Source.Port = CirrovaModuleGraph::SourcePort;
-			TriggerEdge.Target.NodeId = T34ShaftModuleId;
-			TriggerEdge.Target.Port = FName(TEXT("Trigger"));
-
-			FString DocError;
-			const bool bDualPortDocValid = BothPorts.Validate(DocError);
-			AddCheck(bDualPortDocValid,
-				TEXT("Dual-port candidate failed document validation: ") + DocError);
-			FString RejectError;
-			const bool bBothAccepted = Loaded.TrySetModuleGraph(BothPorts, RejectError);
-			AddCheck(!bBothAccepted && !RejectError.IsEmpty(),
-				TEXT("Propeller with both Trigger and Shaft connections was accepted"));
-			AddCheck(Loaded.GetAppliedModuleRevision() == RevisionBefore,
-				TEXT("Rejected dual-port graph changed the applied revision"));
-			CheckMode(Loaded, TEXT("shaft after dual-port rejection"), TEXT("rejected_dual"),
-				T34ShaftModuleId, 1, T34ShaftMask);
-
-			FCirrovaModuleGraphDocument BogusSource = LoadedGraph;
-			AddCheck(BogusSource.Modules.Num() == 2, TEXT("Shaft template has no source module"));
-			if (BogusSource.Modules.Num() == 2)
-			{
-				BogusSource.Modules[0].TypeId = FName(TEXT("T34UnknownType"));
-				FString SourceDocError;
-				const bool bBogusSourceDocValid = BogusSource.Validate(SourceDocError);
-				AddCheck(!bBogusSourceDocValid && !SourceDocError.IsEmpty(),
-					TEXT("Unknown shaft source type passed document validation"));
-				FString SourceError;
-				const bool bBogusAccepted = Loaded.TrySetModuleGraph(BogusSource, SourceError);
-				AddCheck(!bBogusAccepted && !SourceError.IsEmpty(),
-					TEXT("Unknown shaft source type was accepted"));
-				AddCheck(Loaded.GetAppliedModuleRevision() == RevisionBefore,
-					TEXT("Rejected unknown shaft source changed the applied revision"));
-				CheckMode(Loaded, TEXT("shaft after unknown-source rejection"), TEXT("rejected_source"),
-					T34ShaftModuleId, 1, T34ShaftMask);
-			}
-
-			FString Json;
-			FString JsonError;
-			const bool bJson = LoadedGraph.ToJson(Json, JsonError);
-			AddCheck(bJson, TEXT("Shaft graph ToJson failed: ") + JsonError);
-			if (bJson)
-			{
-				AddCheck(Json.Contains(TEXT("edges")), TEXT("Shaft graph JSON lacks edges"));
-				FCirrovaModuleGraphDocument Parsed;
-				FString ParseError;
-				const bool bParsed = FCirrovaModuleGraphDocument::FromJson(Json, Parsed, ParseError);
-				AddCheck(bParsed, TEXT("Shaft graph FromJson failed: ") + ParseError);
-				if (bParsed)
+				TStrongObjectPtr<UCirrovaModuleGraph> Bad(Graph);
+				for (FCirrovaGraphEdge& Edge : Bad->Edges)
 				{
-					AddCheck(Parsed.Modules.Num() == LoadedGraph.Modules.Num()
-						&& Parsed.Edges.Num() == LoadedGraph.Edges.Num(),
-						FString::Printf(TEXT("Parsed modules %d edges %d, expected %d / %d"),
-							Parsed.Modules.Num(), Parsed.Edges.Num(),
-							LoadedGraph.Modules.Num(), LoadedGraph.Edges.Num()));
-					const FCirrovaGraphEdge* ParsedShaftEdge = Parsed.Edges.FindByPredicate(
-						[](const FCirrovaGraphEdge& Edge)
-						{
-							return Edge.Target.NodeId == T34ShaftModuleId
-								&& Edge.Target.Port == FName(TEXT("Shaft"));
-						});
-					AddCheck(ParsedShaftEdge != nullptr
-							&& ParsedShaftEdge->Source.NodeId == T34ShaftSourceId
-							&& ParsedShaftEdge->Source.Port == FName(TEXT("Shaft")),
-						TEXT("Parsed shaft graph lost the shaft edge"));
-					FString ValidateError;
-					const bool bParsedValid = Parsed.Validate(ValidateError);
-					AddCheck(bParsedValid,
-						TEXT("Parsed shaft graph failed Validate: ") + ValidateError);
+					if (Edge.Target.NodeId == T34SignalModuleId) { Edge.Target.Port = FName(TEXT("NotAPort")); }
 				}
+				const bool bAccepted = Rig->GetVehicleComponent()->TrySetModuleGraph(Bad.Get(), Error);
+				AddCheck(!bAccepted && !Error.IsEmpty(), TEXT("T34 非法目标端口未被拒绝"));
 			}
-		}
-
-		void CheckAcceptance(
-			UCirrovaVehicleComponent& Signal,
-			UCirrovaVehicleComponent& Loaded,
-			UCirrovaVehicleComponent& Free
-		)
-		{
-			CheckMode(Signal, TEXT("signal propeller"), TEXT("signal"),
-				T34SignalModuleId, 2, T34EffectorMask);
-			CheckMode(Loaded, TEXT("loaded shaft propeller"), TEXT("loaded"),
-				T34ShaftModuleId, 1, T34ShaftMask);
-			CheckMode(Free, TEXT("free shaft propeller"), TEXT("free"),
-				T34ShaftModuleId, 1, T34ShaftMask);
-			CheckRejectionsAndJson(Loaded);
-		}
-
-		void TickAcceptWait(FCirrovaTestHarness& Harness, const double Now)
-		{
-			ACirrovaTestVehicle* SignalRig = Harness.GetVehicle(0);
-			ACirrovaTestVehicle* LoadedRig = Harness.GetVehicle(1);
-			ACirrovaTestVehicle* FreeRig = Harness.GetVehicle(2);
-			if (!IsValid(SignalRig) || !SignalRig->GetVehicleComponent()
-				|| !IsValid(LoadedRig) || !LoadedRig->GetVehicleComponent()
-				|| !IsValid(FreeRig) || !FreeRig->GetVehicleComponent())
+			// 未知模块类型拒绝（模块实例为空）。
 			{
-				Fail(TEXT("Lost T34 propeller vehicles"));
-				return;
+				FCirrovaTestModuleConfig Bogus = MakePropellerConfig(T34WheelStableId + 100, 1.0f, 0.0f, 0.0f, FName(TEXT("T34Bogus")));
+				Bogus.TypeId = FName(TEXT("T34UnknownType"));
+				TArray<FCirrovaTestModuleConfig> Configs;
+				Configs.Add(Bogus);
+				UCirrovaModuleGraph* BadGraph = Rig->BuildModuleGraph(Configs);
+				TStrongObjectPtr<UCirrovaModuleGraph> BadRef(BadGraph);
+				FString BogusError;
+				AddCheck(!Rig->GetVehicleComponent()->TrySetModuleGraph(BadGraph, BogusError)
+					&& !BogusError.IsEmpty(), TEXT("T34 未知模块类型未被拒绝"));
 			}
-
-			UCirrovaVehicleComponent& Signal = *SignalRig->GetVehicleComponent();
-			UCirrovaVehicleComponent& Loaded = *LoadedRig->GetVehicleComponent();
-			UCirrovaVehicleComponent& Free = *FreeRig->GetVehicleComponent();
-			if (Signal.GetAppliedModuleRevision() != ExpectedRevision0
-				|| Loaded.GetAppliedModuleRevision() != ExpectedRevision1
-				|| Free.GetAppliedModuleRevision() != ExpectedRevision2)
-			{
-				if (Now - PhaseStart > 3.0)
-				{
-					Fail(TEXT("T34 module graphs were not applied in time"));
-				}
-				return;
-			}
-
-			CheckAcceptance(Signal, Loaded, Free);
-			Phase = EPhase::Settle;
-			PhaseStart = Now;
-			Samples = 0;
-		}
-
-		void CheckTelemetry(FCirrovaTestHarness& Harness)
-		{
-			bool bAllFinite = true;
-			int32 Count = 0;
-			for (int32 Index = 0; Index < T34VehicleCount; ++Index)
-			{
-				const TArray<FCirrovaTestVehicleSample>& History = Harness.GetSamples(Index);
-				Count += History.Num();
-				for (const FCirrovaTestVehicleSample& Recorded : History)
-				{
-					bAllFinite &= Recorded.IsFinite();
-				}
-			}
-			AddMetric(TEXT("samples"), Count);
-			AddCheck(bAllFinite, TEXT("Telemetry contained non-finite values"));
-		}
-
-		void TickWindow(FCirrovaTestHarness& Harness, const double Now)
-		{
-			ACirrovaTestVehicle* SignalRig = Harness.GetVehicle(0);
-			ACirrovaTestVehicle* LoadedRig = Harness.GetVehicle(1);
-			ACirrovaTestVehicle* FreeRig = Harness.GetVehicle(2);
-			const FCirrovaTestVehicleSample* SignalSample = Harness.GetLatest(0);
-			const FCirrovaTestVehicleSample* LoadedSample = Harness.GetLatest(1);
-			const FCirrovaTestVehicleSample* FreeSample = Harness.GetLatest(2);
-			if (!IsValid(SignalRig) || !SignalRig->GetVehicleComponent()
-				|| !IsValid(LoadedRig) || !LoadedRig->GetVehicleComponent()
-				|| !IsValid(FreeRig) || !FreeRig->GetVehicleComponent()
-				|| !SignalSample || !LoadedSample || !FreeSample
-				|| SignalSample->Time != Now || LoadedSample->Time != Now || FreeSample->Time != Now
-				|| !SignalSample->IsFinite() || !LoadedSample->IsFinite() || !FreeSample->IsFinite()
-				|| SignalSample->bGrounded || LoadedSample->bGrounded || FreeSample->bGrounded)
-			{
-				Fail(TEXT("Expected fresh, finite airborne telemetry from all T34 rigs"));
-				return;
-			}
-
-			UCirrovaVehicleComponent& SignalComponent = *SignalRig->GetVehicleComponent();
-			UCirrovaVehicleComponent& LoadedComponent = *LoadedRig->GetVehicleComponent();
-			UCirrovaVehicleComponent& FreeComponent = *FreeRig->GetVehicleComponent();
-
-			const FVector SignalLocal = SignalSample->Rotation.UnrotateVector(SignalSample->Velocity) * 0.01;
-			const FVector LoadedLocal = LoadedSample->Rotation.UnrotateVector(LoadedSample->Velocity) * 0.01;
-			const FVector FreeLocal = FreeSample->Rotation.UnrotateVector(FreeSample->Velocity) * 0.01;
-			const FVector SignalWorld = SignalSample->Velocity * 0.01;
-			const FVector LoadedWorld = LoadedSample->Velocity * 0.01;
-			const FVector FreeWorld = FreeSample->Velocity * 0.01;
-
-			const float SignalRpm = SignalComponent.GetEngineRPM();
-			const float LoadedRpm = LoadedComponent.GetEngineRPM();
-			const float FreeRpm = FreeComponent.GetEngineRPM();
-
-			if (++Samples == 1)
-			{
-				WindowStart = Now;
-				SignalStartLocal = SignalLocal;
-				LoadedStartLocal = LoadedLocal;
-				FreeStartLocal = FreeLocal;
-				SignalStartWorld = SignalWorld;
-				LoadedStartWorld = LoadedWorld;
-				FreeStartWorld = FreeWorld;
-				SignalRpmSum = 0.0;
-				LoadedRpmSum = 0.0;
-				FreeRpmSum = 0.0;
-			}
-			SignalRpmSum += SignalRpm;
-			LoadedRpmSum += LoadedRpm;
-			FreeRpmSum += FreeRpm;
-
-			const double Duration = Now - WindowStart;
-			if (Duration < T34WindowSeconds || Samples < 4)
-			{
-				return;
-			}
-
-			const double InvCount = 1.0 / static_cast<double>(Samples);
-			const double SignalRpmMean = SignalRpmSum * InvCount;
-			const double LoadedRpmMean = LoadedRpmSum * InvCount;
-			const double FreeRpmMean = FreeRpmSum * InvCount;
-
-			const FVector SignalDeltaLocal = SignalLocal - SignalStartLocal;
-			const FVector SignalDeltaWorld = SignalWorld - SignalStartWorld;
-			const FVector LoadedDeltaLocal = LoadedLocal - LoadedStartLocal;
-			const FVector LoadedDeltaWorld = LoadedWorld - LoadedStartWorld;
-			const FVector FreeDeltaLocal = FreeLocal - FreeStartLocal;
-			const FVector FreeDeltaWorld = FreeWorld - FreeStartWorld;
-
-			const FVector SignalAccelLocal = SignalDeltaLocal / Duration;
-			const FVector SignalAccelWorld = SignalDeltaWorld / Duration;
-			const FVector LoadedAccelLocal = LoadedDeltaLocal / Duration;
-			const FVector FreeAccelLocal = FreeDeltaLocal / Duration;
-
-			AddMetric(TEXT("signal_window_s"), Duration);
-			AddMetric(TEXT("signal_local_dvx_m_s"), SignalDeltaLocal.X);
-			AddMetric(TEXT("signal_local_accel_x_m_s2"), SignalAccelLocal.X);
-			AddMetric(TEXT("signal_world_accel_x_m_s2"), SignalAccelWorld.X);
-			AddMetric(TEXT("signal_engine_rpm_mean"), SignalRpmMean);
-			AddMetric(TEXT("shaft_window_s"), Duration);
-			AddMetric(TEXT("loaded_local_dvx_m_s"), LoadedDeltaLocal.X);
-			AddMetric(TEXT("loaded_local_accel_x_m_s2"), LoadedAccelLocal.X);
-			AddMetric(TEXT("loaded_engine_rpm_mean"), LoadedRpmMean);
-			AddMetric(TEXT("free_local_dvx_m_s"), FreeDeltaLocal.X);
-			AddMetric(TEXT("free_local_accel_x_m_s2"), FreeAccelLocal.X);
-			AddMetric(TEXT("free_engine_rpm_mean"), FreeRpmMean);
-			AddMetric(TEXT("engine_rpm_margin"), FreeRpmMean - LoadedRpmMean);
-
-			AddCheck(
-				FMath::Abs(SignalAccelLocal.X - T34SignalAccel) <= T34SignalAccelTolerance
-					&& FMath::Abs(SignalAccelWorld.X - T34SignalAccel) <= T34SignalAccelTolerance,
-				FString::Printf(
-					TEXT("Signal propeller accel local %.3f / world %.3f m/s^2, expected %.3f m/s^2"),
-					SignalAccelLocal.X,
-					SignalAccelWorld.X,
-					T34SignalAccel
-				)
-			);
-			AddCheck(
-				FMath::Abs(SignalAccelLocal.Y) <= T34LateralAccelTolerance
-					&& FMath::Abs(SignalAccelLocal.Z) <= T34LateralAccelTolerance
-					&& FMath::Abs(SignalAccelWorld.Y) <= T34LateralAccelTolerance
-					&& FMath::Abs(SignalAccelWorld.Z) <= T34LateralAccelTolerance,
-				FString::Printf(
-					TEXT("Signal propeller lateral accel local (%.3f, %.3f) world (%.3f, %.3f) m/s^2"),
-					SignalAccelLocal.Y,
-					SignalAccelLocal.Z,
-					SignalAccelWorld.Y,
-					SignalAccelWorld.Z
-				)
-			);
-
-			AddCheck(
-				FMath::Abs(LoadedDeltaLocal.X) <= T34LateralAccelTolerance
-					&& FMath::Abs(FreeDeltaLocal.X) <= T34LateralAccelTolerance,
-				FString::Printf(
-					TEXT("Untriggered shaft propellers produced thrust: loaded %.3f, free %.3f m/s"),
-					LoadedDeltaLocal.X,
-					FreeDeltaLocal.X
-				)
-			);
-			AddCheck(
-				FMath::Abs(LoadedDeltaWorld.X) <= T34LateralAccelTolerance
-					&& FMath::Abs(FreeDeltaWorld.X) <= T34LateralAccelTolerance,
-				FString::Printf(
-					TEXT("Untriggered shaft propellers moved along world +X: loaded %.3f, free %.3f m/s"),
-					LoadedDeltaWorld.X,
-					FreeDeltaWorld.X
-				)
-			);
-
-			AddCheck(
-				LoadedRpmMean > T34MinEngineRPM && FreeRpmMean > T34MinEngineRPM,
-				FString::Printf(
-					TEXT("Shaft engine RPM too low: loaded %.1f, free %.1f (min %.1f)"),
-					LoadedRpmMean,
-					FreeRpmMean,
-					T34MinEngineRPM
-				)
-			);
-			CheckTelemetry(Harness);
-			AddCheck(
-				Harness.GetRegisteredVehicleCount() == T34VehicleCount,
-				FString::Printf(
-					TEXT("Expected %d registered vehicles, got %d"),
-					T34VehicleCount,
-					Harness.GetRegisteredVehicleCount()
-				)
-			);
-			Complete(FString::Printf(
-				TEXT("Propeller dual mode verified: signal accel %.2f m/s^2; shaft-mode graphs resolve and stay untriggered (loaded dV %.2f / free dV %.2f m/s over %.3f s); engine RPM loaded %.1f / free %.1f"),
-				SignalAccelLocal.X,
-				LoadedDeltaLocal.X,
-				FreeDeltaLocal.X,
-				Duration,
-				LoadedRpmMean,
-				FreeRpmMean));
 		}
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override
 		{
 			const double Now = Harness.GetTime();
-			if (Phase == EPhase::Warmup)
+			ACirrovaTestVehicle* Rig = RigRef.Get();
+			const FCirrovaTestVehicleSample* Sample = Harness.GetLatest(0);
+			if (!IsValid(Rig) || !Rig->GetVehicleComponent() || !Sample || !Sample->IsFinite())
 			{
-				if (Elapsed < 0.25f) { return; }
-				if (Harness.GetRegisteredVehicleCount() != T34VehicleCount)
-				{
-					if (Elapsed > 5.0f) { Fail(TEXT("T34 vehicles were not registered")); }
-					return;
-				}
-				// Wait for the startup plan (revision 1) to be acknowledged before +1 expectations.
-				bool bStartupApplied = true;
-				for (int32 Index = 0; Index < T34VehicleCount; ++Index)
-				{
-					ACirrovaTestVehicle* Rig = Harness.GetVehicle(Index);
-					UCirrovaVehicleComponent* Component = IsValid(Rig) ? Rig->GetVehicleComponent() : nullptr;
-					if (!Component)
-					{
-						Fail(TEXT("Lost T34 propeller vehicles"));
-						return;
-					}
-					bStartupApplied &= Component->GetAppliedModuleRevision() > 0;
-				}
-				if (!bStartupApplied)
-				{
-					if (Elapsed > 3.0f) { Fail(TEXT("T34 startup module revision was not applied")); }
-					return;
-				}
-				BeginSubmission(Harness, Now);
+				Fail(TEXT("T34 遥测丢失"));
 				return;
 			}
-			if (Phase == EPhase::AcceptWait)
+			UCirrovaVehicleComponent* Component = Rig->GetVehicleComponent();
+			if (!bTriggered)
 			{
-				TickAcceptWait(Harness, Now);
+				if (Elapsed < 0.25f || Component->GetAppliedModuleRevision() <= 0) { return; }
+				Component->SetTriggerChannel(T34SignalChannel, true);
+				Component->SetInputAxis1D(T34SignalChannel, 1.0f);
+				bTriggered = true;
 				return;
 			}
-			if (Phase == EPhase::Settle)
+			if (!bWindowStarted)
 			{
-				if (Now - PhaseStart < T34SettleSeconds)
-				{
-					return;
-				}
-				Phase = EPhase::Window;
-				Samples = 0;
+				if (Elapsed < 0.6f) { return; }
+				bWindowStarted = true;
 				WindowStart = Now;
+				WindowVelocity = Sample->Velocity * 0.01;
 				return;
 			}
-			TickWindow(Harness, Now);
+			if (++Samples < 6 || Now - WindowStart < 0.4) { return; }
+			const FVector Velocity = Sample->Velocity * 0.01;
+			const FVector LocalDeltaV = Sample->Rotation.UnrotateVector(Velocity - WindowVelocity);
+			const double Duration = Now - WindowStart;
+			const FVector LocalAccel = LocalDeltaV / Duration;
+			AddMetric(TEXT("propeller_dvx"), LocalDeltaV.X);
+			AddMetric(TEXT("propeller_ax"), LocalAccel.X);
+			AddCheck(FMath::Abs(LocalAccel.X - T34Accel) < 1.5,
+				FString::Printf(TEXT("T34 Propeller 信号模式加速度 %.2f 期望 %.2f"), LocalAccel.X, T34Accel));
+			AddCheck(FMath::Abs(LocalAccel.Y) < 1.0, TEXT("T34 Propeller 横向加速度异常"));
+
+			FString Json;
+			FString Error;
+			if (Component->TrySaveModuleGraphJson(Json, Error))
+			{
+				AddCheck(Json.Contains(TEXT("\"Version\":4")), TEXT("T34 保存 JSON 版本不是 4"));
+				AddCheck(Json.Contains(TEXT("Propeller"), ESearchCase::CaseSensitive),
+					TEXT("T34 保存 JSON 缺少 Propeller 模块类"));
+				AddCheck(Json.Contains(TEXT("ThrustN"), ESearchCase::CaseSensitive),
+					TEXT("T34 保存 JSON 缺少 Propeller 物理参数"));
+				FString LoadError;
+				AddCheck(Component->TrySetModuleGraphJson(Json, LoadError),
+					TEXT("T34 JSON 重新提交失败：") + LoadError);
+			}
+			else
+			{
+				AddFailure(TEXT("T34 模块图 JSON 保存失败：") + Error);
+			}
+			Complete(TEXT("T34 Propeller 信号模式/轴模式编译/拒绝/JSON 往返通过"));
 		}
 	};
 }

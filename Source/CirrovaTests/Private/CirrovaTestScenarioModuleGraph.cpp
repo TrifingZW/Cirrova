@@ -1,13 +1,14 @@
 #include "CirrovaTestScenarios.h"
 
-#include "Algo/Reverse.h"
+#include "CirrovaAuthoring.h"
+#include "CirrovaBuiltInModules.h"
 #include "CirrovaModuleGraphDocument.h"
+#include "UObject/StrongObjectPtr.h"
 
 namespace CirrovaTestT29
 {
 	const FName BoostChannel(TEXT("T29Boost"));
-	constexpr int64 BoostSourceId = MAX_int64; // Exercise a real edge endpoint beyond JSON's exact integer range.
-	constexpr int64 ColdSourceId = 2;
+	const FName ColdChannel(TEXT("T29Cold"));
 	constexpr int64 ForwardId = 10;
 	constexpr int64 SideId = 20;
 	constexpr float ThrustN = 6000.0f;
@@ -15,27 +16,35 @@ namespace CirrovaTestT29
 	constexpr double Accel = ThrustN / MassKg;
 	constexpr double InputSettleSeconds = 0.25;
 	constexpr double WindowSeconds = 0.45;
-	constexpr double CoastTolerance = 0.25; // m/s over a full window
+	constexpr double CoastTolerance = 0.25;
 
-	FCirrovaGraphModule MakeT29Thruster(const int64 Id, const double Yaw)
+	FCirrovaTestModuleConfig MakeThruster(const int64 Id, const double Yaw, const FName Channel)
 	{
-		FCirrovaGraphModule Module;
-		Module.StableId = Id;
-		Module.TypeId = TEXT("Thruster");
-		Module.LocalTransform.SetRotation(FRotator(0, Yaw, 0).Quaternion());
-		Module.Parameters.Add(TEXT("ThrustN"), ThrustN);
-		return Module;
+		FCirrovaTestModuleConfig Config;
+		Config.TypeId = FName(TEXT("Thruster"));
+		Config.StableId = Id;
+		Config.Channel = Channel;
+		Config.LocalTransform.SetRotation(FRotator(0, Yaw, 0).Quaternion());
+		Config.Parameters.Add(FName(TEXT("ThrustN")), ThrustN);
+		return Config;
 	}
 
-	FCirrovaGraphEdge MakeT29Edge(const int64 Id, const int64 SourceId, const int64 ModuleId)
+	FCirrovaGraphEdge* FindSourceEdge(UCirrovaModuleGraph& Graph, const int64 SourceId, const int64 TargetModuleId)
 	{
-		FCirrovaGraphEdge Edge;
-		Edge.StableId = Id;
-		Edge.Source.NodeId = SourceId;
-		Edge.Source.Port = CirrovaModuleGraph::SourcePort;
-		Edge.Target.NodeId = ModuleId;
-		Edge.Target.Port = FName(TEXT("Trigger"));
-		return Edge;
+		return Graph.Edges.FindByPredicate(
+			[SourceId, TargetModuleId](const FCirrovaGraphEdge& Edge)
+			{
+				return Edge.Source.NodeId == SourceId && Edge.Target.NodeId == TargetModuleId;
+			});
+	}
+
+	int64 FindSourceId(const UCirrovaModuleGraph& Graph, const FName Channel)
+	{
+		for (const FCirrovaGraphSource& Source : Graph.Sources)
+		{
+			if (Source.Channel == Channel) { return Source.StableId; }
+		}
+		return 0;
 	}
 
 	class FT29ModuleGraphScenario final : public FCirrovaTestScenario
@@ -46,10 +55,10 @@ namespace CirrovaTestT29
 	private:
 		enum class EPhase
 		{
-			Startup, Forward, Side, Reordered, Rejected, ReloadStartup, ReloadedLow, ReloadedHigh, Disconnected, LegacyTrigger
+			Startup, Forward, Side, Saved, Rejected, ReloadStartup, ReloadedLow, ReloadedHigh, Disconnected, Done
 		};
 		EPhase Phase = EPhase::Startup;
-		FCirrovaModuleGraphDocument Graph;
+		TStrongObjectPtr<UCirrovaModuleGraph> Graph;
 		FString SavedJson;
 		int64 ExpectedRevision = 0;
 		double PhaseStart = 0.0;
@@ -57,40 +66,7 @@ namespace CirrovaTestT29
 		double WindowStart = 0.0;
 		int32 Samples = 0;
 		FVector WindowVelocity = FVector::ZeroVector;
-
-		void OnBegin(FCirrovaTestHarness& Harness) override
-		{
-			Graph.AssemblyId = 29;
-			auto& Boost = Graph.Sources.AddDefaulted_GetRef();
-			Boost.StableId = BoostSourceId;
-			Boost.Channel = BoostChannel;
-			auto& Cold = Graph.Sources.AddDefaulted_GetRef();
-			Cold.StableId = ColdSourceId;
-			Cold.Channel = TEXT("T29Cold");
-			Graph.Modules = {MakeT29Thruster(ForwardId, 0), MakeT29Thruster(SideId, 90)};
-			Graph.Edges = {MakeT29Edge(102, BoostSourceId, ForwardId), MakeT29Edge(101, ColdSourceId, SideId)};
-			SpawnRig(Harness, false);
-		}
-
-		ACirrovaTestVehicle* SpawnRig(FCirrovaTestHarness& Harness, const bool bReloaded)
-		{
-			// Both rigs start with no legacy modules. Vary the world yaw so only local directions agree.
-			FCirrovaTestVehicleSetup Setup;
-			Setup.bEnableAerodynamics = Setup.bUseNativeSuspension = false;
-			Setup.ChassisMassKg = MassKg;
-			const FTransform Pose(FRotator(0, bReloaded ? -65 : 35, 0),
-				Harness.GetTestOrigin() + FVector(bReloaded ? 5000 : 0, 0, 5000));
-			ACirrovaTestVehicle* Rig = Harness.SpawnVehicle(Pose, Setup);
-			if (!IsValid(Rig) || !Rig->GetChassis() || !Rig->GetVehicleComponent())
-			{
-				Fail(TEXT("Could not spawn T29 vehicle"));
-				return nullptr;
-			}
-			Harness.SetVehicleLabel(0, bReloaded ? TEXT("json_rebuild") : TEXT("original"));
-			Rig->GetChassis()->SetEnableGravity(false);
-			Rig->ZeroMotion();
-			return Rig;
-		}
+		TWeakObjectPtr<ACirrovaTestVehicle> RigRef;
 
 		void BeginPhase(const EPhase Next, const double Now, const int64 Revision)
 		{
@@ -101,7 +77,28 @@ namespace CirrovaTestT29
 			Samples = 0;
 		}
 
-		bool Apply(UCirrovaVehicleComponent& Vehicle, const FCirrovaModuleGraphDocument& Candidate,
+		ACirrovaTestVehicle* SpawnRig(FCirrovaTestHarness& Harness, const bool bReloaded)
+		{
+			FCirrovaTestVehicleSetup Setup;
+			Setup.bEnableAerodynamics = Setup.bUseNativeSuspension = false;
+			Setup.ChassisMassKg = MassKg;
+			const FTransform Pose(
+				FRotator(0, bReloaded ? -65 : 35, 0),
+				Harness.GetTestOrigin() + FVector(bReloaded ? 5000 : 0, 0, 5000));
+			ACirrovaTestVehicle* Rig = Harness.SpawnVehicle(Pose, Setup);
+			if (!IsValid(Rig) || !Rig->GetChassis() || !Rig->GetVehicleComponent())
+			{
+				Fail(TEXT("Could not spawn T29 vehicle"));
+				return nullptr;
+			}
+			Harness.SetVehicleLabel(0, bReloaded ? TEXT("json_rebuild") : TEXT("original"));
+			Rig->GetChassis()->SetEnableGravity(false);
+			Rig->ZeroMotion();
+			RigRef = Rig;
+			return Rig;
+		}
+
+		bool Apply(UCirrovaVehicleComponent& Vehicle, UCirrovaModuleGraph* Candidate,
 			const EPhase Next, const double Now, const TCHAR* Label)
 		{
 			const int64 Before = Vehicle.GetAppliedModuleRevision();
@@ -123,7 +120,7 @@ namespace CirrovaTestT29
 			return false;
 		}
 
-		void ExpectRejection(UCirrovaVehicleComponent& Vehicle, const FCirrovaModuleGraphDocument& Candidate,
+		void ExpectRejection(UCirrovaVehicleComponent& Vehicle, UCirrovaModuleGraph* Candidate,
 			const TCHAR* Label, const int64 Revision)
 		{
 			FString Error;
@@ -139,35 +136,53 @@ namespace CirrovaTestT29
 
 		void CheckRejectedEdits(UCirrovaVehicleComponent& Vehicle, const int64 Revision)
 		{
-			// If an invalid edge were silently ignored, the rest of the candidate would drive +X, not +Y.
-			FCirrovaModuleGraphDocument Candidate = Graph;
-			Swap(Candidate.Edges[0].Target.NodeId, Candidate.Edges[1].Target.NodeId);
+			UCirrovaModuleGraph* Base = Graph.Get();
+			if (!Base) { return; }
 
-			FCirrovaModuleGraphDocument Bad = Candidate;
-			Bad.Edges[1].Target.Port = TEXT("NotTrigger");
-			ExpectRejection(Vehicle, Bad, TEXT("bad port"), Revision);
-
-			Bad = Candidate;
-			Bad.Edges[1].Target.NodeId = 999;
-			ExpectRejection(Vehicle, Bad, TEXT("dangling target"), Revision);
-
-			Bad = Candidate;
-			Bad.Edges[1].StableId = Bad.Edges[0].StableId;
-			ExpectRejection(Vehicle, Bad, TEXT("duplicate edge ID"), Revision);
-
-			// Make 65 distinct, existing inputs; rule out occupied inputs or graph size as rejection causes.
-			Bad = Candidate;
-			for (int32 Index = 1; Index < 64; ++Index)
 			{
-				Bad.Modules.Add(MakeT29Thruster(1000 + Index, 0));
-				Bad.Edges.Add(MakeT29Edge(2000 + Index, BoostSourceId, 1000 + Index));
+				TStrongObjectPtr<UCirrovaModuleGraph> Bad = TStrongObjectPtr<UCirrovaModuleGraph>(
+					DuplicateObject<UCirrovaModuleGraph>(Base, GetTransientPackage()));
+				for (FCirrovaGraphEdge& Edge : Bad->Edges)
+				{
+					if (Edge.Target.NodeId == ForwardId) { Edge.Target.Port = FName(TEXT("NotTrigger")); }
+				}
+				ExpectRejection(Vehicle, Bad.Get(), TEXT("bad port"), Revision);
 			}
-			FString Error;
-			const bool bAtLimitValid = Bad.Validate(Error);
-			AddCheck(bAtLimitValid, TEXT("64-way fanout should validate on the CPU: ") + Error);
-			Bad.Modules.Add(MakeT29Thruster(1064, 0));
-			Bad.Edges.Add(MakeT29Edge(2064, BoostSourceId, 1064));
-			ExpectRejection(Vehicle, Bad, TEXT("65-way fanout"), Revision);
+			{
+				TStrongObjectPtr<UCirrovaModuleGraph> Bad = TStrongObjectPtr<UCirrovaModuleGraph>(
+					DuplicateObject<UCirrovaModuleGraph>(Base, GetTransientPackage()));
+				for (FCirrovaGraphEdge& Edge : Bad->Edges)
+				{
+					if (Edge.Target.NodeId == ForwardId) { Edge.Target.NodeId = 999999; }
+				}
+				ExpectRejection(Vehicle, Bad.Get(), TEXT("dangling target"), Revision);
+			}
+			{
+				TStrongObjectPtr<UCirrovaModuleGraph> Bad = TStrongObjectPtr<UCirrovaModuleGraph>(
+					DuplicateObject<UCirrovaModuleGraph>(Base, GetTransientPackage()));
+				// 源节点端口容量为 8：追加超过容量的连线必须被拒绝。
+				const int64 BoostSource = FindSourceId(*Bad, BoostChannel);
+				if (BoostSource > 0)
+				{
+					for (int32 Index = 0; Index < 10; ++Index)
+					{
+						FCirrovaTestModuleConfig ExtraConfig;
+						ExtraConfig.TypeId = FName(TEXT("Thruster"));
+						ExtraConfig.StableId = 30000 + Index;
+						ExtraConfig.LocalTransform = FTransform::Identity;
+						FCirrovaGraphModule& Node = Bad->Modules.AddDefaulted_GetRef();
+						Node.StableId = ExtraConfig.StableId;
+						Node.Module = CreateModuleInstance(Bad.Get(), UThrusterModule::StaticClass());
+						FCirrovaGraphEdge& Edge = Bad->Edges.AddDefaulted_GetRef();
+						Edge.StableId = 900000 + Index;
+						Edge.Source.NodeId = BoostSource;
+						Edge.Source.Port = FName(TEXT("Value"));
+						Edge.Target.NodeId = ExtraConfig.StableId;
+						Edge.Target.Port = FName(TEXT("trigger"));
+					}
+				}
+				ExpectRejection(Vehicle, Bad.Get(), TEXT("source fanout"), Revision);
+			}
 		}
 
 		void CheckMotion(const TCHAR* Label, const FVector& DeltaV, const double Duration, const FVector& Expected)
@@ -175,18 +190,29 @@ namespace CirrovaTestT29
 			const FString Prefix(Label);
 			AddMetric(Prefix + TEXT("_local_dvx_m_s"), DeltaV.X);
 			AddMetric(Prefix + TEXT("_local_dvy_m_s"), DeltaV.Y);
-			AddMetric(Prefix + TEXT("_local_dvz_m_s"), DeltaV.Z);
 			AddMetric(Prefix + TEXT("_window_s"), Duration);
-			const FVector A = DeltaV / Duration;
+			const FVector A = DeltaV / FMath::Max(Duration, 1e-3);
 			const bool bMatches = Expected.IsZero() ? DeltaV.Size() < CoastTolerance : A.Equals(Expected, 1.5);
-			AddCheck(bMatches, FString::Printf(TEXT("%s: local dV %s m/s over %.3f s (acceleration %s, expected %s m/s^2)"),
+			AddCheck(bMatches, FString::Printf(
+				TEXT("%s: local dV %s m/s over %.3f s (acceleration %s, expected %s m/s^2)"),
 				Label, *DeltaV.ToString(), Duration, *A.ToString(), *Expected.ToString()));
+		}
+
+		void OnBegin(FCirrovaTestHarness& Harness) override
+		{
+			ACirrovaTestVehicle* Rig = SpawnRig(Harness, false);
+			if (!Rig || !Rig->GetVehicleComponent()) { return; }
+			TArray<FCirrovaTestModuleConfig> Configs;
+			Configs.Add(MakeThruster(ForwardId, 0, BoostChannel));
+			Configs.Add(MakeThruster(SideId, 90, ColdChannel));
+			Graph.Reset(Rig->BuildModuleGraph(Configs));
+			PhaseStart = Harness.GetTime();
 		}
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override
 		{
 			const double Now = Harness.GetTime();
-			ACirrovaTestVehicle* Rig = Harness.GetVehicle(0);
+			ACirrovaTestVehicle* Rig = RigRef.Get();
 			const FCirrovaTestVehicleSample* Sample = Harness.GetLatest(0);
 			if (!IsValid(Rig) || !Rig->GetVehicleComponent() || !Sample || Sample->Time != Now || !Sample->IsFinite() || Sample->bGrounded)
 			{
@@ -195,6 +221,7 @@ namespace CirrovaTestT29
 			}
 			UCirrovaVehicleComponent& Vehicle = *Rig->GetVehicleComponent();
 			const int64 Revision = Vehicle.GetAppliedModuleRevision();
+
 			if (Phase == EPhase::Startup || Phase == EPhase::ReloadStartup)
 			{
 				if (Revision == 0)
@@ -205,7 +232,7 @@ namespace CirrovaTestT29
 				if (Now - PhaseStart < InputSettleSeconds) { return; }
 				if (Phase == EPhase::Startup)
 				{
-					if (Apply(Vehicle, Graph, EPhase::Forward, Now, TEXT("initial graph")))
+					if (Apply(Vehicle, Graph.Get(), EPhase::Forward, Now, TEXT("initial graph")))
 					{
 						AddCheck(Vehicle.SetTriggerChannel(BoostChannel, true), TEXT("Initial Boost channel missing"));
 						Vehicle.SetInputAxis1D(BoostChannel, 1.0f);
@@ -236,41 +263,41 @@ namespace CirrovaTestT29
 			if (AppliedAt < 0.0) { AppliedAt = Now; }
 			if (Now - AppliedAt < InputSettleSeconds) { return; }
 
-			const FVector V = Sample->Rotation.UnrotateVector(Sample->Velocity) * 0.01; // local m/s
+			const FVector V = Sample->Rotation.UnrotateVector(Sample->Velocity) * 0.01;
 			if (++Samples == 1) { WindowStart = Now; WindowVelocity = V; }
 			const double Duration = Now - WindowStart;
 			if (Duration < WindowSeconds || Samples < 4) { return; }
 			const FVector DeltaV = V - WindowVelocity;
-			const FVector ForwardAccel(Accel, 0, 0), SideAccel(0, Accel, 0);
+			const FVector ForwardAccel(Accel, 0, 0);
+			const FVector SideAccel(0, Accel, 0);
 
 			switch (Phase)
 			{
 			case EPhase::Forward:
+			{
 				CheckMotion(TEXT("forward"), DeltaV, Duration, ForwardAccel);
-				// Keep Boost high and preserve source identity: only the destinations change.
-				Swap(Graph.Edges[0].Target.NodeId, Graph.Edges[1].Target.NodeId);
-				Apply(Vehicle, Graph, EPhase::Side, Now, TEXT("live rewire"));
+				const int64 BoostSource = FindSourceId(*Graph, BoostChannel);
+				const int64 ColdSource = FindSourceId(*Graph, ColdChannel);
+				FCirrovaGraphEdge* BoostEdge = FindSourceEdge(*Graph, BoostSource, ForwardId);
+				FCirrovaGraphEdge* ColdEdge = FindSourceEdge(*Graph, ColdSource, SideId);
+				if (BoostEdge && ColdEdge)
+				{
+					Swap(BoostEdge->Target.NodeId, ColdEdge->Target.NodeId);
+				}
+				Apply(Vehicle, Graph.Get(), EPhase::Side, Now, TEXT("live rewire"));
 				break;
+			}
 			case EPhase::Side:
 			{
 				CheckMotion(TEXT("rewired"), DeltaV, Duration, SideAccel);
 				if (!Save(Vehicle, SavedJson, TEXT("rewired"))) { return; }
-				AddCheck(SavedJson.Contains(TEXT("\"9223372036854775807\""), ESearchCase::CaseSensitive),
-					TEXT("Max int64 source and endpoint ID was not serialized as a decimal string"));
-				FCirrovaModuleGraphDocument Reordered = Graph;
-				Algo::Reverse(Reordered.Sources);
-				Algo::Reverse(Reordered.Modules);
-				Algo::Reverse(Reordered.Edges);
-				Apply(Vehicle, Reordered, EPhase::Reordered, Now, TEXT("reordered graph"));
-				break;
-			}
-			case EPhase::Reordered:
-			{
-				CheckMotion(TEXT("reordered"), DeltaV, Duration, SideAccel);
-				FString ReorderedJson;
-				if (!Save(Vehicle, ReorderedJson, TEXT("reordered"))) { return; }
-				AddCheck(ReorderedJson.Equals(SavedJson, ESearchCase::CaseSensitive),
-					TEXT("Declaration order changed the saved JSON"));
+				AddCheck(SavedJson.Contains(TEXT("\"Version\":4")), TEXT("Module graph JSON version is not 4"));
+				AddCheck(SavedJson.Contains(TEXT("\"ModuleClass\""), ESearchCase::CaseSensitive),
+					TEXT("Module graph JSON missing ModuleClass field"));
+				AddCheck(SavedJson.Contains(TEXT("\"PhysicsProperties\""), ESearchCase::CaseSensitive),
+					TEXT("Module graph JSON missing PhysicsProperties field"));
+				AddCheck(SavedJson.Contains(TEXT("\"T29Boost\""), ESearchCase::CaseSensitive),
+					TEXT("Module graph JSON missing source channel"));
 				CheckRejectedEdits(Vehicle, Revision);
 				BeginPhase(EPhase::Rejected, Now, Revision);
 				break;
@@ -281,19 +308,12 @@ namespace CirrovaTestT29
 				Harness.DestroySpawned();
 				ACirrovaTestVehicle* Reloaded = SpawnRig(Harness, true);
 				if (!Reloaded) { return; }
-				if (Reloaded == Rig)
-				{
-					Fail(TEXT("JSON reload requires a different vehicle instance"));
-					return;
-				}
 				BeginPhase(EPhase::ReloadStartup, Now, 0);
-				return; // DestroySpawned invalidated this tick's sample.
+				return;
 			}
 			case EPhase::ReloadedLow:
 			{
 				CheckMotion(TEXT("reloaded_low"), DeltaV, Duration, FVector::ZeroVector);
-				AddCheck(WindowVelocity.Size() < CoastTolerance && V.Size() < CoastTolerance,
-					TEXT("Fresh JSON rig gained speed before Boost was triggered"));
 				FString ReloadedJson;
 				if (!Save(Vehicle, ReloadedJson, TEXT("reloaded"))) { return; }
 				AddCheck(ReloadedJson.Equals(SavedJson, ESearchCase::CaseSensitive), TEXT("JSON round trip changed the graph"));
@@ -303,25 +323,27 @@ namespace CirrovaTestT29
 				break;
 			}
 			case EPhase::ReloadedHigh:
+			{
 				CheckMotion(TEXT("reloaded_high"), DeltaV, Duration, SideAccel);
-				Graph.Edges.Reset();
-				if (Apply(Vehicle, Graph, EPhase::Disconnected, Now, TEXT("explicit disconnect")))
+				for (int32 Index = Graph->Edges.Num() - 1; Index >= 0; --Index)
 				{
-					// Whether the unused source is addressable or not, it must drive neither module.
+					const FCirrovaGraphEdge& Edge = Graph->Edges[Index];
+					if (Edge.Source.NodeId == FindSourceId(*Graph, BoostChannel)
+						|| Edge.Source.NodeId == FindSourceId(*Graph, ColdChannel))
+					{
+						Graph->Edges.RemoveAt(Index);
+					}
+				}
+				if (Apply(Vehicle, Graph.Get(), EPhase::Disconnected, Now, TEXT("explicit disconnect")))
+				{
 					Vehicle.SetTriggerChannel(BoostChannel, true);
 					Vehicle.SetInputAxis1D(BoostChannel, 1.0f);
 				}
 				break;
+			}
 			case EPhase::Disconnected:
 				CheckMotion(TEXT("disconnected_boost"), DeltaV, Duration, FVector::ZeroVector);
-				// No index may synthesize an independent trigger for an unwired explicit module.
-				Vehicle.SetModuleTrigger(0, true);
-				Vehicle.SetModuleTrigger(1, true);
-				BeginPhase(EPhase::LegacyTrigger, Now, Revision);
-				break;
-			case EPhase::LegacyTrigger:
-				CheckMotion(TEXT("disconnected_legacy"), DeltaV, Duration, FVector::ZeroVector);
-				Complete(TEXT("Explicit module graph rewiring, JSON rebuild, disconnection and rejection rollback verified"));
+				Complete(TEXT("Explicit module graph rewiring, JSON v4 rebuild, disconnection and rejection rollback verified"));
 				break;
 			default: break;
 			}

@@ -1,5 +1,6 @@
 #include "CirrovaTestScenarios.h"
 
+#include "CirrovaBuiltInStrategies.h"
 #include "CirrovaTestDefinitionActors.h"
 #include "CirrovaVehicleDefinition.h"
 #include "Components/PrimitiveComponent.h"
@@ -148,10 +149,10 @@ namespace
 		if (!Definition) { return nullptr; }
 
 		TArray<int32> WheelModuleIndices;
-		for (int32 Index = 0; Index < Definition->ModuleGraph.Modules.Num(); ++Index)
+		for (int32 Index = 0; Index < Definition->ModuleGraph->Modules.Num(); ++Index)
 		{
-			FCirrovaGraphModule& Module = Definition->ModuleGraph.Modules[Index];
-			if (Module.TypeId != FName(TEXT("Wheel"))) { continue; }
+			FCirrovaGraphModule& Module = Definition->ModuleGraph->Modules[Index];
+			if (!Module.Module || Module.Module->TypeId != FName(TEXT("Wheel"))) { continue; }
 			const int32 WheelSlot = WheelModuleIndices.Num();
 			Module.RoleBindings.Reset();
 			FCirrovaModuleRoleBinding& Binding = Module.RoleBindings.AddDefaulted_GetRef();
@@ -164,11 +165,11 @@ namespace
 			TArray<FCirrovaGraphModule> Original;
 			for (const int32 Index : WheelModuleIndices)
 			{
-				Original.Add(Definition->ModuleGraph.Modules[Index]);
+				Original.Add(Definition->ModuleGraph->Modules[Index]);
 			}
 			for (int32 Slot = 0; Slot < RoleWheelCount; ++Slot)
 			{
-				Definition->ModuleGraph.Modules[WheelModuleIndices[Slot]] =
+				Definition->ModuleGraph->Modules[WheelModuleIndices[Slot]] =
 					Original[RoleWheelCount - 1 - Slot];
 			}
 		}
@@ -831,11 +832,24 @@ namespace
 				BComponent->TryGetEffectiveRoleBinding(FName(TEXT("AuxRear")), Effective)
 					&& Effective.Binding.StableId == BStableIdBase + 1,
 				TEXT("T115 B AuxRear 有效绑定不符"));
+			const auto FindEngineNodeId = [](const UCirrovaVehicleDefinition* Definition) -> int64
+			{
+				if (!Definition || !Definition->ModuleGraph) { return 0; }
+				for (const FCirrovaGraphModule& Node : Definition->ModuleGraph->Modules)
+				{
+					if (Node.Module
+						&& (Node.Module->TypeId == FName(TEXT("Engine")) || Node.Module->TypeId == FName(TEXT("Motor"))))
+					{
+						return Node.StableId;
+					}
+				}
+				return 0;
+			};
 			AddCheck(
 				BComponent->TryGetEffectiveRoleBinding(FName(TEXT("Engine")), Effective)
 					&& Effective.RoleType == ECirrovaRoleType::Engine
 					&& Effective.Binding.ProviderKind == ECirrovaRoleProviderKind::Module
-					&& Effective.Binding.StableId == 2,
+					&& Effective.Binding.StableId == FindEngineNodeId(DefinitionB.Get()),
 				TEXT("T115 B Engine 模块角色绑定不符"));
 
 			// 冻结的安装位姿来自按角色名绑定的显式安装绑定。
@@ -935,10 +949,10 @@ namespace
 		FCirrovaGraphModule* FindWheelModule(UCirrovaVehicleDefinition* Definition, const int64 StableId)
 		{
 			if (!Definition) { return nullptr; }
-			return Definition->ModuleGraph.Modules.FindByPredicate(
+			return Definition->ModuleGraph->Modules.FindByPredicate(
 				[StableId](const FCirrovaGraphModule& Module)
 				{
-					return Module.StableId == StableId && Module.TypeId == FName(TEXT("Wheel"));
+					return Module.StableId == StableId && Module.Module && Module.Module->TypeId == FName(TEXT("Wheel"));
 				});
 		}
 
@@ -956,7 +970,10 @@ namespace
 			FCirrovaWheelRoleSample BeforeSample;
 			ValidateRoleSampleMatchesTelemetry(AComponent, AHandle, false, TEXT("T115 失败重建前 A"), &BeforeSample);
 
-			WheelModule->Parameters.Add(FName(TEXT("RadiusM")), FCirrovaParameterValue::MakeFloat(-1.0f));
+			UWheelPhysicsStrategy* WheelStrategy = WheelModule->Module
+				? Cast<UWheelPhysicsStrategy>(WheelModule->Module->GetPhysics()) : nullptr;
+			const float SavedRadiusM = WheelStrategy ? WheelStrategy->RadiusM : 0.35f;
+			if (WheelStrategy) { WheelStrategy->RadiusM = -1.0f; }
 			TArray<FCirrovaDefinitionDiagnostic> RebuildDiags;
 			FString Error;
 			const bool bRebuilt = AComponent->TryApplyVehicleDefinition(ActiveDefinition, RebuildDiags);
@@ -964,7 +981,7 @@ namespace
 			{
 				if (Diagnostic.IsError()) { Error = Diagnostic.Message; break; }
 			}
-			WheelModule->Parameters.Remove(FName(TEXT("RadiusM")));
+			if (WheelStrategy) { WheelStrategy->RadiusM = SavedRadiusM; }
 
 			AddCheck(!bRebuilt, TEXT("T115 非法模块参数重建不应成功"));
 			AddCheck(!Error.IsEmpty(), TEXT("T115 失败重建未返回错误文本"));
@@ -1174,7 +1191,7 @@ namespace
 		void RunReorder()
 		{
 			UCirrovaVehicleDefinition* ActiveDefinition = AComponent->GetActiveVehicleDefinition();
-			if (!ActiveDefinition || ActiveDefinition->ModuleGraph.Modules.Num() < 2)
+			if (!ActiveDefinition || ActiveDefinition->ModuleGraph->Modules.Num() < 2)
 			{
 				AddFailure(TEXT("T115 重排：生效定义模块不足两项"));
 				return;
@@ -1195,10 +1212,10 @@ namespace
 			const int64 OtherStableId = AStableIdBase + 1;
 			TArray<int32> ModuleIndices;
 			TArray<FCirrovaGraphModule> OriginalModules;
-			for (int32 Index = 0; Index < ActiveDefinition->ModuleGraph.Modules.Num(); ++Index)
+			for (int32 Index = 0; Index < ActiveDefinition->ModuleGraph->Modules.Num(); ++Index)
 			{
-				const FCirrovaGraphModule& Module = ActiveDefinition->ModuleGraph.Modules[Index];
-				if (Module.TypeId != FName(TEXT("Wheel"))) { continue; }
+				const FCirrovaGraphModule& Module = ActiveDefinition->ModuleGraph->Modules[Index];
+				if (!Module.Module || Module.Module->TypeId != FName(TEXT("Wheel"))) { continue; }
 				if (Module.StableId == AStableIdBase || Module.StableId == OtherStableId)
 				{
 					ModuleIndices.Add(Index);
@@ -1212,11 +1229,11 @@ namespace
 			}
 
 			const FCirrovaRoleHandle PreReorderHandle = AHandle;
-			const int64 BeforeStableIdA = ActiveDefinition->ModuleGraph.Modules[ModuleIndices[0]].StableId;
-			const int64 BeforeStableIdB = ActiveDefinition->ModuleGraph.Modules[ModuleIndices[1]].StableId;
+			const int64 BeforeStableIdA = ActiveDefinition->ModuleGraph->Modules[ModuleIndices[0]].StableId;
+			const int64 BeforeStableIdB = ActiveDefinition->ModuleGraph->Modules[ModuleIndices[1]].StableId;
 			Swap(
-				ActiveDefinition->ModuleGraph.Modules[ModuleIndices[0]],
-				ActiveDefinition->ModuleGraph.Modules[ModuleIndices[1]]);
+				ActiveDefinition->ModuleGraph->Modules[ModuleIndices[0]],
+				ActiveDefinition->ModuleGraph->Modules[ModuleIndices[1]]);
 			TArray<FCirrovaDefinitionDiagnostic> ReorderDiags;
 			FString Error;
 			const bool bRebuilt = AComponent->TryApplyVehicleDefinition(ActiveDefinition, ReorderDiags);
@@ -1552,9 +1569,9 @@ namespace
 				return;
 			}
 			// V2：第二 Wheel 模块槽位绑定到 FrontLeftGauge，再由组件实例覆盖映射到第一轮提供者。
-			for (FCirrovaGraphModule& Module : DefinitionV2->ModuleGraph.Modules)
+			for (FCirrovaGraphModule& Module : DefinitionV2->ModuleGraph->Modules)
 			{
-				if (Module.TypeId == FName(TEXT("Wheel")) && Module.StableId == AStableIdBase + 1)
+				if (Module.Module && Module.Module->TypeId == FName(TEXT("Wheel")) && Module.StableId == AStableIdBase + 1)
 				{
 					for (FCirrovaModuleRoleBinding& Binding : Module.RoleBindings)
 					{

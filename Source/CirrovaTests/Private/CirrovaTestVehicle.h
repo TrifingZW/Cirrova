@@ -10,8 +10,9 @@
 
 class UBoxComponent;
 class UCirrovaVehicleDefinition;
+class UCirrovaModuleGraph;
 
-/** 测试模块配置：与运行时配置相同，并附带测试夹具的命名触发通道。 */
+/** 测试模块配置：模块类 TypeId、稳定标识、可选触发通道与反射数值参数。 */
 USTRUCT()
 struct FCirrovaTestModuleConfig
 {
@@ -33,33 +34,15 @@ struct FCirrovaTestModuleConfig
 	FTransform LocalTransform = FTransform::Identity;
 
 	UPROPERTY()
-	TMap<FName, FCirrovaParameterValue> Parameters;
+	TMap<FName, float> Parameters;
 
 	float GetParameter(const FName Key, const float Default) const
 	{
-		const FCirrovaParameterValue* Value = Parameters.Find(Key);
+		const float* Value = Parameters.Find(Key);
 		if (!Value) { return Default; }
-		const float Numeric = Value->GetNumeric(Default);
-		return FMath::IsFinite(Numeric) ? Numeric : Default;
-	}
-
-	FCirrovaModuleConfig ToConfig() const
-	{
-		FCirrovaModuleConfig Config;
-		Config.TypeId = TypeId;
-		Config.StableId = StableId;
-		Config.bEnabled = bEnabled;
-		Config.LocalTransform = LocalTransform;
-		Config.Parameters = Parameters;
-		return Config;
+		return FMath::IsFinite(*Value) ? *Value : Default;
 	}
 };
-
-/** 把模块配置列表转为显式模块图文档；保留正数 StableId，通道相同的配置共享一个控制源。 */
-FCirrovaModuleGraphDocument MakeModuleGraphFromConfigs(
-	const TArray<FCirrovaTestModuleConfig>& Configs,
-	int64 AssemblyId = 1
-);
 
 /** 物理回归夹具的测试预设配置：轮/轴/驱动布局与角色映射。 */
 struct FCirrovaTestPresetConfig
@@ -73,6 +56,47 @@ struct FCirrovaTestPresetConfig
 
 /** 按当前轮配置填充默认车轮角色声明与提供者绑定。 */
 void FillDefaultTestPresetRoles(FCirrovaTestPresetConfig& Config);
+
+/**
+ * 构造默认载具模块图：可选附加测试模块（位于图 Modules 前部，保持配置索引）、
+ * 车体/悬挂/转向节/车轮显式空间链、发动机或电动机 + 变速箱（+ 离合 + 传动轴/差速器/车轴）传动链。
+ */
+UCirrovaModuleGraph* MakeDefaultVehicleGraph(
+	UObject* Outer,
+	const TArray<FCirrovaWheelConfig>& WheelConfigs,
+	const TArray<FCirrovaAxleConfig>& Axles,
+	ECirrovaDriveLayout DriveLayout,
+	const UCirrovaVehicleComponent& Component,
+	const TArray<FCirrovaTestModuleConfig>* ExtraModules = nullptr,
+	const TArray<int64>* WheelNodeStableIds = nullptr
+);
+
+/** 仅为附加测试模块构造模块图（无默认载具模块），用于纯模块图编辑与图校验场景。 */
+UCirrovaModuleGraph* MakeModuleGraphFromConfigs(
+	const TArray<FCirrovaTestModuleConfig>& Configs
+);
+
+/** 测试预设配置 + 重建默认模块图 + 重建拓扑；返回重建是否成功。 */
+bool ApplyTestPresetWithModuleGraph(
+	UCirrovaVehicleComponent& Component,
+	const TArray<FCirrovaWheelConfig>& WheelConfigs,
+	const TArray<FCirrovaAxleConfig>& Axles,
+	ECirrovaDriveLayout DriveLayout,
+	const TArray<FCirrovaRoleDeclaration>& RoleDeclarations,
+	const TArray<FCirrovaRoleProviderBinding>& RoleProviderBindings,
+	FString* OutError = nullptr
+);
+
+/** 按测试夹具装配参数与组件字段构造默认载具定义资产（含模块图与输入契约）。 */
+UCirrovaVehicleDefinition* CreateTestVehicleDefinition(
+	UObject* Outer,
+	const TArray<FCirrovaWheelConfig>& WheelConfigs,
+	const TArray<FCirrovaAxleConfig>& Axles,
+	ECirrovaDriveLayout DriveLayout,
+	const UCirrovaVehicleComponent& Component,
+	const TArray<FCirrovaTestModuleConfig>* ExtraModules = nullptr,
+	const TArray<int64>* WheelNodeStableIds = nullptr
+);
 
 /**
  * 测试用 Cluster Union 物理根组件。
@@ -130,11 +154,11 @@ struct FCirrovaTestVehicleSetup
 	float TorqueVectoringStrength = 300.0f;
 	// 测试用 Cluster Union 物理根（复合底盘：UClusterUnionComponent 根 + 盒体子件）。
 	bool bUseClusterUnionRoot = false;
-	// 预设轮配置；为空时使用默认四轮（StableId 0..3，前两轮可转向）。
+	// 预设轮配置；为空时使用默认四轮（前两轮可转向）。
 	TArray<FCirrovaWheelConfig> WheelConfigs;
 	// 预设轴配置；为空时交由预设推导。
 	TArray<FCirrovaAxleConfig> Axles;
-	// 运行时模块图模块配置；在组件 BeginPlay 后提交。
+	// 运行时模块图模块配置；与默认载具模块图合并。
 	TArray<FCirrovaTestModuleConfig> Modules;
 	// 在预设配置写入组件前自定义测试预设配置。
 	TFunction<void(FCirrovaTestPresetConfig&)> CustomizeDefinition;
@@ -182,6 +206,9 @@ public:
 	UPrimitiveComponent* GetChassis() const;
 	bool UsesClusterUnionRoot() const { return bUseClusterUnionRoot && ClusterRoot != nullptr; }
 	UClusterUnionComponent* GetClusterUnionRoot() const { return ClusterRoot.Get(); }
+
+	// 重新构造包含指定附加模块的完整载具模块图（含默认轮/传动模块）。
+	UCirrovaModuleGraph* BuildModuleGraph(const TArray<FCirrovaTestModuleConfig>& ExtraModules) const;
 
 	// 底盘报告质量与物理体质量（kg），用于装配诊断。
 	float GetChassisMass() const;
@@ -233,6 +260,26 @@ private:
 
 	UPROPERTY(VisibleAnywhere)
 	TObjectPtr<UCirrovaVehicleComponent> Vehicle;
+
+	UPROPERTY()
+	TObjectPtr<UCirrovaVehicleDefinition> BootstrapDefinition;
+
+	UPROPERTY()
+	TArray<FCirrovaWheelConfig> FinalWheelConfigs;
+
+	UPROPERTY()
+	TArray<FCirrovaAxleConfig> FinalAxles;
+
+	UPROPERTY()
+	TArray<FCirrovaRoleDeclaration> FinalRoleDeclarations;
+
+	UPROPERTY()
+	TArray<FCirrovaRoleProviderBinding> FinalRoleProviderBindings;
+
+	UPROPERTY()
+	ECirrovaDriveLayout FinalDriveLayout = ECirrovaDriveLayout::AWD;
+
+	bool bUseBootstrapPreset = false;
 
 	UPROPERTY()
 	FVector ChassisExtentCm = FVector(200.0f, 100.0f, 50.0f);

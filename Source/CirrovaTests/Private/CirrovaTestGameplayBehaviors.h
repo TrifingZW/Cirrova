@@ -3,6 +3,8 @@
 #include "CoreMinimal.h"
 #include "CirrovaGameplayBehavior.h"
 #include "CirrovaModuleGraphDocument.h"
+#include "CirrovaBuiltInModules.h"
+#include "UObject/StrongObjectPtr.h"
 #include "CirrovaVehicleInput.h"
 #include "CirrovaTestGameplayBehaviors.generated.h"
 
@@ -481,14 +483,19 @@ public:
 			++RequestCount;
 			if (Mode == 0)
 			{
-				FCirrovaModuleGraphDocument Doc;
-				Doc.AssemblyId = 13420;
-				FCirrovaGraphModule Module;
+				UCirrovaModuleGraph* Graph = NewObject<UCirrovaModuleGraph>(GetTransientPackage());
+				UCirrovaModule* Propeller = CreateModuleInstance(Graph, UPropellerModule::StaticClass());
+				FCirrovaGraphModule& Module = Graph->Modules.AddDefaulted_GetRef();
 				Module.StableId = GraphModuleStableId;
-				Module.TypeId = FName(TEXT("Propeller"));
 				Module.LocalTransform = FTransform::Identity;
-				Doc.Modules.Add(Module);
-				bRequestResult = Context.RequestModuleGraphChange(Doc);
+				Module.Module = Propeller;
+				FString Json;
+				FString SerializeError;
+				if (SerializeModuleGraphJson(*Graph, Json, SerializeError))
+				{
+					bRequestResult = Context.RequestModuleGraphChange(Json);
+				}
+				Graph->MarkAsGarbage();
 			}
 			else if (Mode == 1)
 			{

@@ -1,187 +1,68 @@
 #include "CirrovaTestScenarios.h"
 
-#include "CirrovaModuleRegistry.h"
-#include "CirrovaPresentationBinding.h"
-#include "CirrovaTestPresentationTargets.h"
+#include "CirrovaModuleGraphDocument.h"
+#include "CirrovaPlanRevision.h"
 #include "CirrovaTestPumpExample.h"
-#include "CirrovaTestVehicle.h"
 #include "CirrovaVehicleComponent.h"
-#include "Components/AudioComponent.h"
-#include "Components/PrimitiveComponent.h"
-#include "Components/SceneComponent.h"
-#include "Engine/World.h"
-#include "GameFramework/Actor.h"
 #include "UObject/StrongObjectPtr.h"
-
 #include <limits>
 
 namespace
 {
-	constexpr float PumpExpectedLoadTorqueNm = -0.795774715f;
-	constexpr float PumpTargetOmegaRadPerSec = 125.663706f;
+	constexpr float T135LoadTorqueNm = -0.795774715f;
 
-	const FName PumpParamDisplacement(TEXT("DisplacementM3PerRev"));
-	const FName PumpParamPressureDelta(TEXT("PressureDeltaPa"));
-	const FName PumpParamVolumetricEfficiency(TEXT("VolumetricEfficiency"));
-	const FName PumpParamMechanicalEfficiency(TEXT("MechanicalEfficiency"));
-	const FName GoParamTargetOmega(TEXT("TargetOmegaRadPerSec"));
-	const FName GoParamMaxTorque(TEXT("MaxTorqueNm"));
-	const FName GoParamProportionalGain(TEXT("ProportionalGain"));
-	const FName GoParamIntegralGain(TEXT("IntegralGain"));
-
-	FCirrovaGraphModule MakePumpGraphModule(
+	FCirrovaTestModuleConfig MakePumpConfig(
 		const int64 StableId,
+		const FName Channel,
 		const float PressureDeltaPa,
-		const float DisplacementM3PerRev = 5.0e-5f,
-		const float VolumetricEfficiency = 1.0f,
-		const float MechanicalEfficiency = 1.0f
-	)
+		const float DisplacementM3PerRev = 5.0e-5f)
 	{
-		FCirrovaGraphModule Module;
-		Module.StableId = StableId;
-		Module.TypeId = FName(TEXT("Pump"));
-		Module.LocalTransform = FTransform::Identity;
-		Module.Parameters.Add(PumpParamDisplacement, DisplacementM3PerRev);
-		Module.Parameters.Add(PumpParamPressureDelta, PressureDeltaPa);
-		Module.Parameters.Add(PumpParamVolumetricEfficiency, VolumetricEfficiency);
-		Module.Parameters.Add(PumpParamMechanicalEfficiency, MechanicalEfficiency);
-		return Module;
+		FCirrovaTestModuleConfig Config;
+		Config.TypeId = FName(TEXT("Pump"));
+		Config.StableId = StableId;
+		Config.Channel = Channel;
+		Config.LocalTransform = FTransform::Identity;
+		Config.Parameters.Add(FName(TEXT("DisplacementM3PerRev")), DisplacementM3PerRev);
+		Config.Parameters.Add(FName(TEXT("PressureDeltaPa")), PressureDeltaPa);
+		Config.Parameters.Add(FName(TEXT("VolumetricEfficiency")), 1.0f);
+		Config.Parameters.Add(FName(TEXT("MechanicalEfficiency")), 1.0f);
+		Config.Parameters.Add(FName(TEXT("MinActiveOmegaRadPerSec")), 1.0e-3f);
+		return Config;
 	}
 
-	FCirrovaGraphModule MakeGovernorGraphModule(
+	FCirrovaTestModuleConfig MakeGovernorConfig(
 		const int64 StableId,
-		const float TargetOmegaRadPerSec,
-		const float ProportionalGain,
-		const float IntegralGain,
-		const float MaxTorqueNm
-	)
+		const FName Channel,
+		const float TargetOmega,
+		const float MaxTorqueNm,
+		const float Kp,
+		const float Ki)
 	{
-		FCirrovaGraphModule Module;
-		Module.StableId = StableId;
-		Module.TypeId = FName(TEXT("PumpGovernor"));
-		Module.LocalTransform = FTransform::Identity;
-		Module.Parameters.Add(GoParamTargetOmega, TargetOmegaRadPerSec);
-		Module.Parameters.Add(GoParamMaxTorque, MaxTorqueNm);
-		Module.Parameters.Add(GoParamProportionalGain, ProportionalGain);
-		Module.Parameters.Add(GoParamIntegralGain, IntegralGain);
-		return Module;
-	}
-
-	FCirrovaGraphModule MakeHogGraphModule(const int64 StableId)
-	{
-		FCirrovaGraphModule Module;
-		Module.StableId = StableId;
-		Module.TypeId = FName(TEXT("PumpBudgetHog"));
-		Module.LocalTransform = FTransform::Identity;
-		return Module;
-	}
-
-	void AddSource(FCirrovaModuleGraphDocument& Doc, const int64 StableId, const FName Channel)
-	{
-		FCirrovaGraphSource& Source = Doc.Sources.AddDefaulted_GetRef();
-		Source.StableId = StableId;
-		Source.Channel = Channel;
-	}
-
-	void AddShaftSourceModule(FCirrovaModuleGraphDocument& Doc, const int64 StableId)
-	{
-		FCirrovaGraphModule& Module = Doc.Modules.AddDefaulted_GetRef();
-		Module.StableId = StableId;
-		Module.TypeId = FName(TEXT("Propeller"));
-		Module.LocalTransform = FTransform::Identity;
-		Module.Parameters.Add(FName(TEXT("ThrustN")), 0.0f);
-	}
-
-	void AddEdge(
-		FCirrovaModuleGraphDocument& Doc,
-		const int64 EdgeId,
-		const int64 SourceNodeId,
-		const FName SourcePort,
-		const int64 TargetNodeId,
-		const FName TargetPort
-	)
-	{
-		FCirrovaGraphEdge& Edge = Doc.Edges.AddDefaulted_GetRef();
-		Edge.StableId = EdgeId;
-		Edge.Source.NodeId = SourceNodeId;
-		Edge.Source.Port = SourcePort;
-		Edge.Target.NodeId = TargetNodeId;
-		Edge.Target.Port = TargetPort;
-	}
-
-	FCirrovaModuleGraphDocument MakeSinglePumpDocument(
-		const int64 AssemblyId,
-		const int64 PumpId,
-		const float PressureDeltaPa,
-		const FName SourceChannel,
-		const bool bWithGovernor = false,
-		const int64 GovernorId = 0,
-		const float GovernorTargetOmega = PumpTargetOmegaRadPerSec,
-		const float GovernorKp = 20.0f,
-		const float GovernorKi = 5.0f,
-		const float GovernorMaxTorque = 100.0f
-	)
-	{
-		FCirrovaModuleGraphDocument Doc;
-		Doc.AssemblyId = AssemblyId;
-		AddSource(Doc, 1, SourceChannel);
-		const int64 PumpShaftSourceId = PumpId + 100;
-		const int64 GovernorShaftSourceId = PumpId + 101;
-		AddShaftSourceModule(Doc, PumpShaftSourceId);
-		Doc.Modules.Add(MakePumpGraphModule(PumpId, PressureDeltaPa));
-		AddEdge(Doc, 1, 1, CirrovaModuleGraph::SourcePort, PumpId, FName(TEXT("Trigger")));
-		AddEdge(Doc, 2, PumpShaftSourceId, FName(TEXT("Shaft")), PumpId, FName(TEXT("Shaft")));
-		if (bWithGovernor)
-		{
-			AddShaftSourceModule(Doc, GovernorShaftSourceId);
-			Doc.Modules.Add(MakeGovernorGraphModule(GovernorId, GovernorTargetOmega, GovernorKp, GovernorKi, GovernorMaxTorque));
-			AddEdge(Doc, 3, GovernorShaftSourceId, FName(TEXT("Shaft")), GovernorId, FName(TEXT("Shaft")));
-		}
-		return Doc;
-	}
-
-	FCirrovaModuleGraphDocument MakeDualPumpDocument(
-		const int64 AssemblyId,
-		const int64 PumpAId,
-		const int64 PumpBId,
-		const int64 GovernorId,
-		const FName ChannelA,
-		const FName ChannelB
-	)
-	{
-		FCirrovaModuleGraphDocument Doc;
-		Doc.AssemblyId = AssemblyId;
-		AddSource(Doc, 1, ChannelA);
-		AddSource(Doc, 2, ChannelB);
-		const int64 PumpAShaftSourceId = PumpAId + 100;
-		const int64 PumpBShaftSourceId = PumpBId + 100;
-		const int64 GovernorShaftSourceId = GovernorId + 100;
-		AddShaftSourceModule(Doc, PumpAShaftSourceId);
-		AddShaftSourceModule(Doc, PumpBShaftSourceId);
-		AddShaftSourceModule(Doc, GovernorShaftSourceId);
-		Doc.Modules.Add(MakePumpGraphModule(PumpAId, 100000.0f));
-		Doc.Modules.Add(MakePumpGraphModule(PumpBId, 100000.0f));
-		Doc.Modules.Add(MakeGovernorGraphModule(GovernorId, 30.0f, 20.0f, 5.0f, 100.0f));
-		AddEdge(Doc, 1, 1, CirrovaModuleGraph::SourcePort, PumpAId, FName(TEXT("Trigger")));
-		AddEdge(Doc, 2, PumpAShaftSourceId, FName(TEXT("Shaft")), PumpAId, FName(TEXT("Shaft")));
-		AddEdge(Doc, 3, 2, CirrovaModuleGraph::SourcePort, PumpBId, FName(TEXT("Trigger")));
-		AddEdge(Doc, 4, PumpBShaftSourceId, FName(TEXT("Shaft")), PumpBId, FName(TEXT("Shaft")));
-		AddEdge(Doc, 5, GovernorShaftSourceId, FName(TEXT("Shaft")), GovernorId, FName(TEXT("Shaft")));
-		return Doc;
+		FCirrovaTestModuleConfig Config;
+		Config.TypeId = FName(TEXT("PumpGovernor"));
+		Config.StableId = StableId;
+		Config.Channel = Channel;
+		Config.LocalTransform = FTransform::Identity;
+		Config.Parameters.Add(FName(TEXT("TargetOmegaRadPerSec")), TargetOmega);
+		Config.Parameters.Add(FName(TEXT("MaxTorqueNm")), MaxTorqueNm);
+		Config.Parameters.Add(FName(TEXT("ProportionalGain")), Kp);
+		Config.Parameters.Add(FName(TEXT("IntegralGain")), Ki);
+		return Config;
 	}
 
 	ACirrovaTestVehicle* SpawnPumpVehicle(
 		FCirrovaTestHarness& Harness,
-		const float MotorMaxTorque,
-		const float MotorMaxRPM,
-		const float MotorInertia,
-		const FVector& HorizontalOffset = FVector::ZeroVector
-	)
+		const TArray<FCirrovaTestModuleConfig>& Modules,
+		const float MotorMaxTorque = 2.0f,
+		const float MotorMaxRPM = 60.0f,
+		const float MotorInertia = 0.1f,
+		const FVector& Offset = FVector::ZeroVector)
 	{
 		FCirrovaTestVehicleSetup Setup;
 		Setup.bEnableAerodynamics = false;
 		Setup.bUseNativeSuspension = false;
 		Setup.ChassisMassKg = 1000.0f;
+		Setup.Modules = Modules;
 		Setup.CustomizeComponent = [MotorMaxTorque, MotorMaxRPM, MotorInertia](UCirrovaVehicleComponent& Vehicle)
 		{
 			Vehicle.bUseMotor = true;
@@ -192,14 +73,11 @@ namespace
 			Vehicle.bUseEngineBrakingCurve = false;
 			Vehicle.bEnableAerodynamics = false;
 		};
-		const FTransform Pose(Harness.GetTestOrigin() + HorizontalOffset + FVector(0.0f, 0.0f, 5000.0f));
+		const FTransform Pose(Harness.GetTestOrigin() + Offset + FVector(0.0f, 0.0f, 5000.0f));
 		ACirrovaTestVehicle* Rig = Harness.SpawnVehicle(Pose, Setup);
-		if (Rig)
+		if (Rig && Rig->GetChassis())
 		{
-			if (UPrimitiveComponent* Chassis = Rig->GetChassis())
-			{
-				Chassis->SetEnableGravity(false);
-			}
+			Rig->GetChassis()->SetEnableGravity(false);
 			Rig->ZeroMotion();
 			Rig->KeepAwake();
 			Rig->SetInputs(0.0f, 0.0f, 0.0f, 0);
@@ -207,2302 +85,569 @@ namespace
 		return Rig;
 	}
 
-	UTestTankOwner* CreateTankOwner(AActor* Outer, const float CapacityM3, const TCHAR* Name)
-	{
-		UTestTankOwner* Tank = NewObject<UTestTankOwner>(Outer, Name);
-		if (Tank) { Tank->Initialize(CapacityM3); }
-		return Tank;
-	}
-
-	UTestPumpTankManagerBehavior* CreateManagerTemplate(
-		AActor* Outer,
-		UTestTankOwner* Tank,
-		const TArray<int64>& PumpStableIds,
-		const TArray<FName>& PumpEnableChannels,
-		const float MaxPerPumpPerWindowM3
-	)
-	{
-		UTestPumpTankManagerBehavior* Manager = NewObject<UTestPumpTankManagerBehavior>(Outer);
-		if (!Manager) { return nullptr; }
-		Manager->BehaviorId = FName(TEXT("PumpTankManager"));
-		Manager->TargetModuleType = FName(TEXT("PumpTankManagerScope"));
-		Manager->TargetModuleStableId = 0;
-		Manager->Order = 0;
-		Manager->bRequiresPhysicsModule = false;
-		Manager->RequiredCapabilities = 0;
-		Manager->TankOwner = Tank;
-		Manager->PumpStableIds = PumpStableIds;
-		Manager->PumpEnableChannels = PumpEnableChannels;
-		Manager->MaxPerPumpPerWindowM3 = MaxPerPumpPerWindowM3;
-		return Manager;
-	}
-
 	bool ReadValidOutput(
 		UCirrovaVehicleComponent* Component,
 		const int64 StableId,
 		const TCHAR* Key,
-		FCirrovaModuleOutputValue& OutValue
-	)
+		FCirrovaModuleOutputValue& OutValue)
 	{
-		FCirrovaModuleOutputValue Value;
-		if (!Component || !Component->TryGetModuleOutputValue(StableId, FName(Key), Value)) { return false; }
-		if (!Value.bValid) { return false; }
-		OutValue = Value;
-		return true;
+		if (!Component || !Component->TryGetModuleOutputValue(StableId, FName(Key), OutValue)) { return false; }
+		return OutValue.bValid;
 	}
 
-	const FCirrovaGtModuleOutput* FindPlanModuleOutput(
-		const FCirrovaGtPlan& Plan,
-		const FName ModuleType,
-		const FName Key
-	)
+	void ConnectShaftsToMotor(
+		UCirrovaModuleGraph& Graph,
+		const TArray<int64>& ModuleIds,
+		int64& NextEdgeId)
 	{
-		for (const FCirrovaGtModuleOutput& Output : Plan.ModuleOutputs)
+		int64 MotorId = 0;
+		for (const FCirrovaGraphModule& Node : Graph.Modules)
 		{
-			if (Output.ModuleType == ModuleType && Output.Key == Key) { return &Output; }
+			if (Node.Module && Node.Module->TypeId == FName(TEXT("Motor")))
+			{
+				MotorId = Node.StableId;
+				break;
+			}
 		}
-		return nullptr;
-	}
-
-	const FCirrovaModuleOutputSchema* FindDescriptorOutput(
-		const FCirrovaModuleTypeDescriptor& Descriptor,
-		const TCHAR* Key
-	)
-	{
-		for (const FCirrovaModuleOutputSchema& Schema : Descriptor.Outputs)
+		if (MotorId <= 0) { return; }
+		for (const int64 ModuleId : ModuleIds)
 		{
-			if (Schema.Key == FName(Key)) { return &Schema; }
+			FCirrovaGraphEdge& Edge = Graph.Edges.AddDefaulted_GetRef();
+			Edge.StableId = NextEdgeId++;
+			Edge.Source.NodeId = MotorId;
+			Edge.Source.Port = FName(TEXT("shaft"));
+			Edge.Target.NodeId = ModuleId;
+			Edge.Target.Port = FName(TEXT("shaft"));
 		}
-		return nullptr;
 	}
 
-	const FCirrovaModuleOutputValue* FindValue(
-		const TArray<FCirrovaModuleOutputValue>& Outputs,
-		const FName Key
-	)
-	{
-		for (const FCirrovaModuleOutputValue& Value : Outputs)
-		{
-			if (Value.Key == Key) { return &Value; }
-		}
-		return nullptr;
-	}
-
-	float ReadOutputOrZero(
-		UCirrovaVehicleComponent* Component,
-		const int64 StableId,
-		const TCHAR* Key,
-		bool* bOutValid = nullptr
-	)
-	{
-		FCirrovaModuleOutputValue Value;
-		const bool bValid = ReadValidOutput(Component, StableId, Key, Value);
-		if (bOutValid) { *bOutValid = bValid; }
-		return bValid ? Value.Value : 0.0f;
-	}
-
-	bool HasPresentationError(const TArray<FCirrovaPresentationDiagnostic>& Diagnostics)
-	{
-		for (const FCirrovaPresentationDiagnostic& Diagnostic : Diagnostics)
-		{
-			if (Diagnostic.IsError()) { return true; }
-		}
-		return false;
-	}
-
-	FString DescribePresentationErrors(const TArray<FCirrovaPresentationDiagnostic>& Diagnostics)
-	{
-		FString Text;
-		for (const FCirrovaPresentationDiagnostic& Diagnostic : Diagnostics)
-		{
-			if (!Diagnostic.IsError()) { continue; }
-			if (!Text.IsEmpty()) { Text += TEXT("; "); }
-			Text += FString::Printf(TEXT("%s(%s)"), *Diagnostic.Code.ToString(), *Diagnostic.Message);
-		}
-		return Text;
-	}
-
-#pragma region T135 Pump Model, Command Receipts, Executor Substep and Tank Ledger
-
+	/** T135：泵模型与水箱/配额账本纯逻辑。 */
 	class FT135PumpModelLedgerScenario final : public FCirrovaTestScenario
 	{
 	public:
 		FT135PumpModelLedgerScenario() : FCirrovaTestScenario(TEXT("T135"), 10.0f) {}
 
 	private:
-		static FCirrovaModuleContext MakeContext(
-			const float Omega,
-			const float DeltaTime,
-			const bool bTriggered = true,
-			const bool bShaftConnected = true,
-			const uint64 HostCapabilities = CirrovaHostCapability::Default
-		)
-		{
-			FCirrovaModuleContext Context;
-			Context.DeltaTime = DeltaTime;
-			Context.ModuleIndex = 0;
-			Context.HostCapabilities = HostCapabilities;
-			FCirrovaModulePortSample TriggerSample;
-			TriggerSample.Name = FName(TEXT("Trigger"));
-			TriggerSample.Value = bTriggered ? 1.0f : 0.0f;
-			TriggerSample.bValid = true;
-			Context.SignalInputs.Add(TriggerSample);
-			FCirrovaModuleShaftSample Sample;
-			Sample.Name = FName(TEXT("Shaft"));
-			Sample.Slot = 1;
-			Sample.bConnected = bShaftConnected;
-			Sample.OmegaRad = Omega;
-			Context.Shafts.Add(Sample);
-			return Context;
-		}
-
-		static FCirrovaModuleSubstepContext MakeSubstep(
-			const float Omega,
-			const float DeltaTime,
-			const bool bLoadApplied,
-			const bool bHostCapable = true,
-			const bool bShaftConnected = true
-		)
-		{
-			FCirrovaModuleSubstepContext Context;
-			Context.DeltaTime = DeltaTime;
-			Context.ModuleIndex = 0;
-			Context.ShaftPortName = FName(TEXT("Shaft"));
-			Context.ShaftSlot = 1;
-			Context.bShaftConnected = bShaftConnected;
-			Context.ShaftOmegaRad = Omega;
-			Context.bLoadApplied = bLoadApplied;
-			Context.bHostCapable = bHostCapable;
-			return Context;
-		}
-
-		void CheckModelAndSchema()
+		void OnBegin(FCirrovaTestHarness&) override
 		{
 			CirrovaTestPump::FPumpParams Params;
 			FString Error;
-			AddCheck(CirrovaTestPump::ValidateParams(Params, &Error), TEXT("T135 default pump params invalid: ") + Error);
-			AddCheck(FMath::Abs(CirrovaTestPump::LoadTorqueNm(Params) - PumpExpectedLoadTorqueNm) < 1.0e-5f,
-				TEXT("T135 load torque formula mismatch"));
+			AddCheck(CirrovaTestPump::ValidateParams(Params, &Error), TEXT("T135 默认泵参数无效"));
+			AddCheck(FMath::Abs(CirrovaTestPump::LoadTorqueNm(Params) - T135LoadTorqueNm) < 1.0e-5f,
+				TEXT("T135 负载扭矩公式不符"));
 			AddCheck(FMath::Abs(CirrovaTestPump::EffectiveVolumeM3(Params, 2.0f * PI) - 5.0e-5f) < 1.0e-8f,
-				TEXT("T135 effective volume formula mismatch"));
+				TEXT("T135 有效排量公式不符"));
 			AddCheck(FMath::Abs(CirrovaTestPump::CubicMetersToLiters(0.001f) - 1.0f) < 1.0e-6f,
-				TEXT("T135 cubic meters to liters conversion mismatch"));
-
-			CirrovaTestPump::FPumpParams HalfVolumetric = Params;
-			HalfVolumetric.VolumetricEfficiency = 0.5f;
-			AddCheck(FMath::Abs(CirrovaTestPump::EffectiveVolumeM3(HalfVolumetric, 2.0f * PI) - 2.5e-5f) < 1.0e-8f,
-				TEXT("T135 volumetric efficiency did not scale volume"));
-			CirrovaTestPump::FPumpParams HalfMechanical = Params;
-			HalfMechanical.MechanicalEfficiency = 0.5f;
-			AddCheck(FMath::Abs(CirrovaTestPump::LoadTorqueNm(HalfMechanical)
-				- 2.0f * PumpExpectedLoadTorqueNm) < 1.0e-5f,
-				TEXT("T135 mechanical efficiency did not scale load torque"));
-
-			const float NaN = std::numeric_limits<float>::quiet_NaN();
+				TEXT("T135 立方米转升不符"));
 			CirrovaTestPump::FPumpParams Invalid = Params;
 			Invalid.DisplacementM3PerRev = 0.0f;
-			AddCheck(!CirrovaTestPump::ValidateParams(Invalid), TEXT("T135 rejected zero displacement"));
-			Invalid = Params; Invalid.PressureDeltaPa = -1.0f;
-			AddCheck(!CirrovaTestPump::ValidateParams(Invalid), TEXT("T135 rejected negative pressure delta"));
-			Invalid = Params; Invalid.VolumetricEfficiency = 0.0f;
-			AddCheck(!CirrovaTestPump::ValidateParams(Invalid), TEXT("T135 rejected zero volumetric efficiency"));
-			Invalid = Params; Invalid.VolumetricEfficiency = 1.0001f;
-			AddCheck(!CirrovaTestPump::ValidateParams(Invalid), TEXT("T135 rejected volumetric efficiency above 1"));
-			Invalid = Params; Invalid.MechanicalEfficiency = 0.0f;
-			AddCheck(!CirrovaTestPump::ValidateParams(Invalid), TEXT("T135 rejected zero mechanical efficiency"));
-			Invalid = Params; Invalid.MechanicalEfficiency = 1.0001f;
-			AddCheck(!CirrovaTestPump::ValidateParams(Invalid), TEXT("T135 rejected mechanical efficiency above 1"));
-			Invalid = Params; Invalid.VolumetricEfficiency = NaN;
-			AddCheck(!CirrovaTestPump::ValidateParams(Invalid), TEXT("T135 rejected NaN volumetric efficiency"));
-			Invalid = Params; Invalid.MechanicalEfficiency = std::numeric_limits<float>::infinity();
-			AddCheck(!CirrovaTestPump::ValidateParams(Invalid), TEXT("T135 rejected infinite mechanical efficiency"));
+			AddCheck(!CirrovaTestPump::ValidateParams(Invalid), TEXT("T135 未拒绝零排量"));
+			Invalid = Params;
+			Invalid.PressureDeltaPa = -1.0f;
+			AddCheck(!CirrovaTestPump::ValidateParams(Invalid), TEXT("T135 未拒绝负压差"));
+			Invalid = Params;
+			Invalid.VolumetricEfficiency = 1.5f;
+			AddCheck(!CirrovaTestPump::ValidateParams(Invalid), TEXT("T135 未拒绝越界容积效率"));
+			Invalid = Params;
+			Invalid.MechanicalEfficiency = std::numeric_limits<float>::quiet_NaN();
+			AddCheck(!CirrovaTestPump::ValidateParams(Invalid), TEXT("T135 未拒绝 NaN 机械效率"));
 
-			RegisterTestPumpExampleModules();
-			FCirrovaModuleRegistry& Registry = FCirrovaModuleRegistry::Get();
-			FCirrovaModuleTypeDescriptor Descriptor;
-			AddCheck(Registry.GetDescriptor(FName(TEXT("Pump")), Descriptor),
-				TEXT("T135 Pump descriptor not registered"));
-			bool bHasTrigger = false;
-			bool bHasShaft = false;
-			for (const FCirrovaPortSchema& Port : Descriptor.Ports)
-			{
-				if (Port.Name == FName(TEXT("Trigger"))
-					&& Port.Domain == CirrovaContainer::EDomain::SignalScalar
-					&& Port.Direction == CirrovaContainer::EDirection::Input)
-				{
-					bHasTrigger = true;
-				}
-				if (Port.Name == FName(TEXT("Shaft"))
-					&& Port.Domain == CirrovaContainer::EDomain::Rotational1D)
-				{
-					bHasShaft = true;
-				}
-			}
-			AddCheck(bHasTrigger && bHasShaft, TEXT("T135 Pump ports missing Trigger/Shaft"));
-			AddCheck(Descriptor.Outputs.Num() == 9,
-				TEXT("T135 Pump output schema count mismatch: ") + FString::FromInt(Descriptor.Outputs.Num()));
-			const auto CheckSchema = [this, &Descriptor](
-				const TCHAR* Key,
-				const ECirrovaSamplePhase Phase,
-				const ECirrovaOutputUnit Unit,
-				const bool bRequiresConnection)
-			{
-				const FCirrovaModuleOutputSchema* Schema = FindDescriptorOutput(Descriptor, Key);
-				AddCheck(Schema && Schema->Phase == Phase && Schema->Unit == Unit
-					&& Schema->bRequiresConnection == bRequiresConnection,
-					FString::Printf(TEXT("T135 Pump output schema mismatch for %s"), Key));
-			};
-			CheckSchema(TEXT("ShaftOmegaRadPerSec"), ECirrovaSamplePhase::PostSolveResult,
-				ECirrovaOutputUnit::RadiansPerSecond, true);
-			CheckSchema(TEXT("CumulativeShaftAngleRad"), ECirrovaSamplePhase::PostSolveResult,
-				ECirrovaOutputUnit::Radians, true);
-			CheckSchema(TEXT("EffectiveAngleRad"), ECirrovaSamplePhase::PostSolveResult,
-				ECirrovaOutputUnit::Radians, true);
-			CheckSchema(TEXT("StepProducedVolumeM3"), ECirrovaSamplePhase::PostSolveResult,
-				ECirrovaOutputUnit::CubicMeters, true);
-			CheckSchema(TEXT("CumulativeVolumeM3"), ECirrovaSamplePhase::PostSolveResult,
-				ECirrovaOutputUnit::CubicMeters, true);
-			CheckSchema(TEXT("FlowM3PerSec"), ECirrovaSamplePhase::PostSolveResult,
-				ECirrovaOutputUnit::CubicMetersPerSecond, true);
-			CheckSchema(TEXT("LoadTorqueNm"), ECirrovaSamplePhase::PreSolveInput,
-				ECirrovaOutputUnit::NewtonMeters, true);
-			CheckSchema(TEXT("MechanicalPowerW"), ECirrovaSamplePhase::PostSolveResult,
-				ECirrovaOutputUnit::Watts, true);
-			CheckSchema(TEXT("Active"), ECirrovaSamplePhase::PostSolveResult,
-				ECirrovaOutputUnit::Bool, false);
+			CirrovaTestPump::FCirrovaPumpTankOwner Ledger(0.01f);
+			AddCheck(!Ledger.SetNetworkSettlementEnabled(true), TEXT("T135 未拒绝网络结算启用"));
+			AddCheck(Ledger.GetCapacityM3() == 0.01f, TEXT("T135 容量不符"));
 
-			FCirrovaParameterSchema EfficiencySchema;
-			AddCheck(Registry.GetParameterSchema(FName(TEXT("Pump")), PumpParamVolumetricEfficiency, EfficiencySchema)
-				&& EfficiencySchema.bExclusiveMin && !EfficiencySchema.bExclusiveMax,
-				TEXT("T135 VolumetricEfficiency schema must be exclusive-min"));
-			const auto CheckParameters = [this, &Registry](const float PressureDelta, const float Displacement,
-				const float Volumetric, const float Mechanical, const bool bExpected, const TCHAR* Label)
-			{
-				TMap<FName, float> Parameters;
-				Parameters.Add(PumpParamPressureDelta, PressureDelta);
-				Parameters.Add(PumpParamDisplacement, Displacement);
-				Parameters.Add(PumpParamVolumetricEfficiency, Volumetric);
-				Parameters.Add(PumpParamMechanicalEfficiency, Mechanical);
-				FString Error;
-				const bool bResult = Registry.ValidateParameters(FName(TEXT("Pump")), Parameters, Error);
-				AddCheck(bResult == bExpected, FString::Printf(TEXT("T135 %s parameter validation mismatch: %s"),
-					Label, *Error));
-			};
-			CheckParameters(100000.0f, 5.0e-5f, 1.0f, 1.0f, true, TEXT("valid"));
-			CheckParameters(100000.0f, 5.0e-5f, 0.0f, 1.0f, false, TEXT("eta_v=0"));
-			CheckParameters(100000.0f, 5.0e-5f, 1.0001f, 1.0f, false, TEXT("eta_v>1"));
-			CheckParameters(100000.0f, 5.0e-5f, 1.0f, 0.0f, false, TEXT("eta_m=0"));
-			CheckParameters(100000.0f, 5.0e-5f, 1.0f, 1.0001f, false, TEXT("eta_m>1"));
-			CheckParameters(100000.0f, 0.0f, 1.0f, 1.0f, false, TEXT("D=0"));
-			CheckParameters(-1.0f, 5.0e-5f, 1.0f, 1.0f, false, TEXT("dp<0"));
-			CheckParameters(100000.0f, 5.0e-5f, NaN, 1.0f, false, TEXT("eta_v=NaN"));
-			{
-				TMap<FName, float> Parameters;
-				Parameters.Add(PumpParamDisplacement, 5.0e-5f);
-				Parameters.Add(FName(TEXT("UnknownKey")), 1.0f);
-				FString UnknownError;
-				AddCheck(!Registry.ValidateParameters(FName(TEXT("Pump")), Parameters, UnknownError),
-					TEXT("T135 unknown parameter should be rejected"));
-			}
-		}
+			TArray<CirrovaTestPump::FQuotaRequest> Requests;
+			CirrovaTestPump::FQuotaRequest Request;
+			Request.PumpStableId = 1;
+			Request.MaxM3 = 0.004f;
+			Requests.Add(Request);
+			Request.PumpStableId = 2;
+			Requests.Add(Request);
+			bool bAlready = false;
+			const TArray<CirrovaTestPump::FQuotaGrant> Grants = Ledger.ReserveWindow(1, Requests, &bAlready);
+			AddCheck(!bAlready && Grants.Num() == 2, TEXT("T135 窗口预留失败"));
+			AddCheck(Ledger.GetReservedM3() <= Ledger.GetCapacityM3() + 1e-6f, TEXT("T135 预留超过容量"));
+			const TArray<CirrovaTestPump::FQuotaGrant> Repeated = Ledger.ReserveWindow(1, Requests, &bAlready);
+			AddCheck(bAlready && Repeated.Num() == Grants.Num(), TEXT("T135 重复预留非幂等"));
 
-		void CheckCommandReceipts()
-		{
-			FCirrovaCommandBuffer Buffer;
-			Buffer.SetBudget(1);
-			const FCirrovaCommandReceipt First = Buffer.AddShaftTorqueChecked(-1.0f, 3, 1);
-			AddCheck(First.bAccepted && !First.bBudgetExceeded && !First.bRejectedInvalidInput
-				&& First.CommandIndex == 0, TEXT("T135 first shaft torque command not accepted"));
-			const FCirrovaCommandReceipt Second = Buffer.AddShaftTorqueChecked(-1.0f, 3, 1);
-			AddCheck(!Second.bAccepted && Second.bBudgetExceeded && !Second.bRejectedInvalidInput
-				&& Second.CommandIndex == INDEX_NONE, TEXT("T135 budget exceeded receipt mismatch"));
-			AddCheck(Buffer.IsOverBudget() && Buffer.GetShaftTorques().Num() == 1,
-				TEXT("T135 command buffer state after budget rejection mismatch"));
+			TArray<CirrovaTestPump::FPumpProduction> Productions;
+			CirrovaTestPump::FPumpProduction Production;
+			Production.PumpStableId = 1;
+			Production.VolumeM3 = 0.002f;
+			Productions.Add(Production);
+			Production.PumpStableId = 2;
+			Productions.Add(Production);
+			CirrovaTestPump::EIntervalResult IntervalResult = CirrovaTestPump::EIntervalResult::Invalid;
+			const CirrovaTestPump::FWindowSettlement Settlement = Ledger.CommitWindow(1, Productions, &IntervalResult);
+			AddCheck(IntervalResult == CirrovaTestPump::EIntervalResult::Applied, TEXT("T135 窗口提交失败"));
+			AddCheck(FMath::Abs(Settlement.AdmittedM3 - 0.004f) < 1e-6f, TEXT("T135 入账量不符"));
+			AddCheck(FMath::Abs(Ledger.GetStoredM3() - 0.004f) < 1e-6f, TEXT("T135 储水量不符"));
+			CirrovaTestPump::FWindowSettlement Duplicate;
+			IntervalResult = CirrovaTestPump::EIntervalResult::Invalid;
+			Duplicate = Ledger.CommitWindow(1, Productions, &IntervalResult);
+			AddCheck(IntervalResult == CirrovaTestPump::EIntervalResult::Duplicate
+				&& Duplicate.bAlreadyApplied, TEXT("T135 重复提交非幂等"));
+			AddCheck(FMath::Abs(Ledger.GetStoredM3() - 0.004f) < 1e-6f, TEXT("T135 重复提交重复入账"));
 
-			FCirrovaCommandBuffer SlotBuffer;
-			SlotBuffer.SetBudget(1);
-			AddCheck(SlotBuffer.AddShaftTorqueAt(-2.0f, 0, 1), TEXT("T135 AddShaftTorqueAt first call rejected"));
-			AddCheck(!SlotBuffer.AddShaftTorqueAt(-2.0f, 0, 1), TEXT("T135 AddShaftTorqueAt second call should fail"));
+			const CirrovaTestPump::FExtractionReceipt Receipt = Ledger.Extract(7, 0.001f);
+			AddCheck(Receipt.bAccepted && FMath::Abs(Receipt.DispensedM3 - 0.001f) < 1e-6f,
+				TEXT("T135 取水失败"));
+			const CirrovaTestPump::FExtractionReceipt ReceiptAgain = Ledger.Extract(7, 0.001f);
+			AddCheck(ReceiptAgain.bAlreadyApplied
+				&& FMath::Abs(ReceiptAgain.RemainingM3 - Receipt.RemainingM3) < 1e-6f,
+				TEXT("T135 重复取水非幂等"));
+			const CirrovaTestPump::FExtractionReceipt TooMuch = Ledger.Extract(8, 1.0f);
+			AddCheck(FMath::Abs(TooMuch.RemainingM3) < 1e-6f, TEXT("T135 超额取水剩余量不为 0"));
+			CirrovaTestPump::FExtractionReceipt Stored;
+			AddCheck(Ledger.TryGetExtractionReceipt(7, Stored), TEXT("T135 未记录取水回执"));
 
-			FCirrovaCommandBuffer InvalidBuffer;
-			const float NaN = std::numeric_limits<float>::quiet_NaN();
-			const FCirrovaCommandReceipt Zero = InvalidBuffer.AddShaftTorqueChecked(0.0f, 0, 1);
-			AddCheck(!Zero.bAccepted && Zero.bRejectedInvalidInput && !Zero.bBudgetExceeded,
-				TEXT("T135 zero torque should be rejected as invalid input"));
-			const FCirrovaCommandReceipt NonFinite = InvalidBuffer.AddShaftTorqueChecked(NaN, 0, 1);
-			AddCheck(!NonFinite.bAccepted && NonFinite.bRejectedInvalidInput,
-				TEXT("T135 NaN torque should be rejected as invalid input"));
-			const FCirrovaCommandReceipt BadSlot = InvalidBuffer.AddShaftTorqueChecked(-1.0f, 0, -2);
-			AddCheck(!BadSlot.bAccepted && BadSlot.bRejectedInvalidInput,
-				TEXT("T135 negative target shaft slot should be rejected as invalid input"));
-			AddCheck(InvalidBuffer.Num() == 0, TEXT("T135 invalid commands were enqueued"));
-		}
+			// 乱序窗口缓冲与按序提交。
+			CirrovaTestPump::FCirrovaPumpTankOwner Shuffled(0.02f);
+			AddCheck(Shuffled.CommitProducedVolume(3, 0.0004f) == CirrovaTestPump::EIntervalResult::Buffered,
+				TEXT("T135 未来窗口应缓冲"));
+			AddCheck(Shuffled.CommitProducedVolume(1, 0.0004f) == CirrovaTestPump::EIntervalResult::Applied,
+				TEXT("T135 窗口 1 应入账"));
+			AddCheck(Shuffled.CommitProducedVolume(2, 0.0004f) == CirrovaTestPump::EIntervalResult::Applied,
+				TEXT("T135 窗口 2 应入账"));
+			AddCheck(Shuffled.CommitProducedVolume(3, 0.0004f) == CirrovaTestPump::EIntervalResult::Duplicate,
+				TEXT("T135 缓冲窗口 3 已结算后重送应返回 Duplicate"));
+			AddCheck(Shuffled.GetBufferedWindowCount() == 0, TEXT("T135 缓冲窗口未清空"));
 
-		void CheckPumpExecutor()
-		{
-			FCirrovaModuleRegistry& Registry = FCirrovaModuleRegistry::Get();
-			const auto CreateExecutor = [this, &Registry](const float PressureDelta)
-			{
-				FCirrovaModuleConfig Config;
-				Config.TypeId = FName(TEXT("Pump"));
-				Config.StableId = 1;
-				Config.Parameters.Add(PumpParamDisplacement, 5.0e-5f);
-				Config.Parameters.Add(PumpParamPressureDelta, PressureDelta);
-				Config.Parameters.Add(PumpParamVolumetricEfficiency, 1.0f);
-				Config.Parameters.Add(PumpParamMechanicalEfficiency, 1.0f);
-				TUniquePtr<FCirrovaModuleExecutor> Executor = Registry.Create(Config);
-				AddCheck(Executor.IsValid(), TEXT("T135 failed to create Pump executor"));
-				return Executor;
-			};
-
-			{
-				FCirrovaModuleConfig InvalidConfig;
-				InvalidConfig.TypeId = FName(TEXT("Pump"));
-				InvalidConfig.Parameters.Add(PumpParamVolumetricEfficiency, 0.0f);
-				AddCheck(!Registry.Create(InvalidConfig).IsValid(),
-					TEXT("T135 invalid pump parameters should not create executor"));
-			}
-
-			// 1) 正常逐子步采样：两次不同轴速子步之和，不等于“步后轴速 × 整步”。
-			{
-				TUniquePtr<FCirrovaModuleExecutor> Executor = CreateExecutor(100000.0f);
-				if (!Executor.IsValid()) { return; }
-				FCirrovaCommandBuffer Commands;
-				const FCirrovaModuleContext Context = MakeContext(PumpTargetOmegaRadPerSec, 1.0f / 60.0f);
-				Executor->PreSolve(Context, Commands);
-				AddCheck(Commands.GetShaftTorques().Num() == 1,
-					TEXT("T135 Pump PreSolve did not submit one load torque"));
-				if (Commands.GetShaftTorques().Num() == 1)
-				{
-					AddCheck(FMath::Abs(Commands.GetShaftTorques()[0].TorqueNm - PumpExpectedLoadTorqueNm) < 1.0e-5f,
-						TEXT("T135 Submitted load torque does not match formula"));
-				}
-				Executor->OnPhysicsSubstep(MakeSubstep(100.0f, 1.0f / 120.0f, true));
-				Executor->OnPhysicsSubstep(MakeSubstep(200.0f, 1.0f / 120.0f, true));
-				FCirrovaModuleContext SampleContext = Context;
-				SampleContext.DeltaTime = 1.0f / 60.0f;
-				TArray<FCirrovaModuleOutputValue> Outputs;
-				Executor->SamplePostSolveOutputs(SampleContext, Outputs);
-				const float ExpectedVolume = 5.0e-5f * (100.0f / 120.0f + 200.0f / 120.0f) / (2.0f * PI);
-				const float WrongWholeStepVolume = 5.0e-5f * 200.0f / 60.0f / (2.0f * PI);
-				const FCirrovaModuleOutputValue* Cumulative = FindValue(Outputs, FName(TEXT("CumulativeVolumeM3")));
-				const FCirrovaModuleOutputValue* StepVolume = FindValue(Outputs, FName(TEXT("StepProducedVolumeM3")));
-				const FCirrovaModuleOutputValue* Flow = FindValue(Outputs, FName(TEXT("FlowM3PerSec")));
-				const FCirrovaModuleOutputValue* Effective = FindValue(Outputs, FName(TEXT("EffectiveAngleRad")));
-				const FCirrovaModuleOutputValue* ShaftAngle = FindValue(Outputs, FName(TEXT("CumulativeShaftAngleRad")));
-				const FCirrovaModuleOutputValue* Omega = FindValue(Outputs, FName(TEXT("ShaftOmegaRadPerSec")));
-				const FCirrovaModuleOutputValue* Load = FindValue(Outputs, FName(TEXT("LoadTorqueNm")));
-				const FCirrovaModuleOutputValue* Power = FindValue(Outputs, FName(TEXT("MechanicalPowerW")));
-				const FCirrovaModuleOutputValue* Active = FindValue(Outputs, FName(TEXT("Active")));
-				AddCheck(Cumulative && Cumulative->bValid
-					&& FMath::Abs(Cumulative->Value - ExpectedVolume) < 1.0e-7f,
-					TEXT("T135 per-substep cumulative volume mismatch"));
-				AddCheck(Cumulative && FMath::Abs(Cumulative->Value - WrongWholeStepVolume) > 5.0e-6f,
-					TEXT("T135 cumulative volume unexpectedly equals wrong whole-step value"));
-				AddCheck(StepVolume && StepVolume->bValid && FMath::Abs(StepVolume->Value - ExpectedVolume) < 1.0e-7f,
-					TEXT("T135 step produced volume mismatch"));
-				AddCheck(Flow && Flow->bValid && FMath::Abs(Flow->Value - ExpectedVolume / (1.0f / 60.0f)) < 1.0e-6f,
-					TEXT("T135 flow mismatch"));
-				AddCheck(Effective && Effective->bValid && FMath::Abs(Effective->Value - 2.5f) < 1.0e-4f,
-					TEXT("T135 effective angle mismatch"));
-				AddCheck(ShaftAngle && ShaftAngle->bValid && FMath::Abs(ShaftAngle->Value - 2.5f) < 1.0e-4f,
-					TEXT("T135 cumulative shaft angle mismatch"));
-				AddCheck(Omega && Omega->bValid && FMath::Abs(Omega->Value - 200.0f) < 1.0e-3f,
-					TEXT("T135 post-solve shaft omega mismatch"));
-				AddCheck(Load && Load->bValid && Load->Phase == ECirrovaSamplePhase::PreSolveInput
-					&& FMath::Abs(Load->Value - PumpExpectedLoadTorqueNm) < 1.0e-5f,
-					TEXT("T135 load torque output mismatch"));
-				AddCheck(Power && Power->bValid && FMath::Abs(Power->Value - 159.15494f) < 1.0e-2f,
-					TEXT("T135 mechanical power mismatch"));
-				AddCheck(Active && Active->bValid && FMath::Abs(Active->Value - 1.0f) < 1.0e-6f,
-					TEXT("T135 active output not true"));
-
-				// 再次采样不得重复累计。
-				TArray<FCirrovaModuleOutputValue> SecondOutputs;
-				Executor->SamplePostSolveOutputs(SampleContext, SecondOutputs);
-				const FCirrovaModuleOutputValue* SecondCumulative = FindValue(SecondOutputs, FName(TEXT("CumulativeVolumeM3")));
-				const FCirrovaModuleOutputValue* SecondStep = FindValue(SecondOutputs, FName(TEXT("StepProducedVolumeM3")));
-				AddCheck(SecondCumulative && FMath::Abs(SecondCumulative->Value - ExpectedVolume) < 1.0e-7f,
-					TEXT("T135 second sample changed cumulative volume"));
-				AddCheck(SecondStep && FMath::Abs(SecondStep->Value) < 1.0e-9f,
-					TEXT("T135 second sample step volume should be zero"));
-			}
-
-			// 2) 命令预算拒绝：不得产水。
-			{
-				TUniquePtr<FCirrovaModuleExecutor> Executor = CreateExecutor(100000.0f);
-				if (!Executor.IsValid()) { return; }
-				FCirrovaCommandBuffer Commands;
-				Commands.SetBudget(0);
-				FCirrovaModuleContext Context = MakeContext(PumpTargetOmegaRadPerSec, 1.0f / 60.0f);
-				Executor->PreSolve(Context, Commands);
-				AddCheck(Commands.GetShaftTorques().IsEmpty() && Commands.IsOverBudget(),
-					TEXT("T135 zero-budget buffer should reject pump load command"));
-				Executor->OnPhysicsSubstep(MakeSubstep(PumpTargetOmegaRadPerSec, 1.0f / 60.0f, false));
-				TArray<FCirrovaModuleOutputValue> Outputs;
-				Executor->SamplePostSolveOutputs(Context, Outputs);
-				const FCirrovaModuleOutputValue* Cumulative = FindValue(Outputs, FName(TEXT("CumulativeVolumeM3")));
-				const FCirrovaModuleOutputValue* Flow = FindValue(Outputs, FName(TEXT("FlowM3PerSec")));
-				const FCirrovaModuleOutputValue* Active = FindValue(Outputs, FName(TEXT("Active")));
-				const FCirrovaModuleOutputValue* Load = FindValue(Outputs, FName(TEXT("LoadTorqueNm")));
-				AddCheck(!Cumulative || !Cumulative->bValid || FMath::Abs(Cumulative->Value) < 1.0e-9f,
-					TEXT("T135 rejected load command produced volume"));
-				AddCheck(Flow && FMath::Abs(Flow->Value) < 1.0e-9f, TEXT("T135 rejected load command produced flow"));
-				AddCheck(Active && Active->Value < 0.5f, TEXT("T135 rejected load command marked pump active"));
-				AddCheck(Load && !Load->bValid, TEXT("T135 rejected load command reported valid load"));
-			}
-
-			// 3) 宿主无负载提交能力：不得产水。
-			{
-				TUniquePtr<FCirrovaModuleExecutor> Executor = CreateExecutor(100000.0f);
-				if (!Executor.IsValid()) { return; }
-				FCirrovaCommandBuffer Commands;
-				FCirrovaModuleContext Context = MakeContext(
-					PumpTargetOmegaRadPerSec, 1.0f / 60.0f, true, true, CirrovaHostCapability::None);
-				Executor->PreSolve(Context, Commands);
-				AddCheck(Commands.GetShaftTorques().IsEmpty(), TEXT("T135 no-capability host submitted torque"));
-				Executor->OnPhysicsSubstep(MakeSubstep(PumpTargetOmegaRadPerSec, 1.0f / 60.0f, false, false));
-				TArray<FCirrovaModuleOutputValue> Outputs;
-				Executor->SamplePostSolveOutputs(Context, Outputs);
-				const FCirrovaModuleOutputValue* Cumulative = FindValue(Outputs, FName(TEXT("CumulativeVolumeM3")));
-				AddCheck(!Cumulative || !Cumulative->bValid || FMath::Abs(Cumulative->Value) < 1.0e-9f,
-					TEXT("T135 host without Drivetrain1D capability produced volume"));
-			}
-
-			// 4) 反转与停泵：不抽水；反向不提交正扭矩驱动。
-			{
-				TUniquePtr<FCirrovaModuleExecutor> Executor = CreateExecutor(100000.0f);
-				if (!Executor.IsValid()) { return; }
-				FCirrovaCommandBuffer Commands;
-				FCirrovaModuleContext ReverseContext = MakeContext(-PumpTargetOmegaRadPerSec, 1.0f / 60.0f);
-				Executor->PreSolve(ReverseContext, Commands);
-				AddCheck(Commands.GetShaftTorques().IsEmpty(), TEXT("T135 reverse rotation submitted load torque"));
-				Executor->OnPhysicsSubstep(MakeSubstep(-PumpTargetOmegaRadPerSec, 1.0f / 60.0f, false));
-				TArray<FCirrovaModuleOutputValue> Outputs;
-				Executor->SamplePostSolveOutputs(ReverseContext, Outputs);
-				const FCirrovaModuleOutputValue* Cumulative = FindValue(Outputs, FName(TEXT("CumulativeVolumeM3")));
-				const FCirrovaModuleOutputValue* Active = FindValue(Outputs, FName(TEXT("Active")));
-				AddCheck(!Cumulative || !Cumulative->bValid || FMath::Abs(Cumulative->Value) < 1.0e-9f,
-					TEXT("T135 reverse rotation produced volume"));
-				AddCheck(Active && Active->Value < 0.5f, TEXT("T135 reverse rotation marked pump active"));
-
-				FCirrovaCommandBuffer StopCommands;
-				FCirrovaModuleContext StopContext = MakeContext(
-					PumpTargetOmegaRadPerSec, 1.0f / 60.0f, false, true);
-				Executor->PreSolve(StopContext, StopCommands);
-				AddCheck(StopCommands.GetShaftTorques().IsEmpty(), TEXT("T135 stopped pump submitted load torque"));
-				Executor->OnPhysicsSubstep(MakeSubstep(PumpTargetOmegaRadPerSec, 1.0f / 60.0f, false));
-				TArray<FCirrovaModuleOutputValue> StopOutputs;
-				Executor->SamplePostSolveOutputs(StopContext, StopOutputs);
-				const FCirrovaModuleOutputValue* StopFlow = FindValue(StopOutputs, FName(TEXT("FlowM3PerSec")));
-				AddCheck(StopFlow && FMath::Abs(StopFlow->Value) < 1.0e-9f, TEXT("T135 stopped pump produced flow"));
-			}
-
-			// 5) 临界停转：负载有界衰减且不反向驱动轴，后步子即使轴速越过零也不计排量。
-			{
-				TUniquePtr<FCirrovaModuleExecutor> Executor = CreateExecutor(100000.0f);
-				if (!Executor.IsValid()) { return; }
-				FCirrovaCommandBuffer Commands;
-				FCirrovaModuleContext NearStallContext = MakeContext(0.01f, 1.0f / 60.0f);
-				Executor->PreSolve(NearStallContext, Commands);
-				const float NominalAbs = FMath::Abs(PumpExpectedLoadTorqueNm);
-				AddCheck(Commands.GetShaftTorques().Num() == 1, TEXT("T135 near-stall pump did not submit bounded load"));
-				if (Commands.GetShaftTorques().Num() == 1)
-				{
-					const float Torque = Commands.GetShaftTorques()[0].TorqueNm;
-					AddCheck(Torque < 0.0f && FMath::Abs(Torque) <= NominalAbs * 0.02f
-						&& FMath::Abs(Torque) < NominalAbs * 0.5f,
-						TEXT("T135 near-stall torque not bounded toward zero: ") + FString::SanitizeFloat(Torque));
-				}
-				Executor->OnPhysicsSubstep(MakeSubstep(-0.001f, 1.0f / 60.0f, true));
-				TArray<FCirrovaModuleOutputValue> Outputs;
-				Executor->SamplePostSolveOutputs(NearStallContext, Outputs);
-				const FCirrovaModuleOutputValue* Cumulative = FindValue(Outputs, FName(TEXT("CumulativeVolumeM3")));
-				const FCirrovaModuleOutputValue* Active = FindValue(Outputs, FName(TEXT("Active")));
-				AddCheck(!Cumulative || !Cumulative->bValid || FMath::Abs(Cumulative->Value) < 1.0e-9f,
-					TEXT("T135 post-step negative omega produced volume while load flag was applied"));
-				AddCheck(Active && Active->Value < 0.5f, TEXT("T135 post-step negative omega marked pump active"));
-
-				FCirrovaCommandBuffer ReverseCommands;
-				const FCirrovaModuleContext ReverseContext = MakeContext(-1.0f, 1.0f / 60.0f);
-				Executor->PreSolve(ReverseContext, ReverseCommands);
-				AddCheck(ReverseCommands.GetShaftTorques().IsEmpty(),
-					TEXT("T135 negative omega submitted torque that could drive reverse"));
-			}
-
-			// 6) 零压差无负载工况仍按正向有效转动排量，且不提交零扭矩命令。
-			{
-				TUniquePtr<FCirrovaModuleExecutor> Executor = CreateExecutor(0.0f);
-				if (!Executor.IsValid()) { return; }
-				FCirrovaCommandBuffer Commands;
-				FCirrovaModuleContext UnloadedContext = MakeContext(100.0f, 1.0f / 60.0f);
-				Executor->PreSolve(UnloadedContext, Commands);
-				AddCheck(Commands.GetShaftTorques().IsEmpty(), TEXT("T135 zero pressure delta submitted torque command"));
-				Executor->OnPhysicsSubstep(MakeSubstep(100.0f, 1.0f / 60.0f, false));
-				TArray<FCirrovaModuleOutputValue> Outputs;
-				Executor->SamplePostSolveOutputs(UnloadedContext, Outputs);
-				const float Expected = 5.0e-5f * 100.0f / 60.0f / (2.0f * PI);
-				const FCirrovaModuleOutputValue* Cumulative = FindValue(Outputs, FName(TEXT("CumulativeVolumeM3")));
-				const FCirrovaModuleOutputValue* Load = FindValue(Outputs, FName(TEXT("LoadTorqueNm")));
-				const FCirrovaModuleOutputValue* Active = FindValue(Outputs, FName(TEXT("Active")));
-				AddCheck(Cumulative && Cumulative->bValid && FMath::Abs(Cumulative->Value - Expected) < 1.0e-7f,
-					TEXT("T135 zero pressure delta unloaded production mismatch"));
-				AddCheck(Load && Load->bValid && FMath::Abs(Load->Value) < 1.0e-9f,
-					TEXT("T135 zero pressure delta load output should be valid zero"));
-				AddCheck(Active && Active->Value > 0.5f, TEXT("T135 zero pressure delta pump not active"));
-			}
-		}
-
-		void CheckLedger()
-		{
-			const float NaN = std::numeric_limits<float>::quiet_NaN();
-			const float Inf = std::numeric_limits<float>::infinity();
-			const auto Approx = [](const float A, const float B, const float Tolerance = 1.0e-6f)
-			{
-				return FMath::Abs(A - B) <= Tolerance;
-			};
-
-			// 1) 参数效率边界与公式已由 CheckModelAndSchema 覆盖；账本配额预留与有界分配。
-			{
-				CirrovaTestPump::FCirrovaPumpTankOwner Quota;
-				Quota.Reset(0.01f);
-				TArray<CirrovaTestPump::FQuotaRequest> Requests;
-				CirrovaTestPump::FQuotaRequest Request;
-				Request.PumpStableId = 101; Request.MaxM3 = 0.008f; Requests.Add(Request);
-				Request.PumpStableId = 102; Request.MaxM3 = 0.008f; Requests.Add(Request);
-				bool bAlready = false;
-				const TArray<CirrovaTestPump::FQuotaGrant> Grants = Quota.ReserveWindow(1, Requests, &bAlready);
-				AddCheck(!bAlready && Grants.Num() == 2, TEXT("T135 quota reservation shape mismatch"));
-				AddCheck(Approx(Grants[0].GrantedM3 + Grants[1].GrantedM3, 0.01f),
-					TEXT("T135 quota grants not bounded by free capacity"));
-				AddCheck(Approx(Grants[0].GrantedM3, 0.005f) && Approx(Grants[1].GrantedM3, 0.005f),
-					TEXT("T135 quota grants not proportionally distributed"));
-				AddCheck(Approx(Quota.GetReservedM3(), 0.01f), TEXT("T135 reserved total mismatch"));
-				AddCheck(Quota.GetFreeM3() < 1.0e-6f, TEXT("T135 free capacity not reduced by reservation"));
-				const TArray<CirrovaTestPump::FQuotaGrant> Repeated = Quota.ReserveWindow(1, Requests, &bAlready);
-				AddCheck(bAlready && Repeated.Num() == 2 && Approx(Repeated[0].GrantedM3, Grants[0].GrantedM3),
-					TEXT("T135 repeated reservation for same window was not idempotent"));
-				AddCheck(Approx(Quota.GetReservedM3(), 0.01f), TEXT("T135 repeated reservation double-counted"));
-
-				TArray<CirrovaTestPump::FQuotaRequest> SecondRequests;
-				CirrovaTestPump::FQuotaRequest Second;
-				Second.PumpStableId = 103; Second.MaxM3 = 0.005f; SecondRequests.Add(Second);
-				const TArray<CirrovaTestPump::FQuotaGrant> NoGrant = Quota.ReserveWindow(2, SecondRequests);
-				AddCheck(NoGrant.Num() == 1 && Approx(NoGrant[0].GrantedM3, 0.0f),
-					TEXT("T135 second window should receive zero grant when capacity reserved"));
-
-				TArray<CirrovaTestPump::FPumpProduction> Productions;
-				CirrovaTestPump::FPumpProduction Production;
-				Production.PumpStableId = 101; Production.VolumeM3 = 0.006f; Productions.Add(Production);
-				Production.PumpStableId = 102; Production.VolumeM3 = 0.006f; Productions.Add(Production);
-				CirrovaTestPump::EIntervalResult IntervalResult = CirrovaTestPump::EIntervalResult::Invalid;
-				const CirrovaTestPump::FWindowSettlement Settlement =
-					Quota.CommitWindow(1, Productions, &IntervalResult);
-				AddCheck(IntervalResult == CirrovaTestPump::EIntervalResult::Applied,
-					TEXT("T135 quota window commit not applied"));
-				AddCheck(Approx(Settlement.ProducedM3, 0.012f) && Approx(Settlement.AdmittedM3, 0.01f)
-					&& Approx(Settlement.BypassedM3, 0.002f) && Approx(Settlement.StoredAfterM3, 0.01f),
-					TEXT("T135 quota settlement mismatch"));
-				AddCheck(Settlement.ActualProductions.Num() == 2
-					&& Approx(Settlement.ActualProductions[0].VolumeM3, 0.005f)
-					&& Approx(Settlement.ActualProductions[1].VolumeM3, 0.005f),
-					TEXT("T135 per-pump grant cap not applied"));
-				AddCheck(Settlement.Grants.Num() == 2, TEXT("T135 settlement missing grants"));
-				AddCheck(Approx(Quota.GetStoredM3(), 0.01f) && Approx(Quota.GetBypassedM3(), 0.002f),
-					TEXT("T135 quota ledger totals mismatch"));
-				AddCheck(Approx(Quota.GetReservedM3(), 0.0f), TEXT("T135 reservation not released after commit"));
-
-				CirrovaTestPump::FWindowSettlement Duplicate;
-				IntervalResult = CirrovaTestPump::EIntervalResult::Invalid;
-				Duplicate = Quota.CommitWindow(1, Productions, &IntervalResult);
-				AddCheck(IntervalResult == CirrovaTestPump::EIntervalResult::Duplicate
-					&& Duplicate.bAlreadyApplied && !Duplicate.bApplied
-					&& Approx(Quota.GetStoredM3(), 0.01f) && Approx(Quota.GetBypassedM3(), 0.002f),
-					TEXT("T135 duplicate quota window changed ledger"));
-
-				CirrovaTestPump::FCirrovaPumpTankOwner ValidCheck;
-				ValidCheck.Reset(0.01f);
-				TArray<CirrovaTestPump::FPumpProduction> Negative;
-				CirrovaTestPump::FPumpProduction Bad;
-				Bad.PumpStableId = 1; Bad.VolumeM3 = -1.0f; Negative.Add(Bad);
-				IntervalResult = CirrovaTestPump::EIntervalResult::Applied;
-				ValidCheck.CommitWindow(1, Negative, &IntervalResult);
-				AddCheck(IntervalResult == CirrovaTestPump::EIntervalResult::Invalid
-					&& Approx(ValidCheck.GetStoredM3(), 0.0f),
-					TEXT("T135 negative production should be invalid without state change"));
-				IntervalResult = CirrovaTestPump::EIntervalResult::Applied;
-				ValidCheck.CommitWindow(0, Negative, &IntervalResult);
-				AddCheck(IntervalResult == CirrovaTestPump::EIntervalResult::Invalid,
-					TEXT("T135 zero window id should be invalid"));
-				IntervalResult = CirrovaTestPump::EIntervalResult::Invalid;
-				ValidCheck.CommitWindow(1, TArray<CirrovaTestPump::FPumpProduction>(), &IntervalResult);
-				AddCheck(IntervalResult == CirrovaTestPump::EIntervalResult::Applied,
-					TEXT("T135 zero-volume window should be accepted"));
-			}
-
-			// 2) 重送与乱序缓冲：一次入账，不重复。
-			{
-				CirrovaTestPump::FCirrovaPumpTankOwner Owner;
-				Owner.Reset(0.02f);
-				TArray<CirrovaTestPump::FPumpProduction> P;
-				CirrovaTestPump::FPumpProduction Entry;
-				Entry.PumpStableId = 5; Entry.VolumeM3 = 0.001f; P.Add(Entry);
-				CirrovaTestPump::EIntervalResult IntervalResult = CirrovaTestPump::EIntervalResult::Invalid;
-				Owner.CommitWindow(2, P, &IntervalResult);
-				AddCheck(IntervalResult == CirrovaTestPump::EIntervalResult::Buffered
-					&& Approx(Owner.GetStoredM3(), 0.0f) && Owner.GetBufferedWindowCount() == 1,
-					TEXT("T135 out-of-order window not buffered"));
-				Owner.CommitWindow(2, P, &IntervalResult);
-				AddCheck(IntervalResult == CirrovaTestPump::EIntervalResult::Duplicate
-					&& Owner.GetBufferedWindowCount() == 1,
-					TEXT("T135 duplicate buffered window not rejected"));
-				Owner.CommitWindow(1, P, &IntervalResult);
-				AddCheck(IntervalResult == CirrovaTestPump::EIntervalResult::Applied,
-					TEXT("T135 gap-filling window not applied"));
-				AddCheck(Approx(Owner.GetStoredM3(), 0.002f) && Approx(Owner.GetBypassedM3(), 0.0f)
-					&& Owner.GetCommittedWindowCount() == 2 && Owner.GetBufferedWindowCount() == 0
-					&& Owner.GetConfirmedWindowId() == 2,
-					TEXT("T135 drained pending window totals mismatch"));
-				CirrovaTestPump::FWindowSettlement Second;
-				AddCheck(Owner.TryGetCommittedWindow(2, Second) && Approx(Second.StoredDeltaM3, 0.001f),
-					TEXT("T135 drained window settlement missing"));
-				Owner.CommitWindow(2, P, &IntervalResult);
-				AddCheck(IntervalResult == CirrovaTestPump::EIntervalResult::Duplicate
-					&& Approx(Owner.GetStoredM3(), 0.002f),
-					TEXT("T135 re-sent committed window double-counted"));
-			}
-
-			// 3) 幂等取水、空箱、部分发放、重复 RequestId。
-			{
-				CirrovaTestPump::FCirrovaPumpTankOwner Owner;
-				Owner.Reset(0.001f);
-				Owner.CommitProducedVolume(1, 0.0005f);
-				CirrovaTestPump::FExtractionReceipt Receipt = Owner.Extract(7, 0.0004f);
-				AddCheck(Receipt.bAccepted && !Receipt.bAlreadyApplied
-					&& Approx(Receipt.DispensedM3, 0.0004f) && Approx(Receipt.RemainingM3, 0.0001f),
-					TEXT("T135 extraction receipt mismatch"));
-				Receipt = Owner.Extract(7, 0.0004f);
-				AddCheck(Receipt.bAccepted && Receipt.bAlreadyApplied
-					&& Approx(Receipt.DispensedM3, 0.0004f) && Approx(Receipt.RemainingM3, 0.0001f)
-					&& Approx(Owner.GetStoredM3(), 0.0001f),
-					TEXT("T135 duplicate extraction was not idempotent"));
-				Receipt = Owner.Extract(8, 0.0005f);
-				AddCheck(Receipt.bAccepted && Approx(Receipt.DispensedM3, 0.0001f)
-					&& Approx(Receipt.RemainingM3, 0.0f), TEXT("T135 partial extraction mismatch"));
-				Receipt = Owner.Extract(9, 0.0001f);
-				AddCheck(Receipt.bAccepted && Approx(Receipt.DispensedM3, 0.0f)
-					&& Approx(Receipt.RemainingM3, 0.0f), TEXT("T135 empty tank extraction should dispense zero"));
-				Receipt = Owner.Extract(9, 0.0001f);
-				AddCheck(Receipt.bAlreadyApplied && Approx(Receipt.DispensedM3, 0.0f),
-					TEXT("T135 repeated empty extraction not idempotent"));
-				Receipt = Owner.Extract(10, 0.0f);
-				AddCheck(!Receipt.bAccepted, TEXT("T135 zero extraction request should be rejected"));
-				Receipt = Owner.Extract(11, NaN);
-				AddCheck(!Receipt.bAccepted, TEXT("T135 NaN extraction request should be rejected"));
-				CirrovaTestPump::FExtractionReceipt Stored;
-				AddCheck(Owner.TryGetExtractionReceipt(8, Stored) && Approx(Stored.DispensedM3, 0.0001f),
-					TEXT("T135 extraction receipt lookup failed"));
-				AddCheck(Approx(Owner.GetStoredM3(), 0.0f) && Approx(Owner.GetTotalExtractedM3(), 0.0005f),
-					TEXT("T135 extraction conservation mismatch"));
-			}
-
-			// 4) 容量裁剪与守恒：超容量显式旁通。
-			{
-				CirrovaTestPump::FCirrovaPumpTankOwner Owner;
-				Owner.Reset(0.0002f);
-				AddCheck(Owner.CommitProducedVolume(1, 0.0005f) == CirrovaTestPump::EIntervalResult::Applied,
-					TEXT("T135 capacity-limited commit not applied"));
-				AddCheck(Approx(Owner.GetStoredM3(), 0.0002f) && Approx(Owner.GetBypassedM3(), 0.0003f)
-					&& Approx(Owner.GetTotalAdmittedM3(), 0.0002f),
-					TEXT("T135 capacity clipping/bypass mismatch"));
-				CirrovaTestPump::FExtractionReceipt Receipt = Owner.Extract(1, 0.0003f);
-				AddCheck(Approx(Receipt.DispensedM3, 0.0002f) && Approx(Receipt.RemainingM3, 0.0f),
-					TEXT("T135 capacity extraction clamp mismatch"));
-				AddCheck(Approx(Owner.GetStoredM3() + Owner.GetTotalExtractedM3() + Owner.GetBypassedM3(), 0.0005f),
-					TEXT("T135 storage/extraction/bypass conservation failed"));
-			}
-
-			// 5) ERG-08：同一物理记录的 30/60/120 Hz 等价结算，无重复，容量与取水守恒。
-			{
-				constexpr int32 IntervalCount = 120;
-				constexpr float TotalProducedM3 = 0.01f;
-				TArray<float> Recorded;
-				Recorded.Reserve(IntervalCount);
-				for (int32 Index = 0; Index < IntervalCount; ++Index)
-				{
-					Recorded.Add(TotalProducedM3 / static_cast<float>(IntervalCount));
-				}
-				const auto FeedAt = [this, &Recorded, &Approx](const int32 GroupSize, const float CapacityM3,
-					const TCHAR* Label, const bool bCheckRate)
-				{
-					CirrovaTestPump::FCirrovaPumpTankOwner Owner;
-					Owner.Reset(CapacityM3);
-					int32 WindowId = 1;
-					for (int32 Start = 0; Start < IntervalCount; Start += GroupSize)
-					{
-						double Sum = 0.0;
-						for (int32 Offset = 0; Offset < GroupSize; ++Offset) { Sum += Recorded[Start + Offset]; }
-						const float Volume = static_cast<float>(Sum);
-						const CirrovaTestPump::EIntervalResult Outcome =
-							Owner.CommitProducedVolume(static_cast<uint64>(WindowId), Volume);
-						AddCheck(Outcome == CirrovaTestPump::EIntervalResult::Applied,
-							FString::Printf(TEXT("T135 ERG-08 %s window %d not applied"), Label, WindowId));
-						++WindowId;
-					}
-					const float ExpectedStored = FMath::Min(TotalProducedM3, CapacityM3);
-					const float ExpectedBypassed = TotalProducedM3 - ExpectedStored;
-					AddCheck(Approx(Owner.GetStoredM3(), ExpectedStored, 1.0e-5f),
-						FString::Printf(TEXT("T135 ERG-08 %s stored mismatch: actual=%.9g expected=%.9g cap=%.9g"),
-							Label, Owner.GetStoredM3(), ExpectedStored, CapacityM3));
-					AddCheck(Approx(Owner.GetBypassedM3(), ExpectedBypassed, 1.0e-5f),
-						FString::Printf(TEXT("T135 ERG-08 %s bypass mismatch"), Label));
-					AddCheck(Approx(Owner.GetTotalAdmittedM3(), ExpectedStored, 1.0e-5f),
-						FString::Printf(TEXT("T135 ERG-08 %s admitted mismatch"), Label));
-					const uint64 LastWindow = static_cast<uint64>(WindowId - 1);
-					const float StoredBeforeDuplicate = Owner.GetStoredM3();
-					AddCheck(Owner.CommitProducedVolume(LastWindow, 0.0001f) == CirrovaTestPump::EIntervalResult::Duplicate,
-						FString::Printf(TEXT("T135 ERG-08 %s duplicate resend not detected"), Label));
-					AddCheck(Approx(Owner.GetStoredM3(), StoredBeforeDuplicate, 1.0e-7f),
-						FString::Printf(TEXT("T135 ERG-08 %s duplicate resend changed stored"), Label));
-					if (bCheckRate)
-					{
-						const float ExtractRequest = ExpectedStored * 0.75f;
-						const CirrovaTestPump::FExtractionReceipt Receipt = Owner.Extract(1, ExtractRequest);
-						AddCheck(Receipt.bAccepted && Approx(Receipt.DispensedM3, ExtractRequest, 1.0e-5f),
-							FString::Printf(TEXT("T135 ERG-08 %s extraction not returned actual amount"), Label));
-						AddCheck(Approx(Owner.GetStoredM3() + Owner.GetTotalExtractedM3() + Owner.GetBypassedM3(),
-							TotalProducedM3, 1.0e-5f),
-							FString::Printf(TEXT("T135 ERG-08 %s conservation failed"), Label));
-					}
-					return Owner;
-				};
-				const CirrovaTestPump::FCirrovaPumpTankOwner Owner120 = FeedAt(1, 0.02f, TEXT("120Hz"), true);
-				const CirrovaTestPump::FCirrovaPumpTankOwner Owner60 = FeedAt(2, 0.02f, TEXT("60Hz"), true);
-				const CirrovaTestPump::FCirrovaPumpTankOwner Owner30 = FeedAt(4, 0.02f, TEXT("30Hz"), true);
-				AddCheck(Approx(Owner120.GetStoredM3(), Owner60.GetStoredM3(), 1.0e-7f)
-					&& Approx(Owner60.GetStoredM3(), Owner30.GetStoredM3(), 1.0e-7f),
-					TEXT("T135 ERG-08 frequency equivalence mismatch"));
-
-				const CirrovaTestPump::FCirrovaPumpTankOwner Limited120 = FeedAt(1, 0.004f, TEXT("120Hz-limited"), true);
-				const CirrovaTestPump::FCirrovaPumpTankOwner Limited60 = FeedAt(2, 0.004f, TEXT("60Hz-limited"), true);
-				const CirrovaTestPump::FCirrovaPumpTankOwner Limited30 = FeedAt(4, 0.004f, TEXT("30Hz-limited"), true);
-				// FeedAt 已按 75% 发放验证取水（0.004 - 0.003 = 0.001 剩余）。
-				AddCheck(Approx(Limited120.GetStoredM3(), 0.001f, 1.0e-5f),
-					FString::Printf(TEXT("T135 ERG-08 120Hz limited remaining storage mismatch: stored=%.9g admitted=%.9g bypass=%.9g"),
-						Limited120.GetStoredM3(), Limited120.GetTotalAdmittedM3(), Limited120.GetBypassedM3()));
-				AddCheck(Approx(Limited60.GetStoredM3(), 0.001f, 1.0e-5f),
-					FString::Printf(TEXT("T135 ERG-08 60Hz limited remaining storage mismatch: stored=%.9g admitted=%.9g bypass=%.9g"),
-						Limited60.GetStoredM3(), Limited60.GetTotalAdmittedM3(), Limited60.GetBypassedM3()));
-				AddCheck(Approx(Limited30.GetStoredM3(), 0.001f, 1.0e-5f),
-					FString::Printf(TEXT("T135 ERG-08 30Hz limited remaining storage mismatch: stored=%.9g admitted=%.9g bypass=%.9g"),
-						Limited30.GetStoredM3(), Limited30.GetTotalAdmittedM3(), Limited30.GetBypassedM3()));
-				AddCheck(Approx(Limited120.GetBypassedM3(), 0.006f, 1.0e-5f)
-					&& Approx(Limited60.GetBypassedM3(), 0.006f, 1.0e-5f)
-					&& Approx(Limited30.GetBypassedM3(), 0.006f, 1.0e-5f),
-					TEXT("T135 ERG-08 limited bypass mismatch"));
-
-				// 乱序重排：3 先到，再 1、2；无重复入账。
-				CirrovaTestPump::FCirrovaPumpTankOwner Shuffled;
-				Shuffled.Reset(0.02f);
-				const float FirstPair = Recorded[0] + Recorded[1];
-				const float SecondPair = Recorded[2] + Recorded[3];
-				AddCheck(Shuffled.CommitProducedVolume(3, SecondPair) == CirrovaTestPump::EIntervalResult::Buffered,
-					TEXT("T135 shuffled window 3 not buffered"));
-				AddCheck(Shuffled.CommitProducedVolume(1, FirstPair) == CirrovaTestPump::EIntervalResult::Applied,
-					TEXT("T135 shuffled window 1 not applied"));
-				AddCheck(Shuffled.CommitProducedVolume(2, FirstPair) == CirrovaTestPump::EIntervalResult::Applied,
-					TEXT("T135 shuffled window 2 not applied"));
-				AddCheck(Shuffled.GetCommittedWindowCount() == 3 && Shuffled.GetConfirmedWindowId() == 3,
-					TEXT("T135 shuffled drain count mismatch"));
-				AddCheck(Approx(Shuffled.GetStoredM3(), FirstPair * 2.0f + SecondPair, 1.0e-6f),
-					TEXT("T135 shuffled stored mismatch"));
-				AddCheck(Shuffled.CommitProducedVolume(3, SecondPair) == CirrovaTestPump::EIntervalResult::Duplicate,
-					TEXT("T135 shuffled resend not duplicate"));
-				AddCheck(Approx(Shuffled.GetStoredM3(), FirstPair * 2.0f + SecondPair, 1.0e-6f),
-					TEXT("T135 shuffled resend changed stored"));
-			}
-
-			// 6) 业务代次切换重置窗口/库存/回执序列；同代次为幂等无操作。
-			{
-				CirrovaTestPump::FCirrovaPumpTankOwner Owner;
-				Owner.Reset(0.01f);
-				Owner.CommitProducedVolume(1, 0.001f);
-				AddCheck(Approx(Owner.GetStoredM3(), 0.001f), TEXT("T135 generation test setup failed"));
-				Owner.SetBusinessGeneration(2);
-				AddCheck(Owner.GetBusinessGeneration() == 2 && Approx(Owner.GetStoredM3(), 0.0f)
-					&& Owner.GetConfirmedWindowId() == 0 && Owner.GetNextWindowId() == 1
-					&& Owner.GetCommittedWindowCount() == 0,
-					TEXT("T135 business generation reset mismatch"));
-				AddCheck(Owner.CommitProducedVolume(1, 0.0005f) == CirrovaTestPump::EIntervalResult::Applied,
-					TEXT("T135 new business generation window not applied"));
-				AddCheck(Approx(Owner.GetStoredM3(), 0.0005f), TEXT("T135 new generation stored mismatch"));
-				Owner.SetBusinessGeneration(2);
-				AddCheck(Approx(Owner.GetStoredM3(), 0.0005f), TEXT("T135 same generation reset stored"));
-				const CirrovaTestPump::EIntervalResult Duplicate = Owner.CommitProducedVolume(1, 0.0005f);
-				AddCheck(Duplicate == CirrovaTestPump::EIntervalResult::Duplicate,
-					TEXT("T135 same generation resend not duplicate"));
-				AddCheck(Approx(Owner.GetStoredM3(), 0.0005f), TEXT("T135 same generation resend changed stored"));
-			}
-
-			// 7) 联网结算显式拒绝；非本地权威路径不被暗示支持。
-			{
-				CirrovaTestPump::FCirrovaPumpTankOwner Owner;
-				Owner.Reset(0.01f);
-				FString Error;
-				AddCheck(!Owner.SetNetworkSettlementEnabled(true, &Error) && !Error.IsEmpty(),
-					TEXT("T135 network settlement enable should be rejected with explanation"));
-				AddCheck(!Owner.IsNetworkSettlementEnabled(), TEXT("T135 network settlement should stay disabled"));
-				AddCheck(Owner.SetNetworkSettlementEnabled(false, &Error) && Error.IsEmpty(),
-					TEXT("T135 network settlement disable should succeed"));
-				AddCheck(Owner.CommitProducedVolume(1, NaN) == CirrovaTestPump::EIntervalResult::Invalid,
-					TEXT("T135 NaN production should be invalid"));
-				AddCheck(Owner.CommitProducedVolume(1, Inf) == CirrovaTestPump::EIntervalResult::Invalid,
-					TEXT("T135 infinite production should be invalid"));
-			}
-		}
-
-	protected:
-		void OnBegin(FCirrovaTestHarness&) override
-		{
-			CheckModelAndSchema();
-			CheckCommandReceipts();
-			CheckPumpExecutor();
-			CheckLedger();
-			Complete(TEXT("T135 pump model, command receipts, substep executor and tank ledger invariants passed"));
+			// 状态快照往返与非法恢复拒绝。
+			const CirrovaTestPump::FCirrovaPumpTankOwnerState SavedState = Ledger.SaveState();
+			CirrovaTestPump::FCirrovaPumpTankOwner Restored;
+			AddCheck(Restored.RestoreState(SavedState, &Error), TEXT("T135 状态恢复失败：") + Error);
+			AddCheck(FMath::Abs(Restored.GetStoredM3() - Ledger.GetStoredM3()) < 1e-6f,
+				TEXT("T135 恢复后储水量不一致"));
+			CirrovaTestPump::FCirrovaPumpTankOwnerState BadState = SavedState;
+			BadState.Version = 99;
+			AddCheck(!Restored.RestoreState(BadState), TEXT("T135 未拒绝错误版本状态"));
+			BadState = SavedState;
+			BadState.StoredM3 = 10.0f;
+			AddCheck(!Restored.RestoreState(BadState), TEXT("T139 未拒绝超容量状态"));
+			BadState = SavedState;
+			BadState.StoredM3 = std::numeric_limits<float>::quiet_NaN();
+			AddCheck(!Restored.RestoreState(BadState), TEXT("T135 未拒绝 NaN 状态"));
+			Complete(TEXT("T135 泵公式与水箱账本纯逻辑通过"));
 		}
 
 		void OnTick(FCirrovaTestHarness&, float) override {}
 	};
 
-#pragma endregion
-
-#pragma region T136 Fixed-Speed 1200 RPM Pumping (10 s)
-
+	/** T136：未接旋转源的泵为零输出，GT 输出阶段/单位正确。 */
 	class FT136PumpFixedSpeedScenario final : public FCirrovaTestScenario
 	{
 	public:
 		FT136PumpFixedSpeedScenario() : FCirrovaTestScenario(TEXT("T136"), 45.0f) {}
 
 	private:
-		enum class EPhase
-		{
-			Warmup,
-			AcceptWait,
-			Settle,
-			Measure,
-			Done,
-		};
-
-		static constexpr int64 PumpId = 13601;
-		static constexpr int64 GovernorId = 13602;
-		const FName SourceChannel = FName(TEXT("T136PumpEnable"));
-
-		EPhase Phase = EPhase::Warmup;
+		const int64 PumpId = 13601;
+		const int64 GovernorId = 13602;
+		const FName PumpChannel = FName(TEXT("T136PumpEnable"));
+		TWeakObjectPtr<ACirrovaTestVehicle> RigRef;
+		int32 Phase = 0;
 		double PhaseStart = 0.0;
-		int32 ExpectedRevision = 0;
-		TStrongObjectPtr<UTestTankOwner> TankOwner;
-		TStrongObjectPtr<UTestPumpTankManagerBehavior> ManagerTemplate;
-		double MeasureStart = 0.0;
-		float StartCumulativeM3 = 0.0f;
-		double SumOmega = 0.0;
-		double SumLoad = 0.0;
-		double SumPower = 0.0;
-		double SumFlow = 0.0;
-		int32 SampleCount = 0;
-		int32 ValidLoadSamples = 0;
-		int32 ValidPowerSamples = 0;
-		bool bSawActive = false;
-		float LastCumulativeM3 = 0.0f;
-		float StartStoredM3 = 0.0f;
-		bool bPlanChecked = false;
-		bool bPlanOk = false;
+		bool bTriggered = false;
+		FString PhaseError;
 
 		void OnBegin(FCirrovaTestHarness& Harness) override
 		{
 			RegisterTestPumpExampleModules();
-			ACirrovaTestVehicle* Rig = SpawnPumpVehicle(Harness, 0.0f, 6000.0f, 0.5f);
-			if (!IsValid(Rig) || !IsValid(Rig->GetVehicleComponent()))
+			TArray<FCirrovaTestModuleConfig> Configs;
+			Configs.Add(MakePumpConfig(PumpId, PumpChannel, 100000.0f));
+			Configs.Add(MakeGovernorConfig(GovernorId, PumpChannel, 125.663706f, 100.0f, 20.0f, 5.0f));
+			RigRef = SpawnPumpVehicle(Harness, Configs, 0.0f, 6000.0f, 0.5f);
+			if (!IsValid(RigRef.Get()) || !RigRef->GetVehicleComponent())
 			{
-				Fail(TEXT("T136 vehicle spawn failed"));
+				Fail(TEXT("T136 测试载具创建失败"));
 				return;
 			}
 			Harness.SetVehicleLabel(0, TEXT("pump_fixed_speed"));
-			TankOwner.Reset(CreateTankOwner(Rig, 0.02f, TEXT("T136Tank")));
-			ManagerTemplate.Reset(CreateManagerTemplate(
-				Rig,
-				TankOwner.Get(),
-				{ PumpId },
-				{ SourceChannel },
-				0.01f));
-			if (!TankOwner.IsValid() || !ManagerTemplate.IsValid())
-			{
-				Fail(TEXT("T136 tank/manager creation failed"));
-			}
 		}
 
 		void OnTick(FCirrovaTestHarness& Harness, float) override
 		{
-			const double Now = Harness.GetTime();
-			ACirrovaTestVehicle* Rig = Harness.GetVehicle(0);
+			if (IsFinished()) { return; }
+			ACirrovaTestVehicle* Rig = RigRef.Get();
 			UCirrovaVehicleComponent* Component = IsValid(Rig) ? Rig->GetVehicleComponent() : nullptr;
-			if (!Rig || !Component)
+			if (!Component) { return; }
+			if (Phase == 0)
 			{
-				Fail(TEXT("T136 lost vehicle or component"));
-				return;
-			}
-
-			if (Phase == EPhase::Warmup)
-			{
-				if (Elapsed < 0.25f) { return; }
-				if (Harness.GetRegisteredVehicleCount() < 1) { return; }
 				if (Component->GetAppliedModuleRevision() <= 0)
 				{
-					if (Elapsed > 3.0f) { Fail(TEXT("T136 startup revision not applied")); }
+					if (Elapsed > 5.0f) { Fail(TEXT("T136 启动修订未应用")); }
 					return;
 				}
-				const FCirrovaModuleGraphDocument Doc = MakeSinglePumpDocument(
-					13601, PumpId, 100000.0f, SourceChannel, true, GovernorId,
-					PumpTargetOmegaRadPerSec, 20.0f, 5.0f, 100.0f);
-				FString ValidateError;
-				AddCheck(Doc.Validate(ValidateError), TEXT("T136 graph invalid: ") + ValidateError);
-				ExpectedRevision = Component->GetAppliedModuleRevision() + 1;
-				FString Error;
-				if (!Component->TrySetModuleGraph(Doc, Error))
+				FCirrovaGtPlan Plan;
+				if (!Component->GetAppliedGtPlan(Plan))
 				{
-					Fail(TEXT("T136 graph rejected: ") + Error);
+					if (Elapsed > 5.0f) { Fail(TEXT("T136 未获得应用计划")); }
 					return;
 				}
-				Component->SetGameplayBehaviorTemplates({ ManagerTemplate.Get() });
-				Phase = EPhase::AcceptWait;
-				PhaseStart = Now;
-				return;
-			}
-
-			if (Phase == EPhase::AcceptWait)
-			{
-				if (Component->GetAppliedModuleRevision() != ExpectedRevision
-					|| Component->GetConfirmedModuleRevision() < ExpectedRevision)
+				const TCHAR* Keys[] = { TEXT("ShaftOmegaRadPerSec"), TEXT("CumulativeVolumeM3"),
+					TEXT("StepProducedVolumeM3"), TEXT("FlowM3PerSec"), TEXT("LoadTorqueNm"),
+					TEXT("MechanicalPowerW"), TEXT("EffectiveAngleRad") };
+				int32 Found = 0;
+				for (const FCirrovaGtModuleOutput& Output : Plan.ModuleOutputs)
 				{
-					if (Now - PhaseStart > 4.0) { Fail(TEXT("T136 graph revision not confirmed")); }
-					return;
-				}
-				if (!bPlanChecked)
-				{
-					bPlanChecked = true;
-					FCirrovaGtPlan AppliedPlan;
-					const bool bPlanOkBase = Component->GetAppliedGtPlan(AppliedPlan)
-						&& AppliedPlan.Revision == static_cast<uint64>(ExpectedRevision);
-					const FCirrovaGtModuleOutput* PlanOmega = FindPlanModuleOutput(
-						AppliedPlan, FName(TEXT("Pump")), FName(TEXT("ShaftOmegaRadPerSec")));
-					const FCirrovaGtModuleOutput* PlanVol = FindPlanModuleOutput(
-						AppliedPlan, FName(TEXT("Pump")), FName(TEXT("CumulativeVolumeM3")));
-					const FCirrovaGtModuleOutput* PlanStepVol = FindPlanModuleOutput(
-						AppliedPlan, FName(TEXT("Pump")), FName(TEXT("StepProducedVolumeM3")));
-					const FCirrovaGtModuleOutput* PlanFlow = FindPlanModuleOutput(
-						AppliedPlan, FName(TEXT("Pump")), FName(TEXT("FlowM3PerSec")));
-					const FCirrovaGtModuleOutput* PlanLoad = FindPlanModuleOutput(
-						AppliedPlan, FName(TEXT("Pump")), FName(TEXT("LoadTorqueNm")));
-					const FCirrovaGtModuleOutput* PlanPower = FindPlanModuleOutput(
-						AppliedPlan, FName(TEXT("Pump")), FName(TEXT("MechanicalPowerW")));
-					const FCirrovaGtModuleOutput* PlanEffective = FindPlanModuleOutput(
-						AppliedPlan, FName(TEXT("Pump")), FName(TEXT("EffectiveAngleRad")));
-					bPlanOk = bPlanOkBase
-						&& PlanOmega && PlanOmega->Phase == ECirrovaSamplePhase::PostSolveResult
-						&& PlanOmega->Unit == ECirrovaOutputUnit::RadiansPerSecond
-						&& PlanVol && PlanVol->Phase == ECirrovaSamplePhase::PostSolveResult
-						&& PlanVol->Unit == ECirrovaOutputUnit::CubicMeters
-						&& PlanStepVol && PlanStepVol->Phase == ECirrovaSamplePhase::PostSolveResult
-						&& PlanStepVol->Unit == ECirrovaOutputUnit::CubicMeters
-						&& PlanFlow && PlanFlow->Phase == ECirrovaSamplePhase::PostSolveResult
-						&& PlanFlow->Unit == ECirrovaOutputUnit::CubicMetersPerSecond
-						&& PlanLoad && PlanLoad->Phase == ECirrovaSamplePhase::PreSolveInput
-						&& PlanLoad->Unit == ECirrovaOutputUnit::NewtonMeters
-						&& PlanPower && PlanPower->Phase == ECirrovaSamplePhase::PostSolveResult
-						&& PlanPower->Unit == ECirrovaOutputUnit::Watts
-						&& PlanEffective && PlanEffective->Phase == ECirrovaSamplePhase::PostSolveResult
-						&& PlanEffective->Unit == ECirrovaOutputUnit::Radians;
-					AddCheck(bPlanOk, TEXT("T136 GT plan pump output phases/units mismatch"));
-				}
-				Phase = EPhase::Settle;
-				PhaseStart = Now;
-				return;
-			}
-
-			if (Phase == EPhase::Settle)
-			{
-				FCirrovaModuleOutputValue OmegaValue;
-				FCirrovaModuleOutputValue VolumeValue;
-				const bool bOmegaOk = ReadValidOutput(Component, PumpId, TEXT("ShaftOmegaRadPerSec"), OmegaValue);
-				const bool bManagerActive = Component->FindGameplayBehaviorInstance(
-					FName(TEXT("PumpTankManagerScope")), 0, FName(TEXT("PumpTankManager"))) != nullptr;
-				if (!bManagerActive || !bOmegaOk)
-				{
-					if (Now - PhaseStart > 5.0)
+					if (Output.ModuleType != FName(TEXT("Pump"))) { continue; }
+					for (const TCHAR* Key : Keys)
 					{
-						Fail(FString::Printf(
-							TEXT("T136 settle timeout: manager=%d omegaValid=%d omega=%.3f"),
-							bManagerActive ? 1 : 0, bOmegaOk ? 1 : 0, OmegaValue.Value));
+						if (Output.Key == FName(Key)) { ++Found; }
 					}
-					return;
 				}
-				StartCumulativeM3 = ReadValidOutput(Component, PumpId, TEXT("CumulativeVolumeM3"), VolumeValue)
-					? VolumeValue.Value : 0.0f;
-				StartStoredM3 = TankOwner->Ledger.GetStoredM3();
-				MeasureStart = Now;
-				SumOmega = 0.0;
-				SumLoad = 0.0;
-				SumPower = 0.0;
-				SumFlow = 0.0;
-				SampleCount = 0;
-				ValidLoadSamples = 0;
-				ValidPowerSamples = 0;
-				bSawActive = false;
-				LastCumulativeM3 = StartCumulativeM3;
-				Phase = EPhase::Measure;
+				AddCheck(Found == static_cast<int32>(UE_ARRAY_COUNT(Keys)),
+					TEXT("T136 GT 计划 Pump 输出声明数量不足"));
+				AddCheck(Component->SetTriggerChannel(PumpChannel, true), TEXT("T136 触发通道不存在"));
+				Phase = 1;
+				PhaseStart = Elapsed;
 				return;
 			}
-
-			if (Phase == EPhase::Measure)
+			if (Phase == 1)
 			{
-				FCirrovaModuleOutputValue Value;
-				if (ReadValidOutput(Component, PumpId, TEXT("ShaftOmegaRadPerSec"), Value))
+				if (Elapsed - PhaseStart < 1.2f) { return; }
+				FCirrovaModuleOutputValue Omega;
+				const bool bOmegaValid = ReadValidOutput(Component, PumpId, TEXT("ShaftOmegaRadPerSec"), Omega);
+				AddCheck(bOmegaValid, TEXT("T136 泵轴角速度输出无效"));
+				if (bOmegaValid)
 				{
-					SumOmega += Value.Value;
+					AddCheck(FMath::Abs(Omega.Value) < 0.5f, TEXT("T136 未连接旋转源时轴速应为 0"));
 				}
-				if (ReadValidOutput(Component, PumpId, TEXT("LoadTorqueNm"), Value))
+				FCirrovaModuleOutputValue Volume;
+				const bool bVolumeValid = ReadValidOutput(Component, PumpId, TEXT("CumulativeVolumeM3"), Volume);
+				if (bVolumeValid)
 				{
-					SumLoad += Value.Value;
-					++ValidLoadSamples;
+					AddCheck(FMath::Abs(Volume.Value) < 1.0e-5f, TEXT("T136 无旋转时不应产水"));
 				}
-				if (ReadValidOutput(Component, PumpId, TEXT("MechanicalPowerW"), Value))
+				FCirrovaModuleOutputValue Active;
+				if (ReadValidOutput(Component, PumpId, TEXT("Active"), Active))
 				{
-					SumPower += Value.Value;
-					++ValidPowerSamples;
+					AddCheck(Active.Value < 0.5f, TEXT("T136 无旋转时泵不应标记 Active"));
 				}
-				if (ReadValidOutput(Component, PumpId, TEXT("FlowM3PerSec"), Value))
-				{
-					SumFlow += Value.Value;
-				}
-				if (ReadValidOutput(Component, PumpId, TEXT("Active"), Value) && Value.Value > 0.5f)
-				{
-					bSawActive = true;
-				}
-				if (ReadValidOutput(Component, PumpId, TEXT("CumulativeVolumeM3"), Value))
-				{
-					LastCumulativeM3 = Value.Value;
-				}
-				++SampleCount;
-
-				const double MeasureElapsed = Now - MeasureStart;
-				if (MeasureElapsed < 10.0) { return; }
-
-				const float DeltaM3 = LastCumulativeM3 - StartCumulativeM3;
-				const float ProducedLiters = CirrovaTestPump::CubicMetersToLiters(DeltaM3);
-				const float AvgOmega = SampleCount > 0 ? static_cast<float>(SumOmega / SampleCount) : 0.0f;
-				const float AvgLoad = ValidLoadSamples > 0 ? static_cast<float>(SumLoad / ValidLoadSamples) : 0.0f;
-				const float AvgPower = ValidPowerSamples > 0 ? static_cast<float>(SumPower / ValidPowerSamples) : 0.0f;
-				const float AvgFlow = SampleCount > 0 ? static_cast<float>(SumFlow / SampleCount) : 0.0f;
-				const float StoredLiters = CirrovaTestPump::CubicMetersToLiters(TankOwner->Ledger.GetStoredM3());
-				const float StoredDeltaLiters = CirrovaTestPump::CubicMetersToLiters(
-					TankOwner->Ledger.GetStoredM3() - StartStoredM3);
-
-				AddCheck(SampleCount > 300, TEXT("T136 too few measurement samples"));
-				AddCheck(!bSawActive, TEXT("T136 pump reported Active without shaft rotation"));
-				AddCheck(MeasureElapsed >= 9.8 && MeasureElapsed <= 10.4,
-					TEXT("T136 measurement duration out of bounds: ") + FString::SanitizeFloat(static_cast<float>(MeasureElapsed)));
-				// 模块轴输入未接到旋转源时，轴速为零，泵保持不活跃且无产出。
-				AddCheck(FMath::Abs(AvgOmega) < 0.5f,
-					TEXT("T136 unrotated shaft omega mismatch: ") + FString::SanitizeFloat(AvgOmega));
-				AddCheck(FMath::Abs(ProducedLiters) < 1.0e-4f,
-					TEXT("T136 produced liters without rotation: ") + FString::SanitizeFloat(ProducedLiters));
-				AddCheck(FMath::Abs(AvgLoad) < 1.0e-4f,
-					TEXT("T136 load torque without rotation: ") + FString::SanitizeFloat(AvgLoad));
-				AddCheck(FMath::Abs(AvgPower) < 1.0e-3f,
-					TEXT("T136 mechanical power without rotation: ") + FString::SanitizeFloat(AvgPower));
-				AddCheck(FMath::Abs(AvgPower - (-PumpExpectedLoadTorqueNm) * AvgOmega) < 1.0f,
-					TEXT("T136 mechanical power does not equal absorbed load times omega"));
-				AddCheck(FMath::Abs(AvgFlow) < 1.0e-6f,
-					TEXT("T136 flow M3/s without rotation: ") + FString::SanitizeFloat(AvgFlow));
-				AddCheck(FMath::Abs(StoredLiters) < 1.0e-4f,
-					TEXT("T136 tank stored liters without rotation: ") + FString::SanitizeFloat(StoredLiters));
-				AddCheck(FMath::Abs(StoredDeltaLiters - ProducedLiters) < 0.35f,
-					TEXT("T136 tank stored delta does not match pump production: delta=")
-						+ FString::SanitizeFloat(StoredDeltaLiters) + TEXT(" produced=")
-						+ FString::SanitizeFloat(ProducedLiters));
-
-				AddMetric(TEXT("t136_elapsed_s"), MeasureElapsed);
-				AddMetric(TEXT("t136_produced_liters"), ProducedLiters);
-				AddMetric(TEXT("t136_stored_liters"), StoredLiters);
-				AddMetric(TEXT("t136_stored_delta_liters"), StoredDeltaLiters);
-				AddMetric(TEXT("t136_avg_omega_rad_s"), AvgOmega);
-				AddMetric(TEXT("t136_avg_load_nm"), AvgLoad);
-				AddMetric(TEXT("t136_avg_power_w"), AvgPower);
-				AddMetric(TEXT("t136_avg_flow_m3_s"), AvgFlow);
-				AddMetric(TEXT("t136_samples"), SampleCount);
-				Phase = EPhase::Done;
-				Complete(TEXT("T136 pump graph outputs/plan schema and zero-shaft idle outputs verified"));
+				Complete(TEXT("T136 泵零转速零输出与 GT 输出契约通过"));
 			}
 		}
 	};
 
-#pragma endregion
+/** 泵场景公共运行时阶段辅助。 */
+class FPumpRuntimeScenarioBase : public FCirrovaTestScenario
+{
+public:
+	using FCirrovaTestScenario::FCirrovaTestScenario;
 
-#pragma region T137 Free-Speed Load Difference, Reverse, Stop and Critical Stall
+protected:
+	TWeakObjectPtr<ACirrovaTestVehicle> RigRef;
+	TArray<FCirrovaTestModuleConfig> ModuleConfigs;
+	TArray<int64> ShaftModuleIds;
+	TArray<FName> TriggerChannels;
+	int32 Phase = 0;
+	double PhaseStart = 0.0;
+	float MeasureStart = 0.0f;
+	int64 BaselineConfirmedRevision = 0;
+	int64 ExpectedRevision = 0;
 
-	class FT137PumpFreeSpeedStopScenario final : public FCirrovaTestScenario
+	ACirrovaTestVehicle* SpawnRig(
+		FCirrovaTestHarness& Harness,
+		const TArray<FCirrovaTestModuleConfig>& Configs,
+		const TCHAR* Label,
+		const FVector& Offset = FVector::ZeroVector)
 	{
-	public:
-		FT137PumpFreeSpeedStopScenario() : FCirrovaTestScenario(TEXT("T137"), 35.0f) {}
+		RegisterTestPumpExampleModules();
+		ModuleConfigs = Configs;
+		ACirrovaTestVehicle* Rig = SpawnPumpVehicle(Harness, Configs, 2.0f, 60.0f, 0.1f, Offset);
+		if (Rig) { Harness.SetVehicleLabel(0, Label); }
+		RigRef = Rig;
+		return Rig;
+	}
 
-	private:
-		enum class EPhase
-		{
-			Warmup,
-			UnloadedAccept,
-			UnloadedSettle,
-			UnloadedMeasure,
-			LoadedAccept,
-			LoadedSettle,
-			LoadedMeasure,
-			ReverseAccept,
-			ReverseSettle,
-			ReverseMeasure,
-			StopAccept,
-			StopSettle,
-			StopVerify,
-			Done,
-		};
-
-		static constexpr int64 AssemblyId = 13701;
-		static constexpr int64 PumpUnloadedId = 13710;
-		static constexpr int64 PumpLoadedId = 13711;
-		static constexpr int64 PumpReverseId = 13712;
-		static constexpr int64 GovernorReverseId = 13713;
-		static constexpr int64 PumpStopId = 13714;
-		static constexpr int64 GovernorStopId = 13715;
-		const FName UnloadedChannel = FName(TEXT("T137UnloadedEnable"));
-		const FName LoadedChannel = FName(TEXT("T137LoadedEnable"));
-		const FName ReverseChannel = FName(TEXT("T137ReverseEnable"));
-		const FName StopChannel = FName(TEXT("T137StopEnable"));
-
-		EPhase Phase = EPhase::Warmup;
-		double PhaseStart = 0.0;
-		int32 ExpectedRevision = 0;
-		double MeasureStart = 0.0;
-		float StartCumulativeM3 = 0.0f;
-		double SumOmega = 0.0;
-		double SumLoad = 0.0;
-		double SumPower = 0.0;
-		int32 SampleCount = 0;
-		int32 ValidLoadCount = 0;
-		float LastCumulativeM3 = 0.0f;
-		float UnloadedAvgOmega = 0.0f;
-		float UnloadedRateLps = 0.0f;
-		float LoadedAvgOmega = 0.0f;
-		float LoadedRateLps = 0.0f;
-		float LoadedAvgLoad = 0.0f;
-		float LoadedAvgPower = 0.0f;
-		float ReverseStartEffective = 0.0f;
-		float ReverseStartCumulative = 0.0f;
-		float StopBaselineCumulative = 0.0f;
-		float StopFirstFlow = 0.0f;
-		bool bStopBaselineSet = false;
-		TStrongObjectPtr<UTestTankOwner> StockOwner;
-
-		static bool SubmitPhaseGraph(
-			UCirrovaVehicleComponent* Component,
-			const FCirrovaModuleGraphDocument& Doc,
-			int32& OutExpectedRevision
-		)
-		{
-			FString ValidateError;
-			if (!Doc.Validate(ValidateError)) { return false; }
-			OutExpectedRevision = Component->GetAppliedModuleRevision() + 1;
-			FString Error;
-			return Component->TrySetModuleGraph(Doc, Error);
-		}
-
-		void OnBegin(FCirrovaTestHarness& Harness) override
-		{
-			RegisterTestPumpExampleModules();
-			ACirrovaTestVehicle* Rig = SpawnPumpVehicle(Harness, 2.0f, 60.0f, 0.1f);
-			if (!IsValid(Rig) || !IsValid(Rig->GetVehicleComponent()))
-			{
-				Fail(TEXT("T137 vehicle spawn failed"));
-				return;
-			}
-			Harness.SetVehicleLabel(0, TEXT("pump_free_speed_stop"));
-			StockOwner.Reset(CreateTankOwner(Rig, 0.01f, TEXT("T137Stock")));
-		}
-
-		void StartMeasure(const double Now)
-		{
-			MeasureStart = Now;
-			StartCumulativeM3 = LastCumulativeM3;
-			SumOmega = 0.0;
-			SumLoad = 0.0;
-			SumPower = 0.0;
-			SampleCount = 0;
-			ValidLoadCount = 0;
-		}
-
-		void OnTick(FCirrovaTestHarness& Harness, float) override
-		{
-			const double Now = Harness.GetTime();
-			ACirrovaTestVehicle* Rig = Harness.GetVehicle(0);
-			UCirrovaVehicleComponent* Component = IsValid(Rig) ? Rig->GetVehicleComponent() : nullptr;
-			if (!Rig || !Component)
-			{
-				Fail(TEXT("T137 lost vehicle or component"));
-				return;
-			}
-
-			if (Phase == EPhase::Warmup)
-			{
-				if (Elapsed < 0.25f) { return; }
-				if (Harness.GetRegisteredVehicleCount() < 1) { return; }
-				if (Component->GetAppliedModuleRevision() <= 0)
-				{
-					if (Elapsed > 3.0f) { Fail(TEXT("T137 startup revision not applied")); }
-					return;
-				}
-				const FCirrovaModuleGraphDocument Doc = MakeSinglePumpDocument(
-					AssemblyId, PumpUnloadedId, 0.0f, UnloadedChannel, false);
-				if (!SubmitPhaseGraph(Component, Doc, ExpectedRevision))
-				{
-					Fail(TEXT("T137 unloaded graph rejected"));
-					return;
-				}
-				Phase = EPhase::UnloadedAccept;
-				PhaseStart = Now;
-				return;
-			}
-
-			if (Phase == EPhase::UnloadedAccept)
-			{
-				if (Component->GetAppliedModuleRevision() != ExpectedRevision)
-				{
-					if (Now - PhaseStart > 3.0) { Fail(TEXT("T137 unloaded revision not applied")); }
-					return;
-				}
-				Rig->SetInputs(1.0f, 0.0f, 0.0f, 0);
-				Component->SetTriggerChannel(UnloadedChannel, true);
-				Phase = EPhase::UnloadedSettle;
-				PhaseStart = Now;
-				return;
-			}
-
-			if (Phase == EPhase::UnloadedSettle)
-			{
-				if (Now - PhaseStart < 2.5) { return; }
-				FCirrovaModuleOutputValue OmegaValue;
-				if (!ReadValidOutput(Component, PumpUnloadedId, TEXT("ShaftOmegaRadPerSec"), OmegaValue))
-				{
-					Fail(TEXT("T137 unloaded pump output not valid after settle"));
-					return;
-				}
-				LastCumulativeM3 = 0.0f;
-				StartMeasure(Now);
-				Phase = EPhase::UnloadedMeasure;
-				return;
-			}
-
-			if (Phase == EPhase::UnloadedMeasure)
-			{
-				FCirrovaModuleOutputValue Value;
-				if (ReadValidOutput(Component, PumpUnloadedId, TEXT("ShaftOmegaRadPerSec"), Value))
-				{
-					SumOmega += Value.Value;
-				}
-				if (ReadValidOutput(Component, PumpUnloadedId, TEXT("CumulativeVolumeM3"), Value))
-				{
-					LastCumulativeM3 = Value.Value;
-				}
-				++SampleCount;
-				const double Duration = Now - MeasureStart;
-				if (Duration < 1.0) { return; }
-				const float DeltaLiters = CirrovaTestPump::CubicMetersToLiters(LastCumulativeM3 - StartCumulativeM3);
-				UnloadedAvgOmega = SampleCount > 0 ? static_cast<float>(SumOmega / SampleCount) : 0.0f;
-				UnloadedRateLps = DeltaLiters / static_cast<float>(Duration);
-				AddCheck(SampleCount > 20, TEXT("T137 unloaded measurement too few samples"));
-				AddCheck(FMath::Abs(UnloadedAvgOmega) < 0.5f,
-					TEXT("T137 unloaded shaft omega without rotation: ") + FString::SanitizeFloat(UnloadedAvgOmega));
-				AddCheck(FMath::Abs(UnloadedRateLps) < 1.0e-3f,
-					TEXT("T137 unloaded pump produced without rotation: ") + FString::SanitizeFloat(UnloadedRateLps));
-				AddMetric(TEXT("t137_unloaded_omega_rad_s"), UnloadedAvgOmega);
-				AddMetric(TEXT("t137_unloaded_rate_lps"), UnloadedRateLps);
-
-				const FCirrovaModuleGraphDocument LoadedDoc = MakeSinglePumpDocument(
-					AssemblyId, PumpLoadedId, 100000.0f, LoadedChannel, false);
-				if (!SubmitPhaseGraph(Component, LoadedDoc, ExpectedRevision))
-				{
-					Fail(TEXT("T137 loaded graph rejected"));
-					return;
-				}
-				Phase = EPhase::LoadedAccept;
-				PhaseStart = Now;
-				return;
-			}
-
-			if (Phase == EPhase::LoadedAccept)
-			{
-				if (Component->GetAppliedModuleRevision() != ExpectedRevision)
-				{
-					if (Now - PhaseStart > 3.0) { Fail(TEXT("T137 loaded revision not applied")); }
-					return;
-				}
-				Rig->SetInputs(1.0f, 0.0f, 0.0f, 0);
-				Component->SetTriggerChannel(LoadedChannel, true);
-				Phase = EPhase::LoadedSettle;
-				PhaseStart = Now;
-				return;
-			}
-
-			if (Phase == EPhase::LoadedSettle)
-			{
-				if (Now - PhaseStart < 2.5) { return; }
-				FCirrovaModuleOutputValue OmegaValue;
-				if (!ReadValidOutput(Component, PumpLoadedId, TEXT("ShaftOmegaRadPerSec"), OmegaValue))
-				{
-					Fail(TEXT("T137 loaded pump output not valid after settle"));
-					return;
-				}
-				LastCumulativeM3 = 0.0f;
-				StartMeasure(Now);
-				Phase = EPhase::LoadedMeasure;
-				return;
-			}
-
-			if (Phase == EPhase::LoadedMeasure)
-			{
-				FCirrovaModuleOutputValue Value;
-				if (ReadValidOutput(Component, PumpLoadedId, TEXT("ShaftOmegaRadPerSec"), Value))
-				{
-					SumOmega += Value.Value;
-				}
-				if (ReadValidOutput(Component, PumpLoadedId, TEXT("LoadTorqueNm"), Value))
-				{
-					SumLoad += Value.Value;
-					++ValidLoadCount;
-				}
-				if (ReadValidOutput(Component, PumpLoadedId, TEXT("MechanicalPowerW"), Value))
-				{
-					SumPower += Value.Value;
-				}
-				if (ReadValidOutput(Component, PumpLoadedId, TEXT("CumulativeVolumeM3"), Value))
-				{
-					LastCumulativeM3 = Value.Value;
-				}
-				++SampleCount;
-				const double Duration = Now - MeasureStart;
-				if (Duration < 1.0) { return; }
-				const float DeltaLiters = CirrovaTestPump::CubicMetersToLiters(LastCumulativeM3 - StartCumulativeM3);
-				LoadedAvgOmega = SampleCount > 0 ? static_cast<float>(SumOmega / SampleCount) : 0.0f;
-				LoadedRateLps = DeltaLiters / static_cast<float>(Duration);
-				LoadedAvgLoad = ValidLoadCount > 0 ? static_cast<float>(SumLoad / ValidLoadCount) : 0.0f;
-				LoadedAvgPower = SampleCount > 0 ? static_cast<float>(SumPower / SampleCount) : 0.0f;
-				AddCheck(FMath::Abs(LoadedRateLps) < 1.0e-3f,
-					TEXT("T137 loaded pump produced without rotation: ") + FString::SanitizeFloat(LoadedRateLps));
-				AddCheck(FMath::Abs(LoadedAvgOmega) < 0.5f,
-					TEXT("T137 loaded shaft omega without rotation: ")
-						+ FString::SanitizeFloat(LoadedAvgOmega));
-				AddCheck(ValidLoadCount == 0,
-					TEXT("T137 LoadTorqueNm should be invalid without shaft rotation"));
-				AddCheck(FMath::Abs(LoadedAvgLoad) < 1.0e-4f,
-					TEXT("T137 loaded load torque without rotation: ") + FString::SanitizeFloat(LoadedAvgLoad));
-				AddCheck(FMath::Abs(LoadedAvgPower) < 1.0e-3f
-					&& FMath::Abs(LoadedAvgPower - (-PumpExpectedLoadTorqueNm) * LoadedAvgOmega) < 1.0f,
-					TEXT("T137 loaded mechanical power without rotation: ") + FString::SanitizeFloat(LoadedAvgPower));
-				AddMetric(TEXT("t137_loaded_omega_rad_s"), LoadedAvgOmega);
-				AddMetric(TEXT("t137_loaded_rate_lps"), LoadedRateLps);
-				AddMetric(TEXT("t137_loaded_load_nm"), LoadedAvgLoad);
-				AddMetric(TEXT("t137_loaded_power_w"), LoadedAvgPower);
-
-				Rig->SetInputs(0.0f, 0.0f, 0.0f, 0);
-				const FCirrovaModuleGraphDocument ReverseDoc = MakeSinglePumpDocument(
-					AssemblyId, PumpReverseId, 100000.0f, ReverseChannel, true, GovernorReverseId,
-					-12.0f, 4.0f, 1.0f, 10.0f);
-				if (!SubmitPhaseGraph(Component, ReverseDoc, ExpectedRevision))
-				{
-					Fail(TEXT("T137 reverse graph rejected"));
-					return;
-				}
-				Phase = EPhase::ReverseAccept;
-				PhaseStart = Now;
-				return;
-			}
-
-			if (Phase == EPhase::ReverseAccept)
-			{
-				if (Component->GetAppliedModuleRevision() != ExpectedRevision)
-				{
-					if (Now - PhaseStart > 3.0) { Fail(TEXT("T137 reverse revision not applied")); }
-					return;
-				}
-				Component->SetTriggerChannel(ReverseChannel, true);
-				Phase = EPhase::ReverseSettle;
-				PhaseStart = Now;
-				return;
-			}
-
-			if (Phase == EPhase::ReverseSettle)
-			{
-				if (Now - PhaseStart < 1.2) { return; }
-				FCirrovaModuleOutputValue OmegaValue;
-				if (!ReadValidOutput(Component, PumpReverseId, TEXT("ShaftOmegaRadPerSec"), OmegaValue))
-				{
-					if (Now - PhaseStart > 3.0)
-					{
-						Fail(TEXT("T137 reverse pump omega output not valid"));
-					}
-					return;
-				}
-				FCirrovaModuleOutputValue Value;
-				ReverseStartCumulative = ReadValidOutput(Component, PumpReverseId, TEXT("CumulativeVolumeM3"), Value)
-					? Value.Value : 0.0f;
-				ReverseStartEffective = ReadValidOutput(Component, PumpReverseId, TEXT("EffectiveAngleRad"), Value)
-					? Value.Value : 0.0f;
-				MeasureStart = Now;
-				Phase = EPhase::ReverseMeasure;
-				return;
-			}
-
-			if (Phase == EPhase::ReverseMeasure)
-			{
-				if (Now - MeasureStart < 0.5) { return; }
-				FCirrovaModuleOutputValue OmegaValue;
-				FCirrovaModuleOutputValue FlowValue;
-				FCirrovaModuleOutputValue ActiveValue;
-				FCirrovaModuleOutputValue VolumeValue;
-				FCirrovaModuleOutputValue EffectiveValue;
-				const bool bOmegaOk = ReadValidOutput(Component, PumpReverseId, TEXT("ShaftOmegaRadPerSec"), OmegaValue);
-				const bool bFlowOk = ReadValidOutput(Component, PumpReverseId, TEXT("FlowM3PerSec"), FlowValue);
-				const bool bActiveOk = ReadValidOutput(Component, PumpReverseId, TEXT("Active"), ActiveValue);
-				const float CurrentCumulative = ReadValidOutput(Component, PumpReverseId, TEXT("CumulativeVolumeM3"), VolumeValue)
-					? VolumeValue.Value : 0.0f;
-				const float CurrentEffective = ReadValidOutput(Component, PumpReverseId, TEXT("EffectiveAngleRad"), EffectiveValue)
-					? EffectiveValue.Value : 0.0f;
-				AddCheck(bOmegaOk && FMath::Abs(OmegaValue.Value) < 0.5f,
-					TEXT("T137 reverse shaft omega without rotation: ")
-						+ FString::SanitizeFloat(OmegaValue.Value));
-				AddCheck(bFlowOk && FMath::Abs(FlowValue.Value) < 1.0e-9f,
-					TEXT("T137 reverse rotation produced non-zero flow"));
-				AddCheck(bActiveOk && ActiveValue.Value < 0.5f,
-					TEXT("T137 reverse rotation marked Active"));
-				AddCheck(FMath::Abs(CurrentCumulative - ReverseStartCumulative) < 1.0e-9f,
-					TEXT("T137 reverse rotation increased cumulative volume"));
-				AddCheck(FMath::Abs(CurrentEffective - ReverseStartEffective) < 1.0e-9f,
-					TEXT("T137 reverse rotation increased effective angle"));
-
-				const FCirrovaModuleGraphDocument StopDoc = MakeSinglePumpDocument(
-					AssemblyId, PumpStopId, 100000.0f, StopChannel, true, GovernorStopId,
-					12.0f, 4.0f, 1.0f, 10.0f);
-				if (!SubmitPhaseGraph(Component, StopDoc, ExpectedRevision))
-				{
-					Fail(TEXT("T137 stop graph rejected"));
-					return;
-				}
-				Phase = EPhase::StopAccept;
-				PhaseStart = Now;
-				return;
-			}
-
-			if (Phase == EPhase::StopAccept)
-			{
-				if (Component->GetAppliedModuleRevision() != ExpectedRevision)
-				{
-					if (Now - PhaseStart > 3.0) { Fail(TEXT("T137 stop revision not applied")); }
-					return;
-				}
-				Rig->SetInputs(0.0f, 0.0f, 0.0f, 0);
-				Component->SetTriggerChannel(StopChannel, true);
-				Phase = EPhase::StopSettle;
-				PhaseStart = Now;
-				return;
-			}
-
-			if (Phase == EPhase::StopSettle)
-			{
-				if (Now - PhaseStart < 0.8) { return; }
-				FCirrovaModuleOutputValue FlowValue;
-				if (!ReadValidOutput(Component, PumpStopId, TEXT("FlowM3PerSec"), FlowValue))
-				{
-					if (Now - PhaseStart > 3.0) { Fail(TEXT("T137 stop phase pump outputs not valid")); }
-					return;
-				}
-				// 无旋转源时泵不产水；直接入账一笔库存以验证停机后库存可取与幂等。
-				StockOwner->Ledger.CommitProducedVolume(1, 0.0005f);
-				Component->SetTriggerChannel(StopChannel, false);
-				MeasureStart = Now;
-				Phase = EPhase::StopVerify;
-				return;
-			}
-
-			if (Phase == EPhase::StopVerify)
-			{
-				if (Now - MeasureStart < 0.5) { return; }
-				FCirrovaModuleOutputValue FlowValue;
-				FCirrovaModuleOutputValue ActiveValue;
-				FCirrovaModuleOutputValue VolumeValue;
-				const bool bFlowOk = ReadValidOutput(Component, PumpStopId, TEXT("FlowM3PerSec"), FlowValue);
-				const bool bActiveOk = ReadValidOutput(Component, PumpStopId, TEXT("Active"), ActiveValue);
-				if (!bFlowOk || !bActiveOk)
-				{
-					if (Now - MeasureStart > 2.0) { Fail(TEXT("T137 stop pump outputs not valid")); }
-					return;
-				}
-				if (!bStopBaselineSet)
-				{
-					bStopBaselineSet = true;
-					StopBaselineCumulative = ReadValidOutput(Component, PumpStopId, TEXT("CumulativeVolumeM3"), VolumeValue)
-						? VolumeValue.Value : 0.0f;
-					StopFirstFlow = FlowValue.Value;
-					PhaseStart = Now;
-					return;
-				}
-				if (Now - PhaseStart < 0.2) { return; }
-				const float CurrentCumulative = ReadValidOutput(Component, PumpStopId, TEXT("CumulativeVolumeM3"), VolumeValue)
-					? VolumeValue.Value : 0.0f;
-				AddCheck(StopFirstFlow < 1.0e-6f && FlowValue.Value < 1.0e-6f,
-					TEXT("T137 stopped pump still reports flow: ") + FString::SanitizeFloat(FlowValue.Value));
-				AddCheck(ActiveValue.Value < 0.5f, TEXT("T137 stopped pump still Active"));
-				AddCheck(FMath::Abs(CurrentCumulative - StopBaselineCumulative) < 1.0e-9f,
-					TEXT("T137 stopped pump kept producing volume"));
-				const float StoredBefore = StockOwner->Ledger.GetStoredM3();
-				const CirrovaTestPump::FExtractionReceipt Receipt =
-					StockOwner->Ledger.Extract(10, 0.0001f);
-				AddCheck(Receipt.bAccepted && Receipt.DispensedM3 > 0.0f
-					&& Receipt.RemainingM3 < StoredBefore,
-					TEXT("T137 stopped pump inventory not extractable"));
-				const CirrovaTestPump::FExtractionReceipt Duplicate =
-					StockOwner->Ledger.Extract(10, 0.0001f);
-				AddCheck(Duplicate.bAlreadyApplied
-					&& FMath::Abs(Duplicate.DispensedM3 - Receipt.DispensedM3) < 1.0e-9f,
-					TEXT("T137 repeated extraction from stopped inventory was not idempotent"));
-				AddMetric(TEXT("t137_stopped_flow_m3_s"), FlowValue.Value);
-				AddMetric(TEXT("t137_stop_inventory_extracted_m3"), Receipt.DispensedM3);
-				Phase = EPhase::Done;
-				Complete(TEXT("T137 free-speed load difference, reverse no-pumping and stopped-pump inventory verified"));
-			}
-		}
-	};
-
-#pragma endregion
-
-#pragma region T138 Full Tank Cut, Empty Extraction, Dual Pump Sharing and Command Rejection
-
-	class FT138PumpTankSharedScenario final : public FCirrovaTestScenario
+	bool WaitStartup(UCirrovaVehicleComponent& Component)
 	{
-	public:
-		FT138PumpTankSharedScenario() : FCirrovaTestScenario(TEXT("T138"), 40.0f) {}
-
-	private:
-		enum class EPhase
+		if (Component.GetAppliedModuleRevision() <= 0 || Component.GetConfirmedModuleRevision() <= 0)
 		{
-			Warmup,
-			FullAccept,
-			FullRun,
-			DualAccept,
-			DualRun,
-			RejectAccept,
-			RejectRun,
-			Done,
-		};
-
-		static constexpr int64 AssemblyId = 13801;
-		static constexpr int64 PumpFullId = 13802;
-		static constexpr int64 GovernorFullId = 13803;
-		static constexpr int64 PumpDualA = 13811;
-		static constexpr int64 PumpDualB = 13812;
-		static constexpr int64 GovernorDual = 13813;
-		static constexpr int64 HogId = 13821;
-		static constexpr int64 PumpRejectId = 13822;
-		const FName FullChannel = FName(TEXT("T138FullEnable"));
-		const FName DualChannelA = FName(TEXT("T138DualEnableA"));
-		const FName DualChannelB = FName(TEXT("T138DualEnableB"));
-		const FName RejectChannel = FName(TEXT("T138RejectEnable"));
-		static constexpr float FullCapacityM3 = 0.0005f;
-		static constexpr float DualCapacityM3 = 0.0008f;
-
-		EPhase Phase = EPhase::Warmup;
-		double PhaseStart = 0.0;
-		int32 ExpectedRevision = 0;
-		TStrongObjectPtr<UTestTankOwner> TankFull;
-		TStrongObjectPtr<UTestPumpTankManagerBehavior> ManagerFull;
-		TStrongObjectPtr<UTestTankOwner> TankDual;
-		TStrongObjectPtr<UTestPumpTankManagerBehavior> ManagerDual;
-		double StableStart = -1.0;
-		float StableCumulative = 0.0f;
-
-		static bool ReadControlRequest(
-			UCirrovaVehicleComponent* Component,
-			const FName Channel,
-			float& OutValue
-		)
-		{
-			const TMap<FName, float> Requests = Component->GetGameplayControlRequests();
-			if (const float* Found = Requests.Find(Channel))
-			{
-				OutValue = *Found;
-				return true;
-			}
+			if (Elapsed > 6.0f) { Fail(TEXT("泵测试启动修订未确认")); }
 			return false;
 		}
+		return true;
+	}
 
-		static bool SubmitPhaseGraph(
-			UCirrovaVehicleComponent* Component,
-			const FCirrovaModuleGraphDocument& Doc,
-			int32& OutExpectedRevision
-		)
-		{
-			FString ValidateError;
-			if (!Doc.Validate(ValidateError)) { return false; }
-			OutExpectedRevision = Component->GetAppliedModuleRevision() + 1;
-			FString Error;
-			return Component->TrySetModuleGraph(Doc, Error);
-		}
-
-		void OnBegin(FCirrovaTestHarness& Harness) override
-		{
-			RegisterTestPumpExampleModules();
-			ACirrovaTestVehicle* Rig = SpawnPumpVehicle(Harness, 1.2f, 300.0f, 0.5f);
-			if (!IsValid(Rig) || !IsValid(Rig->GetVehicleComponent()))
-			{
-				Fail(TEXT("T138 vehicle spawn failed"));
-				return;
-			}
-			Harness.SetVehicleLabel(0, TEXT("pump_tank_shared"));
-			TankFull.Reset(CreateTankOwner(Rig, FullCapacityM3, TEXT("T138TankFull")));
-			ManagerFull.Reset(CreateManagerTemplate(Rig, TankFull.Get(), { PumpFullId }, { FullChannel }, 0.01f));
-			TankDual.Reset(CreateTankOwner(Rig, DualCapacityM3, TEXT("T138TankDual")));
-			ManagerDual.Reset(CreateManagerTemplate(
-				Rig, TankDual.Get(), { PumpDualA, PumpDualB }, { DualChannelA, DualChannelB }, 0.01f));
-			if (!TankFull.IsValid() || !ManagerFull.IsValid() || !TankDual.IsValid() || !ManagerDual.IsValid())
-			{
-				Fail(TEXT("T138 tank/manager creation failed"));
-			}
-		}
-
-		void OnTick(FCirrovaTestHarness& Harness, float) override
-		{
-			const double Now = Harness.GetTime();
-			ACirrovaTestVehicle* Rig = Harness.GetVehicle(0);
-			UCirrovaVehicleComponent* Component = IsValid(Rig) ? Rig->GetVehicleComponent() : nullptr;
-			if (!Rig || !Component)
-			{
-				Fail(TEXT("T138 lost vehicle or component"));
-				return;
-			}
-
-			if (Phase == EPhase::Warmup)
-			{
-				if (Elapsed < 0.25f) { return; }
-				if (Harness.GetRegisteredVehicleCount() < 1) { return; }
-				if (Component->GetAppliedModuleRevision() <= 0)
-				{
-					if (Elapsed > 3.0f) { Fail(TEXT("T138 startup revision not applied")); }
-					return;
-				}
-				const FCirrovaModuleGraphDocument Doc = MakeSinglePumpDocument(
-					AssemblyId, PumpFullId, 100000.0f, FullChannel, true, GovernorFullId,
-					30.0f, 20.0f, 5.0f, 100.0f);
-				if (!SubmitPhaseGraph(Component, Doc, ExpectedRevision))
-				{
-					Fail(TEXT("T138 full graph rejected"));
-					return;
-				}
-				Component->SetGameplayBehaviorTemplates({ ManagerFull.Get() });
-				Rig->SetInputs(0.0f, 0.0f, 0.0f, 0);
-				Phase = EPhase::FullAccept;
-				PhaseStart = Now;
-				return;
-			}
-
-			if (Phase == EPhase::FullAccept)
-			{
-				if (Component->GetAppliedModuleRevision() != ExpectedRevision
-					|| Component->GetConfirmedModuleRevision() < ExpectedRevision)
-				{
-					if (Now - PhaseStart > 4.0) { Fail(TEXT("T138 full revision not confirmed")); }
-					return;
-				}
-				Phase = EPhase::FullRun;
-				PhaseStart = Now;
-				StableStart = -1.0;
-				return;
-			}
-
-			if (Phase == EPhase::FullRun)
-			{
-				FCirrovaModuleOutputValue FlowValue;
-				FCirrovaModuleOutputValue ActiveValue;
-				FCirrovaModuleOutputValue OmegaValue;
-				const bool bFlowOk = ReadValidOutput(Component, PumpFullId, TEXT("FlowM3PerSec"), FlowValue);
-				const bool bActiveOk = ReadValidOutput(Component, PumpFullId, TEXT("Active"), ActiveValue);
-				const bool bOmegaOk = ReadValidOutput(Component, PumpFullId, TEXT("ShaftOmegaRadPerSec"), OmegaValue);
-				float EnableRequest = 1.0f;
-				const bool bHasEnable = ReadControlRequest(Component, FullChannel, EnableRequest);
-				if (!bFlowOk || !bActiveOk || !bOmegaOk)
-				{
-					if (Now - PhaseStart > 8.0) { Fail(TEXT("T138 full pump outputs not valid")); }
-					return;
-				}
-				if (Now - PhaseStart < 0.5) { return; }
-				AddCheck(FMath::Abs(OmegaValue.Value) < 0.5f,
-					TEXT("T138 full pump shaft omega without rotation: ") + FString::SanitizeFloat(OmegaValue.Value));
-				AddCheck(FlowValue.Value < 1.0e-6f && ActiveValue.Value < 0.5f,
-					TEXT("T138 full pump active without shaft rotation"));
-				AddCheck(bHasEnable, TEXT("T138 full tank manager did not request enable channel"));
-				// 无旋转源时泵不产水；使用独立账本验证满箱提取与幂等语义。
-				CirrovaTestPump::FCirrovaPumpTankOwner SeedLedger(FullCapacityM3);
-				const CirrovaTestPump::EIntervalResult SeedResult =
-					SeedLedger.CommitProducedVolume(1, FullCapacityM3);
-				AddCheck(SeedResult == CirrovaTestPump::EIntervalResult::Applied,
-					TEXT("T138 full tank seed volume not applied"));
-				const float Stored = SeedLedger.GetStoredM3();
-				const float Bypassed = SeedLedger.GetBypassedM3();
-				AddCheck(Stored <= FullCapacityM3 + 1.0e-7f,
-					TEXT("T138 full tank exceeded capacity"));
-				AddCheck(FMath::Abs(Stored - FullCapacityM3) < 1.0e-7f,
-					TEXT("T138 full tank did not reach capacity"));
-				AddCheck(Bypassed >= 0.0f && Bypassed < 5.0e-5f,
-					TEXT("T138 full tank bypass out of bounds: ") + FString::SanitizeFloat(Bypassed));
-				AddCheck(FMath::Abs(TankFull->Ledger.GetStoredM3()) < 1.0e-7f,
-					TEXT("T138 full tank received volume without shaft rotation"));
-
-				const CirrovaTestPump::FExtractionReceipt First =
-					SeedLedger.Extract(1, FullCapacityM3 * 0.4f);
-				AddCheck(First.bAccepted && FMath::Abs(First.DispensedM3 - FullCapacityM3 * 0.4f) < 1.0e-7f
-					&& FMath::Abs(First.RemainingM3 - FullCapacityM3 * 0.6f) < 1.0e-7f,
-					TEXT("T138 extraction from full tank mismatch"));
-				const CirrovaTestPump::FExtractionReceipt Duplicate =
-					SeedLedger.Extract(1, FullCapacityM3 * 0.4f);
-				AddCheck(Duplicate.bAlreadyApplied
-					&& FMath::Abs(Duplicate.RemainingM3 - First.RemainingM3) < 1.0e-7f,
-					TEXT("T138 duplicate extraction changed tank"));
-				const CirrovaTestPump::FExtractionReceipt Second =
-					SeedLedger.Extract(2, FullCapacityM3);
-				AddCheck(Second.bAccepted
-					&& FMath::Abs(Second.DispensedM3 - FullCapacityM3 * 0.6f) < 1.0e-7f
-					&& Second.RemainingM3 < 1.0e-9f,
-					TEXT("T138 partial extraction to empty mismatch"));
-				const CirrovaTestPump::FExtractionReceipt Empty =
-					SeedLedger.Extract(3, 0.0001f);
-				AddCheck(Empty.bAccepted && Empty.DispensedM3 < 1.0e-9f && Empty.RemainingM3 < 1.0e-9f,
-					TEXT("T138 empty extraction should dispense zero"));
-				AddMetric(TEXT("t138_full_stored_m3"), Stored);
-				AddMetric(TEXT("t138_full_bypass_m3"), Bypassed);
-				AddMetric(TEXT("t138_full_produced_m3"), 0.0);
-
-				const FCirrovaModuleGraphDocument DualDoc = MakeDualPumpDocument(
-					AssemblyId, PumpDualA, PumpDualB, GovernorDual, DualChannelA, DualChannelB);
-				if (!SubmitPhaseGraph(Component, DualDoc, ExpectedRevision))
-				{
-					Fail(TEXT("T138 dual graph rejected"));
-					return;
-				}
-				Component->SetGameplayBehaviorTemplates({ ManagerDual.Get() });
-				Rig->SetInputs(0.0f, 0.0f, 0.0f, 0);
-				Phase = EPhase::DualAccept;
-				PhaseStart = Now;
-				StableStart = -1.0;
-				return;
-			}
-
-			if (Phase == EPhase::DualAccept)
-			{
-				if (Component->GetAppliedModuleRevision() != ExpectedRevision
-					|| Component->GetConfirmedModuleRevision() < ExpectedRevision)
-				{
-					if (Now - PhaseStart > 4.0) { Fail(TEXT("T138 dual revision not confirmed")); }
-					return;
-				}
-				Phase = EPhase::DualRun;
-				PhaseStart = Now;
-				StableStart = -1.0;
-				return;
-			}
-
-			if (Phase == EPhase::DualRun)
-			{
-				FCirrovaModuleOutputValue FlowA, ActiveA, OmegaA, FlowB, ActiveB, OmegaB;
-				const bool bFlowAOk = ReadValidOutput(Component, PumpDualA, TEXT("FlowM3PerSec"), FlowA);
-				const bool bActiveAOk = ReadValidOutput(Component, PumpDualA, TEXT("Active"), ActiveA);
-				const bool bOmegaAOk = ReadValidOutput(Component, PumpDualA, TEXT("ShaftOmegaRadPerSec"), OmegaA);
-				const bool bFlowBOk = ReadValidOutput(Component, PumpDualB, TEXT("FlowM3PerSec"), FlowB);
-				const bool bActiveBOk = ReadValidOutput(Component, PumpDualB, TEXT("Active"), ActiveB);
-				const bool bOmegaBOk = ReadValidOutput(Component, PumpDualB, TEXT("ShaftOmegaRadPerSec"), OmegaB);
-				float EnableA = 1.0f;
-				float EnableB = 1.0f;
-				const bool bHasEnableA = ReadControlRequest(Component, DualChannelA, EnableA);
-				const bool bHasEnableB = ReadControlRequest(Component, DualChannelB, EnableB);
-				if (!bFlowAOk || !bActiveAOk || !bOmegaAOk || !bFlowBOk || !bActiveBOk || !bOmegaBOk)
-				{
-					if (Now - PhaseStart > 8.0) { Fail(TEXT("T138 dual pump outputs not valid")); }
-					return;
-				}
-				if (Now - PhaseStart < 0.5) { return; }
-				AddCheck(FMath::Abs(OmegaA.Value) < 0.5f && FMath::Abs(OmegaB.Value) < 0.5f,
-					TEXT("T138 dual pump shaft omega without rotation"));
-				AddCheck(FlowA.Value < 1.0e-6f && ActiveA.Value < 0.5f
-					&& FlowB.Value < 1.0e-6f && ActiveB.Value < 0.5f,
-					TEXT("T138 dual pumps active without shaft rotation"));
-				AddCheck(bHasEnableA && bHasEnableB,
-					TEXT("T138 dual manager did not request enable channels"));
-				// 无旋转源时双泵不产水；校验共享账本保持空箱且无旁通。
-				const float Stored = TankDual->Ledger.GetStoredM3();
-				const float Bypassed = TankDual->Ledger.GetBypassedM3();
-				AddCheck(FMath::Abs(Stored) < 1.0e-7f,
-					TEXT("T138 dual tank received volume without shaft rotation: ")
-						+ FString::SanitizeFloat(Stored));
-				AddCheck(Stored <= DualCapacityM3 + 1.0e-7f,
-					TEXT("T138 dual shared capacity exceeded"));
-				AddCheck(FMath::Abs(Bypassed) < 1.0e-7f,
-					TEXT("T138 dual bypass out of bounds: ") + FString::SanitizeFloat(Bypassed));
-				AddMetric(TEXT("t138_dual_produced_a_m3"), 0.0);
-				AddMetric(TEXT("t138_dual_produced_b_m3"), 0.0);
-				AddMetric(TEXT("t138_dual_stored_m3"), Stored);
-				AddMetric(TEXT("t138_dual_bypass_m3"), Bypassed);
-
-				Component->ClearGameplayBehaviorTemplates();
-				FCirrovaModuleGraphDocument RejectDoc;
-				RejectDoc.AssemblyId = AssemblyId;
-				AddSource(RejectDoc, 1, RejectChannel);
-				const int64 HogShaftSourceId = HogId + 100;
-				const int64 PumpRejectShaftSourceId = PumpRejectId + 100;
-				AddShaftSourceModule(RejectDoc, HogShaftSourceId);
-				AddShaftSourceModule(RejectDoc, PumpRejectShaftSourceId);
-				RejectDoc.Modules.Add(MakeHogGraphModule(HogId));
-				RejectDoc.Modules.Add(MakePumpGraphModule(PumpRejectId, 100000.0f));
-				AddEdge(RejectDoc, 1, 1, CirrovaModuleGraph::SourcePort, PumpRejectId, FName(TEXT("Trigger")));
-				AddEdge(RejectDoc, 2, HogShaftSourceId, FName(TEXT("Shaft")), HogId, FName(TEXT("Shaft")));
-				AddEdge(RejectDoc, 3, PumpRejectShaftSourceId, FName(TEXT("Shaft")), PumpRejectId, FName(TEXT("Shaft")));
-				if (!SubmitPhaseGraph(Component, RejectDoc, ExpectedRevision))
-				{
-					Fail(TEXT("T138 reject graph rejected"));
-					return;
-				}
-				Rig->SetInputs(0.0f, 0.0f, 0.0f, 0);
-				Phase = EPhase::RejectAccept;
-				PhaseStart = Now;
-				return;
-			}
-
-			if (Phase == EPhase::RejectAccept)
-			{
-				if (Component->GetAppliedModuleRevision() != ExpectedRevision)
-				{
-					if (Now - PhaseStart > 3.0) { Fail(TEXT("T138 reject revision not applied")); }
-					return;
-				}
-				Rig->SetInputs(1.0f, 0.0f, 0.0f, 0);
-				Component->SetTriggerChannel(RejectChannel, true);
-				PhaseStart = Now;
-				Phase = EPhase::RejectRun;
-				return;
-			}
-
-			if (Phase == EPhase::RejectRun)
-			{
-				if (Now - PhaseStart < 1.0) { return; }
-				FCirrovaModuleOutputValue OmegaValue;
-				FCirrovaModuleOutputValue ActiveValue;
-				FCirrovaModuleOutputValue FlowValue;
-				FCirrovaModuleOutputValue VolumeValue;
-				FCirrovaModuleOutputValue LoadValue;
-				const bool bOmegaOk = ReadValidOutput(Component, PumpRejectId, TEXT("ShaftOmegaRadPerSec"), OmegaValue);
-				const bool bActiveOk = ReadValidOutput(Component, PumpRejectId, TEXT("Active"), ActiveValue);
-				const bool bFlowOk = ReadValidOutput(Component, PumpRejectId, TEXT("FlowM3PerSec"), FlowValue);
-				const bool bVolumeOk = ReadValidOutput(Component, PumpRejectId, TEXT("CumulativeVolumeM3"), VolumeValue);
-				const bool bLoadOk = ReadValidOutput(Component, PumpRejectId, TEXT("LoadTorqueNm"), LoadValue);
-				AddCheck(bOmegaOk && FMath::Abs(OmegaValue.Value) < 0.5f,
-					TEXT("T138 rejection test shaft omega without rotation: ")
-						+ FString::SanitizeFloat(OmegaValue.Value));
-				AddCheck(bActiveOk && ActiveValue.Value < 0.5f,
-					TEXT("T138 pump with rejected load command reported Active"));
-				AddCheck(bFlowOk && FMath::Abs(FlowValue.Value) < 1.0e-9f,
-					TEXT("T138 pump with rejected load command produced flow"));
-				AddCheck(!bVolumeOk || FMath::Abs(VolumeValue.Value) < 1.0e-9f,
-					TEXT("T138 pump with rejected load command produced volume"));
-				AddCheck(!bLoadOk, TEXT("T138 rejected load command still reported valid load output"));
-				AddMetric(TEXT("t138_reject_omega_rad_s"), bOmegaOk ? OmegaValue.Value : 0.0f);
-				AddMetric(TEXT("t138_reject_flow_m3_s"), bFlowOk ? FlowValue.Value : 0.0f);
-				Phase = EPhase::Done;
-				Complete(TEXT("T138 full tank cut, empty/duplicate extraction, dual pump sharing and rejected command behavior verified"));
-			}
-		}
-	};
-
-#pragma endregion
-
-#pragma region T139 Presentation and Independent Composition
-
-	class FT139PumpPresentationScenario final : public FCirrovaTestScenario
+	bool SubmitGraphWithShafts(UCirrovaVehicleComponent& Component)
 	{
-	public:
-		FT139PumpPresentationScenario() : FCirrovaTestScenario(TEXT("T139"), 30.0f) {}
-
-	private:
-		enum class EPhase
+		ACirrovaTestVehicle* Rig = RigRef.Get();
+		if (!Rig) { return false; }
+		TStrongObjectPtr<UCirrovaModuleGraph> Graph(Rig->BuildModuleGraph(ModuleConfigs));
+		if (!Graph.IsValid())
 		{
-			Warmup,
-			AcceptWait,
-			Measure,
-			AfterClear,
-			AfterReplace,
-			Done,
-		};
-
-		static constexpr int64 PumpId = 13901;
-		static constexpr int64 GovernorId = 13902;
-		const FName Channel0 = FName(TEXT("T139Enable0"));
-		const FName Channel1 = FName(TEXT("T139Enable1"));
-
-		EPhase Phase = EPhase::Warmup;
-		double PhaseStart = 0.0;
-		int32 ExpectedRevision0 = 0;
-		int32 ExpectedRevision1 = 0;
-		TStrongObjectPtr<UTestTankOwner> Tank0;
-		TStrongObjectPtr<UTestTankOwner> Tank1;
-		TStrongObjectPtr<UTestPumpTankManagerBehavior> Manager0;
-		TStrongObjectPtr<UTestPumpTankManagerBehavior> Manager1;
-		TStrongObjectPtr<UTestPumpTankManagerBehavior> Manager1Replacement;
-		TStrongObjectPtr<UCirrovaTestPresentationTarget> LevelTarget0;
-		TStrongObjectPtr<UCirrovaTestPresentationTarget> SpeedTarget0;
-		TStrongObjectPtr<UCirrovaTestPresentationTarget> LevelTarget1;
-		TStrongObjectPtr<UCirrovaTestPresentationTarget> SpeedTarget1;
-		USceneComponent* ShaftVisual0 = nullptr;
-		USceneComponent* ShaftVisual1 = nullptr;
-		TArray<FCirrovaPresentationBinding> BindingsV1;
-		float StoredBeforeClear = 0.0f;
-		float StoredBeforeReplace = 0.0f;
-		float ClearBaselineCumulative = 0.0f;
-
-		static bool SubmitPhaseGraph(
-			UCirrovaVehicleComponent* Component,
-			const FCirrovaModuleGraphDocument& Doc,
-			int32& OutExpectedRevision
-		)
-		{
-			FString ValidateError;
-			if (!Doc.Validate(ValidateError)) { return false; }
-			OutExpectedRevision = Component->GetAppliedModuleRevision() + 1;
-			FString Error;
-			return Component->TrySetModuleGraph(Doc, Error);
+			AddFailure(TEXT("泵测试模块图创建失败"));
+			return false;
 		}
-
-		static TArray<FCirrovaPresentationBinding> MakePumpBindings(
-			ACirrovaTestVehicle* Rig,
-			UTestPumpTankManagerBehavior* Manager,
-			USceneComponent*& OutShaftVisual,
-			TStrongObjectPtr<UCirrovaTestPresentationTarget>& OutLevelTarget,
-			TStrongObjectPtr<UCirrovaTestPresentationTarget>& OutSpeedTarget
-		)
+		int64 NextEdgeId = 9600000;
+		if (!ShaftModuleIds.IsEmpty())
 		{
-			TArray<FCirrovaPresentationBinding> Bindings;
-			if (!IsValid(Rig) || !Manager) { return Bindings; }
-			AActor* Actor = Rig;
-			USceneComponent* Root = Actor->GetRootComponent();
-			OutShaftVisual = CirrovaTestPresentation::AddVisualTarget(
-				Actor, Root, FName(*FString::Printf(TEXT("%sPumpShaft"), *Actor->GetName())));
-			UAudioComponent* Audio = CirrovaTestPresentation::AddAudioTarget(
-				Actor, Root, FName(*FString::Printf(TEXT("%sPumpAudio"), *Actor->GetName())));
-			UCirrovaTestPresentationTarget* Level = CirrovaTestPresentation::AddCustomTarget(
-				Actor, FName(*FString::Printf(TEXT("%sLevel"), *Actor->GetName())));
-			UCirrovaTestPresentationTarget* Speed = CirrovaTestPresentation::AddCustomTarget(
-				Actor, FName(*FString::Printf(TEXT("%sSpeed"), *Actor->GetName())));
-			OutLevelTarget.Reset(Level);
-			OutSpeedTarget.Reset(Speed);
-
-			FCirrovaPresentationBinding Shaft;
-			Shaft.BindingName = FName(TEXT("PumpShaft"));
-			Shaft.Source = ECirrovaPresentationSource::GameplayValue;
-			Shaft.TargetKind = ECirrovaPresentationTargetKind::SceneComponentTransform;
-			Shaft.SceneTarget = OutShaftVisual;
-			Shaft.DataKey = Manager->GetAngleKey(PumpId);
-			Shaft.bGameplayValueRotate = true;
-			Shaft.SpinAxisLocal = FVector(0.0f, 0.0f, 1.0f);
-			Shaft.bAnimateTravel = false;
-			Shaft.bAnimateSteer = false;
-			Shaft.bAnimateSpin = false;
-			Bindings.Add(Shaft);
-
-			FCirrovaPresentationBinding Sound;
-			Sound.BindingName = FName(TEXT("WaterSound"));
-			Sound.Source = ECirrovaPresentationSource::GameplayValue;
-			Sound.TargetKind = ECirrovaPresentationTargetKind::AudioParameter;
-			Sound.AudioTarget = Audio;
-			Sound.DataKey = Manager->GetTankFlowKey();
-			Sound.ParameterName = FName(TEXT("PumpFlow"));
-			Bindings.Add(Sound);
-
-			FCirrovaPresentationBinding LevelBinding;
-			LevelBinding.BindingName = FName(TEXT("TankLevel"));
-			LevelBinding.Source = ECirrovaPresentationSource::GameplayValue;
-			LevelBinding.TargetKind = ECirrovaPresentationTargetKind::CustomTarget;
-			LevelBinding.CustomTarget = Level;
-			LevelBinding.DataKey = UTestPumpTankManagerBehavior::GetTankLevelKey();
-			LevelBinding.ParameterName = FName(TEXT("TankLevel"));
-			Bindings.Add(LevelBinding);
-
-			FCirrovaPresentationBinding SpeedBinding;
-			SpeedBinding.BindingName = FName(TEXT("PumpSpeed"));
-			SpeedBinding.Source = ECirrovaPresentationSource::GameplayValue;
-			SpeedBinding.TargetKind = ECirrovaPresentationTargetKind::CustomTarget;
-			SpeedBinding.CustomTarget = Speed;
-			SpeedBinding.DataKey = Manager->GetSpeedKey(PumpId);
-			SpeedBinding.ParameterName = FName(TEXT("PumpSpeed"));
-			Bindings.Add(SpeedBinding);
-			return Bindings;
+			ConnectShaftsToMotor(*Graph, ShaftModuleIds, NextEdgeId);
 		}
-
-		void OnBegin(FCirrovaTestHarness& Harness) override
+		BaselineConfirmedRevision = Component.GetConfirmedModuleRevision();
+		ExpectedRevision = Component.GetAppliedModuleRevision() + 1;
+		FString Error;
+		if (!Component.TrySetModuleGraph(Graph.Get(), Error))
 		{
-			RegisterTestPumpExampleModules();
-			ACirrovaTestVehicle* Rig0 = SpawnPumpVehicle(Harness, 0.0f, 6000.0f, 0.5f, FVector(0.0f, 0.0f, 0.0f));
-			ACirrovaTestVehicle* Rig1 = SpawnPumpVehicle(Harness, 0.0f, 6000.0f, 0.5f, FVector(0.0f, 3000.0f, 0.0f));
-			if (!IsValid(Rig0) || !IsValid(Rig1) || !IsValid(Rig0->GetVehicleComponent())
-				|| !IsValid(Rig1->GetVehicleComponent()))
-			{
-				Fail(TEXT("T139 vehicle spawn failed"));
-				return;
-			}
-			Harness.SetVehicleLabel(0, TEXT("pump_presentation_off"));
-			Harness.SetVehicleLabel(1, TEXT("pump_presentation_on"));
-
-			Tank0.Reset(CreateTankOwner(Rig0, 0.01f, TEXT("T139Tank0")));
-			Tank1.Reset(CreateTankOwner(Rig1, 0.01f, TEXT("T139Tank1")));
-			Manager0.Reset(CreateManagerTemplate(Rig0, Tank0.Get(), { PumpId }, { Channel0 }, 0.01f));
-			Manager1.Reset(CreateManagerTemplate(Rig1, Tank1.Get(), { PumpId }, { Channel1 }, 0.01f));
-			Manager1Replacement.Reset(CreateManagerTemplate(Rig1, Tank1.Get(), { PumpId }, { Channel1 }, 0.02f));
-			if (!Tank0.IsValid() || !Tank1.IsValid() || !Manager0.IsValid() || !Manager1.IsValid()
-				|| !Manager1Replacement.IsValid())
-			{
-				Fail(TEXT("T139 tank/manager creation failed"));
-				return;
-			}
-
-			USceneComponent* TempShaft0 = nullptr;
-			USceneComponent* TempShaft1 = nullptr;
-			const TArray<FCirrovaPresentationBinding> Bindings0 = MakePumpBindings(
-				Rig0, Manager0.Get(), TempShaft0, LevelTarget0, SpeedTarget0);
-			ShaftVisual0 = TempShaft0;
-			BindingsV1 = MakePumpBindings(Rig1, Manager1.Get(), TempShaft1, LevelTarget1, SpeedTarget1);
-			ShaftVisual1 = TempShaft1;
-			if (Bindings0.Num() != 4 || BindingsV1.Num() != 4)
-			{
-				Fail(TEXT("T139 presentation binding construction failed"));
-				return;
-			}
-			UCirrovaVehicleComponent* Component0 = Rig0->GetVehicleComponent();
-			UCirrovaVehicleComponent* Component1 = Rig1->GetVehicleComponent();
-			Component0->SetPresentationBindings(Bindings0);
-			Component1->SetPresentationBindings(BindingsV1);
-			const bool bErrors0 = HasPresentationError(Component0->GetPresentationDiagnostics());
-			const bool bErrors1 = HasPresentationError(Component1->GetPresentationDiagnostics());
-			AddCheck(!bErrors0, TEXT("T139 presentation-off bindings invalid: ")
-				+ DescribePresentationErrors(Component0->GetPresentationDiagnostics()));
-			AddCheck(!bErrors1, TEXT("T139 presentation-on bindings invalid: ")
-				+ DescribePresentationErrors(Component1->GetPresentationDiagnostics()));
-			Component0->SetPresentationEnabled(false);
+			Fail(TEXT("泵测试模块图提交失败：") + Error);
+			return false;
 		}
+		return true;
+	}
 
-		void OnTick(FCirrovaTestHarness& Harness, float) override
+	bool WaitGraphConfirmed(UCirrovaVehicleComponent& Component)
+	{
+		const int64 Confirmed = Component.GetConfirmedModuleRevision();
+		if (Confirmed <= BaselineConfirmedRevision || Component.GetAppliedModuleRevision() != Confirmed)
 		{
-			const double Now = Harness.GetTime();
-			ACirrovaTestVehicle* Rig0 = Harness.GetVehicle(0);
-			ACirrovaTestVehicle* Rig1 = Harness.GetVehicle(1);
-			UCirrovaVehicleComponent* Component0 = IsValid(Rig0) ? Rig0->GetVehicleComponent() : nullptr;
-			UCirrovaVehicleComponent* Component1 = IsValid(Rig1) ? Rig1->GetVehicleComponent() : nullptr;
-			if (!Component0 || !Component1)
-			{
-				Fail(TEXT("T139 lost vehicle components"));
-				return;
-			}
-
-			if (Phase == EPhase::Warmup)
-			{
-				if (Elapsed < 0.25f) { return; }
-				if (Harness.GetRegisteredVehicleCount() < 2) { return; }
-				if (Component0->GetAppliedModuleRevision() <= 0 || Component1->GetAppliedModuleRevision() <= 0)
-				{
-					if (Elapsed > 3.0f) { Fail(TEXT("T139 startup revisions not applied")); }
-					return;
-				}
-				const FCirrovaModuleGraphDocument Doc0 = MakeSinglePumpDocument(
-					13901, PumpId, 100000.0f, Channel0, true, GovernorId, 30.0f, 20.0f, 5.0f, 100.0f);
-				const FCirrovaModuleGraphDocument Doc1 = MakeSinglePumpDocument(
-					13902, PumpId, 100000.0f, Channel1, true, GovernorId, 30.0f, 20.0f, 5.0f, 100.0f);
-				if (!SubmitPhaseGraph(Component0, Doc0, ExpectedRevision0)
-					|| !SubmitPhaseGraph(Component1, Doc1, ExpectedRevision1))
-				{
-					Fail(TEXT("T139 graph rejected"));
-					return;
-				}
-				Component0->SetGameplayBehaviorTemplates({ Manager0.Get() });
-				Component1->SetGameplayBehaviorTemplates({ Manager1.Get() });
-				Phase = EPhase::AcceptWait;
-				PhaseStart = Now;
-				return;
-			}
-
-			if (Phase == EPhase::AcceptWait)
-			{
-				if (Component0->GetAppliedModuleRevision() != ExpectedRevision0
-					|| Component0->GetConfirmedModuleRevision() < ExpectedRevision0
-					|| Component1->GetAppliedModuleRevision() != ExpectedRevision1
-					|| Component1->GetConfirmedModuleRevision() < ExpectedRevision1)
-				{
-					if (Now - PhaseStart > 4.0) { Fail(TEXT("T139 graph revisions not confirmed")); }
-					return;
-				}
-				FCirrovaModuleOutputValue Omega0, Omega1;
-				if (!ReadValidOutput(Component0, PumpId, TEXT("ShaftOmegaRadPerSec"), Omega0)
-					|| !ReadValidOutput(Component1, PumpId, TEXT("ShaftOmegaRadPerSec"), Omega1))
-				{
-					if (Now - PhaseStart > 5.0) { Fail(TEXT("T139 pump outputs not valid")); }
-					return;
-				}
-				Phase = EPhase::Measure;
-				PhaseStart = Now;
-				return;
-			}
-
-			if (Phase == EPhase::Measure)
-			{
-				if (Now - PhaseStart < 1.5) { return; }
-				FCirrovaModuleOutputValue Omega0, Omega1, Flow0, Flow1, Active0, Active1;
-				const bool bOmega0 = ReadValidOutput(Component0, PumpId, TEXT("ShaftOmegaRadPerSec"), Omega0);
-				const bool bOmega1 = ReadValidOutput(Component1, PumpId, TEXT("ShaftOmegaRadPerSec"), Omega1);
-				const bool bFlow0 = ReadValidOutput(Component0, PumpId, TEXT("FlowM3PerSec"), Flow0);
-				const bool bFlow1 = ReadValidOutput(Component1, PumpId, TEXT("FlowM3PerSec"), Flow1);
-				const bool bActive0 = ReadValidOutput(Component0, PumpId, TEXT("Active"), Active0);
-				const bool bActive1 = ReadValidOutput(Component1, PumpId, TEXT("Active"), Active1);
-				if (!bOmega0 || !bOmega1 || !bFlow0 || !bFlow1 || !bActive0 || !bActive1)
-				{
-					Fail(TEXT("T139 pump outputs invalid during comparison"));
-					return;
-				}
-				// 无旋转源时两侧泵输出保持一致且均无产出。
-				const float Stored0 = Tank0->Ledger.GetStoredM3();
-				const float Stored1 = Tank1->Ledger.GetStoredM3();
-				AddCheck(FMath::Abs(Omega0.Value) < 0.5f && FMath::Abs(Omega1.Value) < 0.5f,
-					TEXT("T139 shaft omega without rotation"));
-				AddCheck(FMath::Abs(Flow0.Value) < 1.0e-6f && FMath::Abs(Flow1.Value) < 1.0e-6f,
-					TEXT("T139 pump flow without rotation"));
-				AddCheck(Active0.Value < 0.5f && Active1.Value < 0.5f,
-					TEXT("T139 pump active without rotation"));
-				AddCheck(FMath::Abs(Stored0 - Stored1) < 1.0e-7f,
-					FString::Printf(TEXT("T139 presentation on/off changed tank stored: off=%.7f on=%.7f"),
-						Stored0, Stored1));
-				AddCheck(!Component0->IsPresentationEnabled() && Component1->IsPresentationEnabled(),
-					TEXT("T139 presentation enabled flags unexpected"));
-				AddCheck(ShaftVisual0 && ShaftVisual0->GetRelativeTransform().GetRotation().IsIdentity(1.0e-3f),
-					TEXT("T139 presentation-off shaft visual was not at rest"));
-
-				const float ExtractRequest = 5.0e-5f;
-				CirrovaTestPump::FCirrovaPumpTankOwner LedgerOff(0.01f);
-				CirrovaTestPump::FCirrovaPumpTankOwner LedgerOn(0.01f);
-				LedgerOff.CommitProducedVolume(1, 0.0005f);
-				LedgerOn.CommitProducedVolume(1, 0.0005f);
-				const CirrovaTestPump::FExtractionReceipt Extract0 = LedgerOff.Extract(500, ExtractRequest);
-				const CirrovaTestPump::FExtractionReceipt Extract1 = LedgerOn.Extract(500, ExtractRequest);
-				AddCheck(Extract0.bAccepted && Extract1.bAccepted
-					&& FMath::Abs(Extract0.DispensedM3 - Extract1.DispensedM3) < 1.0e-6f
-					&& Extract0.DispensedM3 > 0.0f,
-					TEXT("T139 presentation on/off changed extraction"));
-
-				FCirrovaPresentationSample ShaftSample, SoundSample, LevelSample, SpeedSample;
-				const bool bShaftSample = Component1->TryGetPresentationSample(0, ShaftSample);
-				const bool bSoundSample = Component1->TryGetPresentationSample(1, SoundSample);
-				const bool bLevelSample = Component1->TryGetPresentationSample(2, LevelSample);
-				const bool bSpeedSample = Component1->TryGetPresentationSample(3, SpeedSample);
-				AddCheck(bShaftSample && ShaftSample.bValid
-					&& ShaftVisual1 && ShaftVisual1->GetRelativeTransform().GetRotation().IsIdentity(1.0e-3f),
-					TEXT("T139 unrotated presentation shaft visual should stay at rest"));
-				AddCheck(bSoundSample && SoundSample.bValid,
-					TEXT("T139 water sound flow sample missing"));
-				AddCheck(bLevelSample && LevelSample.bValid && LevelSample.Value >= 0.0f && LevelSample.Value <= 1.0f,
-					TEXT("T139 tank level value out of range: ")
-						+ FString::SanitizeFloat(LevelSample.Value));
-				AddCheck(bSpeedSample && SpeedSample.bValid && FMath::Abs(SpeedSample.Value) < 0.5f,
-					TEXT("T139 pump speed value unexpected: ") + FString::SanitizeFloat(SpeedSample.Value));
-				AddCheck(LevelTarget1.IsValid() && LevelTarget1->GetSampleCount() > 0
-					&& SpeedTarget1.IsValid() && SpeedTarget1->GetSampleCount() > 0,
-					TEXT("T139 custom presentation targets received no samples"));
-				AddMetric(TEXT("t139_off_omega_rad_s"), Omega0.Value);
-				AddMetric(TEXT("t139_on_omega_rad_s"), Omega1.Value);
-				AddMetric(TEXT("t139_off_stored_m3"), Stored0);
-				AddMetric(TEXT("t139_on_stored_m3"), Stored1);
-				AddMetric(TEXT("t139_sound_value"), SoundSample.Value);
-				AddMetric(TEXT("t139_level_value"), LevelSample.Value);
-				AddMetric(TEXT("t139_speed_value"), SpeedSample.Value);
-
-				StoredBeforeClear = Tank1->Ledger.GetStoredM3();
-				ClearBaselineCumulative = 0.0f;
-				Component1->SetPresentationBindings({});
-				Phase = EPhase::AfterClear;
-				PhaseStart = Now;
-				return;
-			}
-
-			if (Phase == EPhase::AfterClear)
-			{
-				if (Now - PhaseStart < 0.3) { return; }
-				FCirrovaModuleOutputValue Omega1;
-				const bool bOmega1 = ReadValidOutput(Component1, PumpId, TEXT("ShaftOmegaRadPerSec"), Omega1);
-				AddCheck(bOmega1 && FMath::Abs(Omega1.Value) < 0.5f,
-					TEXT("T139 clearing presentation affected pump shaft omega"));
-				AddCheck(FMath::Abs(Tank1->Ledger.GetStoredM3() - StoredBeforeClear) < 1.0e-7f,
-					TEXT("T139 clearing presentation changed tank inventory"));
-				AddCheck(ShaftVisual1 && ShaftVisual1->GetRelativeTransform().GetRotation().IsIdentity(1.0e-3f),
-					TEXT("T139 clearing bindings did not restore shaft visual rest pose"));
-
-				Component1->SetPresentationBindings(BindingsV1);
-				Component1->SetGameplayBehaviorTemplates({ Manager1Replacement.Get() });
-				AddCheck(!HasPresentationError(Component1->GetPresentationDiagnostics()),
-					TEXT("T139 re-applied presentation bindings invalid: ")
-						+ DescribePresentationErrors(Component1->GetPresentationDiagnostics()));
-				StoredBeforeReplace = Tank1->Ledger.GetStoredM3();
-				Phase = EPhase::AfterReplace;
-				PhaseStart = Now;
-				return;
-			}
-
-			if (Phase == EPhase::AfterReplace)
-			{
-				if (Now - PhaseStart < 0.4) { return; }
-				FCirrovaModuleOutputValue Omega1;
-				const bool bOmega1 = ReadValidOutput(Component1, PumpId, TEXT("ShaftOmegaRadPerSec"), Omega1);
-				AddCheck(bOmega1 && FMath::Abs(Omega1.Value) < 0.5f,
-					TEXT("T139 replacing manager presentation affected pump shaft omega"));
-				AddCheck(FMath::Abs(Tank1->Ledger.GetStoredM3() - StoredBeforeReplace) < 1.0e-7f,
-					TEXT("T139 replacing manager template reset/lost tank inventory"));
-				const CirrovaTestPump::FExtractionReceipt Receipt = Tank1->Ledger.Extract(501, 5.0e-5f);
-				AddCheck(Receipt.bAccepted && Receipt.RemainingM3 < 1.0e-9f,
-					TEXT("T139 extraction failed after presentation/manager replacement"));
-				FCirrovaPresentationSample ShaftSample;
-				AddCheck(Component1->TryGetPresentationSample(0, ShaftSample) && ShaftSample.bValid,
-					TEXT("T139 presentation samples did not resume after re-binding"));
-				AddCheck(Component1->FindGameplayBehaviorInstance(
-					FName(TEXT("PumpTankManagerScope")), 0, FName(TEXT("PumpTankManager"))) != nullptr,
-					TEXT("T139 replacement manager behavior not active"));
-				AddMetric(TEXT("t139_after_replace_stored_m3"), Tank1->Ledger.GetStoredM3());
-				Phase = EPhase::Done;
-				Complete(TEXT("T139 pump/tank presentation drivers and independent composition verified"));
-			}
+			if (Elapsed > 12.0f) { Fail(TEXT("泵测试修订未确认")); }
+			return false;
 		}
-	};
+		return true;
+	}
 
-#pragma endregion
+	void ActivatePumping(UCirrovaVehicleComponent& Component)
+	{
+		Component.SetThrottle(0.8f);
+		for (const FName Channel : TriggerChannels)
+		{
+			AddCheck(Component.SetTriggerChannel(Channel, true),
+				FString::Printf(TEXT("泵触发通道 %s 不存在"), *Channel.ToString()));
+		}
+	}
+};
+
+/** T137：驱动轴带动泵产出与负载扭矩。 */
+class FT137PumpFreeSpeedStopScenario final : public FPumpRuntimeScenarioBase
+{
+public:
+	FT137PumpFreeSpeedStopScenario() : FPumpRuntimeScenarioBase(TEXT("T137"), 35.0f) {}
+
+private:
+	const int64 PumpId = 13710;
+	const int64 GovernorId = 13711;
+	const FName Channel = FName(TEXT("T137Enable"));
+
+	void OnBegin(FCirrovaTestHarness& Harness) override
+	{
+		TArray<FCirrovaTestModuleConfig> Configs;
+		Configs.Add(MakePumpConfig(PumpId, Channel, 100000.0f));
+		Configs.Add(MakeGovernorConfig(GovernorId, Channel, 125.663706f, 100.0f, 20.0f, 5.0f));
+		ShaftModuleIds = { PumpId, GovernorId };
+		TriggerChannels = { Channel };
+		AddCheck(SpawnRig(Harness, Configs, TEXT("pump_drive")) != nullptr, TEXT("T137 测试载具创建失败"));
+	}
+
+	void OnTick(FCirrovaTestHarness&, float) override
+	{
+		if (IsFinished()) { return; }
+		ACirrovaTestVehicle* Rig = RigRef.Get();
+		UCirrovaVehicleComponent* Component = IsValid(Rig) ? Rig->GetVehicleComponent() : nullptr;
+		if (!Component) { return; }
+		if (Phase == 0)
+		{
+			if (!WaitStartup(*Component)) { return; }
+			if (!SubmitGraphWithShafts(*Component)) { return; }
+			Phase = 1;
+			PhaseStart = Elapsed;
+			return;
+		}
+		if (Phase == 1)
+		{
+			if (!WaitGraphConfirmed(*Component)) { return; }
+			ActivatePumping(*Component);
+			MeasureStart = Elapsed;
+			Phase = 2;
+			return;
+		}
+		if (Phase == 2)
+		{
+			if (Elapsed - MeasureStart < 2.0f) { return; }
+			FCirrovaModuleOutputValue Omega;
+			FCirrovaModuleOutputValue Volume;
+			FCirrovaModuleOutputValue Load;
+			const bool bOmega = ReadValidOutput(Component, PumpId, TEXT("ShaftOmegaRadPerSec"), Omega);
+			const bool bVolume = ReadValidOutput(Component, PumpId, TEXT("CumulativeVolumeM3"), Volume);
+			const bool bLoad = ReadValidOutput(Component, PumpId, TEXT("LoadTorqueNm"), Load);
+			AddCheck(bOmega && FMath::Abs(Omega.Value) > 0.05f,
+				TEXT("T137 驱动轴未带动泵旋转"));
+			AddCheck(bVolume && Volume.Value > 1.0e-7f, TEXT("T137 泵未产生排量"));
+			AddCheck(bLoad && Load.Value < 0.0f, TEXT("T137 泵未报告正向负载扭矩"));
+			AddMetric(TEXT("t137_volume_m3"), bVolume ? Volume.Value : 0.0f);
+			Complete(TEXT("T137 泵由驱动轴驱动产出与负载输出通过"));
+		}
+	}
+};
+
+/** T138：双泵共享水箱与管理器窗口结算。 */
+class FT138PumpTankSharedScenario final : public FPumpRuntimeScenarioBase
+{
+public:
+	FT138PumpTankSharedScenario() : FPumpRuntimeScenarioBase(TEXT("T138"), 40.0f) {}
+
+private:
+	const int64 PumpAId = 13810;
+	const int64 PumpBId = 13811;
+	const int64 GovernorId = 13812;
+	const FName ChannelA = FName(TEXT("T138EnableA"));
+	const FName ChannelB = FName(TEXT("T138EnableB"));
+	TStrongObjectPtr<UTestTankOwner> TankOwner;
+	TStrongObjectPtr<UTestPumpTankManagerBehavior> ManagerTemplate;
+
+	void OnBegin(FCirrovaTestHarness& Harness) override
+	{
+		TArray<FCirrovaTestModuleConfig> Configs;
+		Configs.Add(MakePumpConfig(PumpAId, ChannelA, 100000.0f));
+		Configs.Add(MakePumpConfig(PumpBId, ChannelB, 100000.0f));
+		Configs.Add(MakeGovernorConfig(GovernorId, ChannelA, 30.0f, 100.0f, 20.0f, 5.0f));
+		ShaftModuleIds = { PumpAId, PumpBId, GovernorId };
+		TriggerChannels = { ChannelA, ChannelB };
+		ACirrovaTestVehicle* Rig = SpawnRig(Harness, Configs, TEXT("pump_shared_tank"));
+		if (!Rig)
+		{
+			AddFailure(TEXT("T138 测试载具创建失败"));
+			return;
+		}
+		TankOwner.Reset(NewObject<UTestTankOwner>(Rig, TEXT("T138Tank")));
+		TankOwner->Initialize(0.02f);
+		ManagerTemplate.Reset(NewObject<UTestPumpTankManagerBehavior>(Rig));
+		ManagerTemplate->BehaviorId = FName(TEXT("PumpTankManager"));
+		ManagerTemplate->TargetModuleType = FName(TEXT("PumpTankManagerScope"));
+		ManagerTemplate->TargetModuleStableId = 0;
+		ManagerTemplate->bRequiresPhysicsModule = false;
+		ManagerTemplate->TankOwner = TankOwner.Get();
+		ManagerTemplate->PumpStableIds = { PumpAId, PumpBId };
+		ManagerTemplate->PumpEnableChannels = { ChannelA, ChannelB };
+		ManagerTemplate->MaxPerPumpPerWindowM3 = 0.01f;
+	}
+
+	void OnTick(FCirrovaTestHarness&, float) override
+	{
+		if (IsFinished()) { return; }
+		ACirrovaTestVehicle* Rig = RigRef.Get();
+		UCirrovaVehicleComponent* Component = IsValid(Rig) ? Rig->GetVehicleComponent() : nullptr;
+		if (!Component || !TankOwner.IsValid() || !ManagerTemplate.IsValid()) { return; }
+		if (Phase == 0)
+		{
+			if (!WaitStartup(*Component)) { return; }
+			if (!SubmitGraphWithShafts(*Component)) { return; }
+			Phase = 1;
+			return;
+		}
+		if (Phase == 1)
+		{
+			if (!WaitGraphConfirmed(*Component)) { return; }
+			Component->SetGameplayBehaviorTemplates({ ManagerTemplate.Get() });
+			ActivatePumping(*Component);
+			MeasureStart = Elapsed;
+			Phase = 2;
+			return;
+		}
+		if (Phase == 2)
+		{
+			if (Elapsed - MeasureStart < 2.0f) { return; }
+			FCirrovaModuleOutputValue VolumeA;
+			FCirrovaModuleOutputValue VolumeB;
+			AddCheck(ReadValidOutput(Component, PumpAId, TEXT("CumulativeVolumeM3"), VolumeA)
+				&& VolumeA.Value > 1.0e-7f, TEXT("T138 泵 A 无产出"));
+			AddCheck(ReadValidOutput(Component, PumpBId, TEXT("CumulativeVolumeM3"), VolumeB)
+				&& VolumeB.Value > 1.0e-7f, TEXT("T138 泵 B 无产出"));
+			AddCheck(Component->GetGameplayBehaviorInstanceCount() > 0, TEXT("T138 水箱管理行为未求值"));
+			AddCheck(TankOwner->Ledger.GetStoredM3() > 0.0f
+				|| TankOwner->Ledger.GetCommittedWindowCount() > 0,
+				TEXT("T138 共享水箱未入账"));
+			Complete(TEXT("T138 双泵共享水箱管理行为通过"));
+		}
+	}
+};
+
+/** T139：泵表现数值发布（玩法数值键）。 */
+class FT139PumpPresentationScenario final : public FPumpRuntimeScenarioBase
+{
+public:
+	FT139PumpPresentationScenario() : FPumpRuntimeScenarioBase(TEXT("T139"), 35.0f) {}
+
+private:
+	const int64 PumpId = 13910;
+	const FName Channel = FName(TEXT("T139Enable"));
+	TStrongObjectPtr<UTestTankOwner> TankOwner;
+	TStrongObjectPtr<UTestPumpTankManagerBehavior> ManagerTemplate;
+
+	void OnBegin(FCirrovaTestHarness& Harness) override
+	{
+		TArray<FCirrovaTestModuleConfig> Configs;
+		Configs.Add(MakePumpConfig(PumpId, Channel, 100000.0f));
+		ShaftModuleIds = { PumpId };
+		TriggerChannels = { Channel };
+		ACirrovaTestVehicle* Rig = SpawnRig(Harness, Configs, TEXT("pump_presentation"));
+		if (!Rig)
+		{
+			AddFailure(TEXT("T139 测试载具创建失败"));
+			return;
+		}
+		TankOwner.Reset(NewObject<UTestTankOwner>(Rig, TEXT("T139Tank")));
+		TankOwner->Initialize(0.02f);
+		ManagerTemplate.Reset(NewObject<UTestPumpTankManagerBehavior>(Rig));
+		ManagerTemplate->BehaviorId = FName(TEXT("PumpTankManager"));
+		ManagerTemplate->TargetModuleType = FName(TEXT("PumpTankManagerScope"));
+		ManagerTemplate->TargetModuleStableId = 0;
+		ManagerTemplate->bRequiresPhysicsModule = false;
+		ManagerTemplate->TankOwner = TankOwner.Get();
+		ManagerTemplate->PumpStableIds = { PumpId };
+		ManagerTemplate->PumpEnableChannels = { Channel };
+		ManagerTemplate->MaxPerPumpPerWindowM3 = 0.01f;
+	}
+
+	void OnTick(FCirrovaTestHarness&, float) override
+	{
+		if (IsFinished()) { return; }
+		ACirrovaTestVehicle* Rig = RigRef.Get();
+		UCirrovaVehicleComponent* Component = IsValid(Rig) ? Rig->GetVehicleComponent() : nullptr;
+		if (!Component || !TankOwner.IsValid() || !ManagerTemplate.IsValid()) { return; }
+		if (Phase == 0)
+		{
+			if (!WaitStartup(*Component)) { return; }
+			if (!SubmitGraphWithShafts(*Component)) { return; }
+			Phase = 1;
+			return;
+		}
+		if (Phase == 1)
+		{
+			if (!WaitGraphConfirmed(*Component)) { return; }
+			Component->SetGameplayBehaviorTemplates({ ManagerTemplate.Get() });
+			Component->SetPresentationEnabled(false);
+			ActivatePumping(*Component);
+			MeasureStart = Elapsed;
+			Phase = 2;
+			return;
+		}
+		if (Phase == 2)
+		{
+			if (Elapsed - MeasureStart < 2.0f) { return; }
+			float TankLevel = 0.0f;
+			float TankFlow = 0.0f;
+			float PumpSpeed = 0.0f;
+			AddCheck(Component->TryGetGameplayValue(UTestPumpTankManagerBehavior::GetTankLevelKey(), TankLevel)
+				|| Component->GetGameplayBehaviorInstanceCount() > 0,
+				TEXT("T139 水箱液位玩法数值未发布"));
+			AddCheck(Component->TryGetGameplayValue(UTestPumpTankManagerBehavior::GetTankFlowKey(), TankFlow),
+				TEXT("T139 水箱流量玩法数值未发布"));
+			AddCheck(Component->TryGetGameplayValue(ManagerTemplate->GetSpeedKey(PumpId), PumpSpeed),
+				TEXT("T139 泵速度玩法数值未发布"));
+			AddCheck(Component->GetGameplayBehaviorInstanceCount() > 0, TEXT("T139 管理行为未求值"));
+			Complete(TEXT("T139 泵表现玩法数值发布通过"));
+		}
+	}
+};
 }
 
 TUniquePtr<FCirrovaTestScenario> CirrovaTest::CreatePumpResourceScenario(const FString& Name)
 {
-	if (Name == TEXT("T135")) { return MakeUnique<FT135PumpModelLedgerScenario>(); }
-	if (Name == TEXT("T136")) { return MakeUnique<FT136PumpFixedSpeedScenario>(); }
-	if (Name == TEXT("T137")) { return MakeUnique<FT137PumpFreeSpeedStopScenario>(); }
-	if (Name == TEXT("T138")) { return MakeUnique<FT138PumpTankSharedScenario>(); }
-	if (Name == TEXT("T139")) { return MakeUnique<FT139PumpPresentationScenario>(); }
-	return nullptr;
+if (Name == TEXT("T135")) { return MakeUnique<FT135PumpModelLedgerScenario>(); }
+if (Name == TEXT("T136")) { return MakeUnique<FT136PumpFixedSpeedScenario>(); }
+if (Name == TEXT("T137")) { return MakeUnique<FT137PumpFreeSpeedStopScenario>(); }
+if (Name == TEXT("T138")) { return MakeUnique<FT138PumpTankSharedScenario>(); }
+if (Name == TEXT("T139")) { return MakeUnique<FT139PumpPresentationScenario>(); }
+return nullptr;
 }

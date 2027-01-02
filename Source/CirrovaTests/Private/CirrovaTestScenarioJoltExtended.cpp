@@ -1482,12 +1482,8 @@ namespace
 			ChangedConfig.WheelConfigs[0].SuspensionFrequencyHz = 2.0f;
 			ChangedConfig.WheelConfigs[0].SuspensionDampingRatio = 0.7f;
 			ChangedConfig.WheelConfigs[0].bUseGeometryCompensation = false;
-			Component->SetTestPresetConfiguration(
-				ChangedConfig.WheelConfigs,
-				ChangedConfig.Axles,
-				ChangedConfig.DriveLayout,
-				ChangedConfig.RoleDeclarations,
-				ChangedConfig.RoleProviderBindings);
+			ApplyTestPresetWithModuleGraph(*Component, ChangedConfig.WheelConfigs, ChangedConfig.Axles,
+				ChangedConfig.DriveLayout, ChangedConfig.RoleDeclarations, ChangedConfig.RoleProviderBindings);
 			TArray<uint8> BinaryChanged;
 			FString JsonChanged;
 			uint64 HashChanged = 0;
@@ -1513,23 +1509,15 @@ namespace
 
 			FCirrovaTestPresetConfig InvalidConfig = ChangedConfig;
 			InvalidConfig.WheelConfigs[0].SuspensionFrequencyHz = 0.0f;
-			Component->SetTestPresetConfiguration(
-				InvalidConfig.WheelConfigs,
-				InvalidConfig.Axles,
-				InvalidConfig.DriveLayout,
-				InvalidConfig.RoleDeclarations,
-				InvalidConfig.RoleProviderBindings);
+			ApplyTestPresetWithModuleGraph(*Component, InvalidConfig.WheelConfigs, InvalidConfig.Axles,
+				InvalidConfig.DriveLayout, InvalidConfig.RoleDeclarations, InvalidConfig.RoleProviderBindings);
 			{
 				FString RejectError;
 				AddCheck(!Component->ValidateResolvedSettings(RejectError) && !RejectError.IsEmpty(),
 					TEXT("非法频率参数未被拒绝"));
 			}
-			Component->SetTestPresetConfiguration(
-				ChangedConfig.WheelConfigs,
-				ChangedConfig.Axles,
-				ChangedConfig.DriveLayout,
-				ChangedConfig.RoleDeclarations,
-				ChangedConfig.RoleProviderBindings);
+			ApplyTestPresetWithModuleGraph(*Component, ChangedConfig.WheelConfigs, ChangedConfig.Axles,
+				ChangedConfig.DriveLayout, ChangedConfig.RoleDeclarations, ChangedConfig.RoleProviderBindings);
 
 			TArray<uint8> Corrupt = BinaryChanged;
 			if (Corrupt.Num() > 0) { Corrupt[0] ^= 0xFF; }

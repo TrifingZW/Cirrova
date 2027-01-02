@@ -7,6 +7,7 @@
 #include "Components/PrimitiveComponent.h"
 #include "Containers/StringConv.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "HAL/FileManager.h"
 #include "Misc/DateTime.h"
 #include "Misc/FileHelper.h"
@@ -231,6 +232,29 @@ void FCirrovaTestHarness::DestroySpawned()
 	VehicleLabels.Reset();
 	Samples.Reset();
 	PhysicsStepMs.Reset();
+}
+
+int32 FCirrovaTestHarness::DestroyBaselineVehicles()
+{
+	if (!World) { return 0; }
+
+	// 销毁延迟到帧末生效，遍历期间世界仍会列出这些 Actor；先收集再销毁，避免边遍历边修改。
+	TArray<AActor*> BaselineVehicles;
+	for (TActorIterator<AActor> Iterator(World); Iterator; ++Iterator)
+	{
+		AActor* Actor = *Iterator;
+		if (!IsValid(Actor) || Actor->IsActorBeingDestroyed()) { continue; }
+		if (SpawnedActors.Contains(Actor)) { continue; }
+		if (!Actor->FindComponentByClass<UCirrovaVehicleComponent>()) { continue; }
+		BaselineVehicles.Add(Actor);
+	}
+
+	for (AActor* Actor : BaselineVehicles)
+	{
+		UE_LOG(LogCirrova, Display, TEXT("Cirrova 测试：移除关卡基线载具 %s。"), *GetNameSafe(Actor));
+		Actor->Destroy();
+	}
+	return BaselineVehicles.Num();
 }
 
 ACirrovaTestVehicle* FCirrovaTestHarness::GetVehicle(const int32 Index) const
