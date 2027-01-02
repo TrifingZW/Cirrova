@@ -45,7 +45,7 @@
 
 | 概念                             | 判断依据                                                                   | 不应由它决定的事                           |
 | :------------------------------- | :------------------------------------------------------------------------- | :----------------------------------------- |
-| 模块定义（Definition）           | 该部件允许哪些参数、端口、执行模式、行为与输出？                           | 某台车的库存、某个世界里的对象引用。       |
+| 模块类与物理策略（Module/Strategy） | 该部件允许哪些参数、端口、物理规律、行为与输出？                           | 某台车的库存、某个世界里的对象引用。       |
 | 效应器（Effector）               | 一种物理执行类别，表明模块能对物理系统施加作用。                           | 具体 C++ 类层级、粒子特效或音频。          |
 | 物理执行器（Physics Executor）   | 在受控仿真环境中实现物理行为的原生运行时对象。                             | 播放哪个音效、给哪个玩家发放资源。         |
 | 玩法行为（Gameplay Behavior）    | 响应输入、计时、交互或观测，改变游戏规则所管理的结果，或明确请求已有能力。 | 直接读写物理线程的求解对象。               |
@@ -186,9 +186,10 @@
 
 ## 八、落地状态（2026-12-31）
 
-模块定义与模块化拓扑（见[模块形态规范](模块形态规范.md)）的 Phase 1–5 已落地，并完成载具资产/编辑器形态重构与统一验证：
+类驱动模块与直接编译架构（见[模块形态规范](模块形态规范.md)）已落地：
 
-- `UCirrovaModuleDefinition` 资产与 `FCirrovaModuleCatalog` 目录承载四维声明；内置合成默认定义覆盖 16 个模块类型（6 个效应器 + `Chassis/Engine/Motor/Driveshaft/PtoTap/Clutch/Gearbox/Axle/Differential/Wheel`）；类型化参数、默认/覆盖玩法行为、表现规则（含 `ModuleOutput`、`ModuleAnimation`、`GameplayValue`、`Event` 来源与 `RuleId + SkeletalBone` 绑定）、类型化输入契约与角色槽契约均已接入；`UCirrovaModuleDefinition` 资产应用专用 Details 定制（解析概览/校验与内置模板填充），可选 `UCirrovaPresentationHandler` 按模块在游戏线程创建并按表现条件求值。运行时模块图编辑会重建定义派生的行为/表现/处理器绑定并保持被拒编辑原子性；模块定义目录热更新仅针对当前引用定义推进修订，失败保留旧计划并记录诊断；玩法行为提供 BlueprintNativeEvent 入口与 `UCirrovaGameplayBehaviorBlueprintLibrary`；模块定义资产通过原生资产创建流程与专用 Details 定制（解析概览/校验与内置模板填充，模板填充走事务并刷新模块目录）编辑；资产设置清单分析（`CirrovaAssetSettingsAnalysis`）保留为纯分析代码，仅用于编辑器自测/诊断，不再有独立 UI 面板。
-- 载具资产收敛为模块图（输入源、带角色槽绑定的模块实例、通用边）、节点级参数/定义覆盖、输入契约与编辑器视图状态；模块图始终是拓扑唯一来源，删除预设、固定轮轴/驱动布局、`bUseModularTopology` 开关与独立控制图。`Chassis` 为空间根，`Wheel` 模块生成悬挂/转向节/车轮空间子图；`Primary` 为可选参数，未勾选时默认取启用动力源中 StableId 最小者，恰有一个勾选则使用它，多于一个勾选报 `Topology.AmbiguousPrimarySource`；角色由模块定义角色槽声明并在模块实例绑定；物理线程保持无 UObject 访问。
-- 编辑器收敛为单图工作区：页签为节点库（搜索框 + 分类树：输入源 / 模块）、图大纲、图（EdGraph 投影 + `SGraphEditor`）、检查器（原生 `IDetailsView` + `FCirrovaInspectorDetails`）、编译结果（原诊断页签）、输入契约；删除车轮与轴、角色契约、通道桥面板、资产设置面板与模块定义库 UI。检查器按模块信息（名称/TypeId/描述）、安装变换、角色、参数、高级/技术信息分区，字体统一原生 Details 字体；节点库不再有模块定义库入口；工具栏提供原生“编译”按钮（F7，Blueprint 编译状态图标与错误/警告提示）。
-- 验证（2026-12-31）：`-CirrovaTest=ALL` 共 157 项（156 个自动化场景 + `CORE` 自检），全量 **157/157 通过**，`CORE` 5327 项通过；编辑器资产自测 Commandlet **119 项 PASS / 0 FAIL**；`T160` 覆盖双引擎→车轴→四轮与主源回滚，`T161`–`T164` 覆盖处理器、运行时模块图刷新、目录热更新与蓝图行为入口，`T165` 覆盖拓扑节点到效应器模块的轴连接，`T166` 覆盖节点级定义覆盖在编写层校验、连接建议与 Cook 校验中的解析。真实编辑器 GUI 交互（节点库与输入契约拖拽/连线手感、检查器参数与角色槽编辑、编译结果跳转、工具栏编译状态）、Cook commandlet、打包构建以及蓝图行为资产在真实编辑器中的创建与运行需 PIE 人工验证。模板资产决策：v1 不随包附带 `Content/Modules` 二进制资产，模板由内置合成默认定义与模块定义资产 Details 模板填充提供。
+- 模块类型是 `UCirrovaModule` 的 C++/蓝图类，物理参数与曲线位于可编辑 `UCirrovaPhysicsStrategy` 子类的 `UPROPERTY`；`FCirrovaModuleClassCatalog` 发现原生与蓝图模块类，内置模块覆盖 `Chassis/Suspension/SteeringKnuckle/Wheel/Engine/Motor/Driveshaft/PtoTap/Axle/Differential/Gearbox/Clutch/Brake/CockpitInput/SignalSplitter/Propeller/Thruster/Firework/Balloon/Umbrella/Aerofoil/ShaftLoad`；模块定义数据资产/旧目录/旧注册表已删除。
+- 载具资产持有 `UCirrovaModuleGraph`（`Sources`/`Modules` 实例与 `LocalTransform`/策略字段/角色绑定/`Edges`）、`InputContract` 与编辑器数据；模块与运行时内核一对一，无隐藏展开；`FCirrovaModuleGraphCompiler` 直接校验并编译为 `CirrovaSimulation` 拓扑/执行数据（信号指令、旋转岛、空间树、模块表）；快照与模块图 JSON 版本为 4，旧版本整包拒绝。
+- 玩法/表现数据位于模块实例（`GameplayBehaviors`、`PresentationRules`、`PresentationHandlerClass`），可选 `UCirrovaPresentationHandler` 按模块在游戏线程创建并按表现条件求值；运行时模块图编辑走对象图或规范 JSON，被拒编辑保留已接受图；玩法行为提供 BlueprintNativeEvent 入口与 `UCirrovaGameplayBehaviorBlueprintLibrary`。
+- 编辑器为六页签原生形态：节点库（搜索框 + 分类树）、图大纲、图（EdGraph 投影 + `SGraphEditor`）、细节（原生 `IDetailsView`，原检查器）、编译结果、输入契约；工具栏“编译”(F7) 为唯一编译入口；资产注册迁移 `UAssetDefinition` + `UToolMenus`；模块类目录与模块实例直接驱动节点库、菜单与细节。
+- 验证：`-CirrovaTest=ALL` 覆盖当前注册的自动化场景与 `CORE` 自检（CirrovaSimulation 内核/直接编译/仿真步进/载荷继承/持久状态快照）；`T122`–`T130` 覆盖显式模块组合、模块类契约、图 JSON v4、编译诊断与修订布局，`T154`–`T158` 覆盖模块类模型、模块实例行为/表现与处理器、输入契约、角色契约与编写会话，`T159`–`T166` 覆盖快照/静态校验、双发动机、处理器、运行时图刷新、热更新、蓝图行为与模块类替换边界。实测结果（2027-01-02）：`-CirrovaTest=ALL` 157/157 场景通过，`CORE` 自检 1007 项通过，编辑器自测 79 项检查通过、0 失败。真实编辑器 GUI 交互、Cook commandlet、打包构建以及蓝图行为资产在真实编辑器中的创建与运行需 PIE 人工验证。

@@ -1,12 +1,12 @@
 # 载具资产编辑器 EdGraph 投影重构方案
 
-> 状态：已实施（v1，2026-12-31）。
-> 范围：仅 `CirrovaEditor` 编辑器层的图视图；不改动 `CirrovaContainer`、`Cirrova` 运行时、`CirrovaModules` 与模块图数据模型。
+> 状态：已实施（v1，2026-12-31；2026-01-02 同步类驱动模块与 CirrovaSimulation 重构）。
+> 范围：仅 `CirrovaEditor` 编辑器层的图视图；不改动 `CirrovaSimulation`、`Cirrova` 运行时、`CirrovaModules` 与模块图数据模型。
 > 相关：[载具资产编辑器 UI 原生重构方案](载具资产编辑器UI原生重构方案.md) · [载具资产与编辑器重构方案](载具资产编辑器重构方案.md) · [模块形态规范](模块形态规范.md)
 
 ## 一、目标
 
-把载具资产编辑器里自绘的图编辑画布替换为 UE 官方图编辑框架（EdGraph + `SGraphEditor`），让图成为 `FCirrovaModuleGraphDocument` 的**编辑器投影**：
+把载具资产编辑器里自绘的图编辑画布替换为 UE 官方图编辑框架（EdGraph + `SGraphEditor`），让图成为 `UCirrovaModuleGraph` 的**编辑器投影**：
 
 - 模块图文档仍是唯一数据源；EdGraph 对象是 Transient 的编辑器表示，不写入资产。
 - 编辑图仍然全部走 `FCirrovaEditorController` / `FCirrovaAuthoringSession` 的事务、校验与撤销栈。
@@ -17,7 +17,7 @@
 
 ## 二、重构前现状（历史）
 
-- 数据：`UCirrovaVehicleDefinition` 持有 `FCirrovaModuleGraphDocument`（Sources / Modules / Edges）、`ModuleNodeOverrides`、`InputContract`、`EditorData`。
+- 数据：`UCirrovaVehicleDefinition` 持有 `UCirrovaModuleGraph`（Sources / Modules / Edges）、`InputContract`、`EditorData`（历史：旧值类型 `FCirrovaModuleGraphDocument` 与 `ModuleNodeOverrides` 已删除）。
 - 控制：`FCirrovaEditorController` 持有 `FCirrovaAuthoringSession`、选择（`ModuleNode` / `SourceNode` / `ModuleEdge`）、`FCirrovaGraphLayout`（纯 C++ 几何与工具提示）、视图状态与节点位置。
 - 视图：图区为自绘画布（自绘节点、边、端口、网格、拖放、右键搜索菜单、连接建议），另有自写工具栏、空状态卡片与临时消息浮层。
 - 拖放：`FCirrovaPaletteDragDropOp`（普通 `FDragDropOperation`），画布自行 `OnDrop` 处理。
@@ -26,8 +26,8 @@
 ## 三、当前架构
 
 ```text
-FCirrovaModuleGraphDocument（唯一数据源）
-        │ CaptureDefinitionSnapshot / ValidateAll / RebuildLayout（节点级定义覆盖优先解析）
+UCirrovaModuleGraph（持有模块实例子对象，唯一数据源）
+        │ CaptureDefinitionSnapshot / ValidateAll / RebuildLayout（从模块类契约解析）
         ▼
 FCirrovaAuthoringSnapshot + FCirrovaDefinitionEditorValidation + FCirrovaGraphLayout
         │ RebuildFromController（Transient，节点销毁重建，延迟到下一次计时器刷新）
@@ -57,7 +57,7 @@ FCirrovaEditorController → FCirrovaAuthoringSession → 事务 → ApplySnapsh
 
 - **重建（节点销毁重建）**：`UCirrovaModuleGraphEdGraph::RebuildFromController()` 每次调用都先 `Nodes.Reset()`，再用 `NewObject<UCirrovaModuleGraphNode>(this, NAME_None, RF_Transient)` 逐个重建节点（不复用旧节点对象，也不写回资产），随后重新 `AllocateDefaultPins()`、按 `Controller->GetNodePosition` 设置节点位置，并按快照重建全部连线（源/目标端口按方向回退 `FindPortPin` 查找，以兼容双向端口双引脚）。控制器 `OnChanged` / `OnValidationChanged` 后图区只置 `bPendingRebuild`；图区计时器在鼠标未按下时执行 `RebuildGraphFromController()`，避免在 `SGraphEditor` 回调/手势中销毁节点。
 - **双向端口双引脚**：`FCirrovaGraphLayout` 对 `Direction == Bidirectional` 的模块端口标记 `bBidirectional`，并把同一端口同时写入该节点的输入侧与输出侧；`AppendPinModels` 把两侧引脚都带入 `PinModels`，`AllocateDefaultPins` 因而为同名端口生成输入、输出两枚 `UEdGraphPin`，两侧都可参与连线。
-- **节点级定义覆盖显示**：`FCirrovaGraphLayout` 对模块节点优先解析 `Snapshot.ModuleNodeOverrides` 中匹配 `ModuleStableId` 的 `FCirrovaModuleDefinitionRef`（`FCirrovaModuleCatalog::ResolveEffectiveDefinition` → `BuildModuleTypeInfo`），覆盖优先于全局模块目录；节点标题、副标题、端口、HeaderColor 与工具提示均按解析后的定义显示。
+- **模块类契约显示**：`FCirrovaGraphLayout` 从节点实例的模块类（CDO 与实例契约/策略反射）解析端口、标题、副标题、HeaderColor 与工具提示；无节点级定义覆盖。
 - **选择**：图区监听控制器 `OnSelectionChanged`，在防重入保护下把节点选择写回 `SGraphEditor`；`SGraphEditor::FGraphEditorEvents::OnSelectionChanged` 在防重入保护下写回控制器。边选择（来自大纲/编译结果）不选节点，由连线策略高亮。
 - **位置**：`SGraphEditor` 拖动只改 `UEdGraphNode::NodePosX/Y`（节点是 Transient）；图区计时器在鼠标空闲时对比节点位置与控制器位置，批量调用 `Controller->SetNodePlacements` 形成一次文档事务。
 - **视图**：`SGraphEditor::GetViewLocation` 的视图偏移与 `FCirrovaGraphViewState` 的 `Pan` 互转；首次进入恢复，之后在计时器里保存变化。
@@ -85,11 +85,11 @@ FCirrovaEditorController → FCirrovaAuthoringSession → 事务 → ApplySnapsh
 
 ## 四、不变的部分
 
-- `FCirrovaModuleGraphDocument`、`FCirrovaAuthoringSnapshot`、`FCirrovaAuthoringSession`、校验与诊断、JSON 快照格式。
+- `UCirrovaModuleGraph`、`FCirrovaAuthoringSnapshot`、`FCirrovaAuthoringSession`、校验与诊断、JSON 快照格式（版本 4）。
 - `FCirrovaEditorController` 的编辑 API 与 `OnChanged` / `OnSelectionChanged` 等事件语义。
 - `FCirrovaGraphLayout` 的几何、工具提示与命中测试（继续被控制器、大纲、图区与投影节点复用）。
 - `SCirrovaNodePalette`、`SCirrovaGraphOutline`、`SCirrovaInspectorPanel`、`SCirrovaDiagnosticsPanel`（编译结果）、`SCirrovaInputContractPanel` 的既有交互（UI 原生重构后的形态见 UI 原生重构方案）。
-- `CirrovaContainer` 及以下全部运行时。
+- `CirrovaSimulation` 及以下全部运行时。
 
 ## 五、文件清单
 
@@ -114,7 +114,7 @@ FCirrovaEditorController → FCirrovaAuthoringSession → 事务 → ApplySnapsh
 
 1. 新增投影层类与连线策略；控制器持有投影图并提供 `GetGraph()` / `SelectAllNodes()`。
 2. `SCirrovaGraphArea` 使用 `SGraphEditor` 替换自绘画布，接入选择、位置、视图同步与计时器刷新。
-3. 接入 schema 的连接/断开/菜单/配色与连线策略；支持双向端口双引脚与节点级定义覆盖显示。
+3. 接入 schema 的连接/断开/菜单/配色与连线策略；支持双向端口双引脚与模块类契约显示。
 4. 节点创建改用原生 `SGraphEditorActionMenu` + `FEdGraphSchemaAction` 子类；节点库拖放改为 `FGraphEditorDragDropAction`。
 5. 用原生通知替代图内临时消息；空状态改用 `InstructionText`。
 6. 清理自绘画布与旧搜索菜单引用；更新编辑器命令与依赖。
@@ -123,10 +123,8 @@ FCirrovaEditorController → FCirrovaAuthoringSession → 事务 → ApplySnapsh
 ## 七、验证
 
 - 单文件编译与完整构建（`CirrovaExampleEditor Win64 Development`）：通过。
-- `CirrovaEditorAssetSelfTest` Commandlet：120 PASS / 0 FAIL。
-- 编辑器与作者相关自动化场景 `T153`–`T166`：14/14 通过。
-- 全量自动化场景 `-CirrovaTest=ALL`：157/157 通过。
-- 编辑器走查（空资产生成默认四轮图、拖入模块与输入源、连线/替换/断开、双向端口连接、节点级定义覆盖显示、框选多选、拖动节点、复制粘贴、撤销重做、诊断跳转、检查器联动、节点禁用、右键菜单与原生创建菜单、保存重开后的位置与视图恢复）仍需在真实编辑器中人工执行。
+- `CirrovaEditorAssetSelfTest` Commandlet、编辑器与作者相关自动化场景与全量自动化场景已在本次重构后统一重跑（2027-01-02）：`-CirrovaTest=ALL` 157/157 场景通过、`CORE` 自检 1007 项通过，编辑器自测 Commandlet 79 项检查通过、0 失败。
+- 编辑器走查（空资产生成默认四轮图、拖入模块类与输入源、连线/替换/断开、双向端口连接、模块实例/策略详情编辑、框选多选、拖动节点、复制粘贴、撤销重做、诊断跳转、细节联动、节点禁用、右键菜单与原生创建菜单、保存重开后的位置与视图恢复）仍需在真实编辑器中人工执行。
 
 ## 八、风险与缓解
 
