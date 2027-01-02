@@ -1,17 +1,22 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "CirrovaContainerTypes.h"
 #include "CirrovaEditorTypes.h"
+#include "CirrovaSimulationTypes.h"
 #include "EdGraph/EdGraphNode.h"
+#include "Styling/SlateBrush.h"
+#include "UObject/SoftObjectPtr.h"
 
 #include "CirrovaModuleGraphNode.generated.h"
+
+class SGraphNode;
+class UTexture2D;
 
 /** 图投影节点的端口元数据；由布局视觉在重建时写入。 */
 struct FCirrovaGraphPinModel
 {
 	FName Name;
-	CirrovaContainer::EDomain Domain = CirrovaContainer::EDomain::SignalScalar;
+	CirrovaSimulation::EDomain Domain = CirrovaSimulation::EDomain::SignalScalar;
 	bool bInput = true;
 	bool bBidirectional = false;
 	int32 MaxConnections = 1;
@@ -38,9 +43,12 @@ public:
 	FString Subtitle;
 	FString TooltipText;
 	FLinearColor HeaderColor = FLinearColor::Gray;
+	TSoftObjectPtr<UTexture2D> ModuleIcon;
+	TSharedPtr<FSlateBrush> IconBrush;
 	TArray<FCirrovaGraphPinModel> PinModels;
 
 	virtual void AllocateDefaultPins() override;
+	virtual TSharedPtr<SGraphNode> CreateVisualWidget() override;
 	virtual FText GetNodeTitle(ENodeTitleType::Type TitleType) const override;
 	virtual FLinearColor GetNodeTitleColor() const override;
 	virtual FLinearColor GetNodeTitleTextColor() const override;
@@ -56,7 +64,7 @@ public:
 	const FCirrovaGraphPinModel* FindPinModel(FName PinName, bool bInput) const;
 	UEdGraphPin* FindPortPin(FName PortName, bool bInput) const;
 
-	static FName DomainPinCategory(CirrovaContainer::EDomain Domain);
-	static CirrovaContainer::EDomain PinCategoryToDomain(FName Category);
-	static FString DomainDisplayName(CirrovaContainer::EDomain Domain);
+	static FName DomainPinCategory(CirrovaSimulation::EDomain Domain);
+	static CirrovaSimulation::EDomain PinCategoryToDomain(FName Category);
+	static FString DomainDisplayName(CirrovaSimulation::EDomain Domain);
 };

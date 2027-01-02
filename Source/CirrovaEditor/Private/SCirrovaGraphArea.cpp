@@ -104,13 +104,13 @@ FGraphAppearanceInfo SCirrovaGraphArea::BuildAppearanceInfo() const
 	}
 	if (Controller->IsDefinitionEmpty())
 	{
-		Appearance.InstructionText = FText::FromString(
-			TEXT("使用工具栏“生成默认四轮模块图”或从节点库拖入节点开始。"));
+		Appearance.InstructionText = NSLOCTEXT("CirrovaGraphArea", "EmptyGraphInstruction",
+			"使用工具栏“生成默认四轮模块图”或从节点库拖入节点开始。");
 	}
 	else if (Controller->GetLayout().GetNodes().IsEmpty())
 	{
-		Appearance.InstructionText = FText::FromString(
-			TEXT("从节点库拖入节点，或右键/双击空白处添加节点。"));
+		Appearance.InstructionText = NSLOCTEXT("CirrovaGraphArea", "NoNodesInstruction",
+			"从节点库拖入节点，或右键/双击空白处添加节点。");
 	}
 	return Appearance;
 }
@@ -360,9 +360,9 @@ void SCirrovaGraphArea::FocusSelection()
 	}
 	else if (Selection.Kind == ECirrovaSelectionKind::ModuleEdge)
 	{
-		const FCirrovaModuleGraphDocument& Document = Controller->GetSnapshot().ModuleGraph;
-		const FCirrovaGraphEdge* Edge = Document.Edges.FindByPredicate(
-			[Id = Selection.Id](const FCirrovaGraphEdge& Candidate) { return Candidate.StableId == Id; });
+		const UCirrovaModuleGraph* ModuleGraph = Controller->GetSnapshot().GetModuleGraph();
+		const FCirrovaGraphEdge* Edge = ModuleGraph ? ModuleGraph->Edges.FindByPredicate(
+			[Id = Selection.Id](const FCirrovaGraphEdge& Candidate) { return Candidate.StableId == Id; }) : nullptr;
 		if (Edge)
 		{
 			if (UCirrovaModuleGraphNode* SourceNode = Graph->FindNodeByStableId(Edge->Source.NodeId))

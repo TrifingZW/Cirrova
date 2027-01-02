@@ -29,8 +29,6 @@ void FCirrovaEditorCommands::RegisterCommands()
 		FInputChord(EKeys::A, EModifierKey::Control));
 	UI_COMMAND(Compile, "编译", "编译载具资产并刷新编译结果", EUserInterfaceActionType::Button,
 		FInputChord(EKeys::F7));
-	UI_COMMAND(Validate, "校验", "调用共享运行时校验并刷新诊断", EUserInterfaceActionType::Button,
-		FInputChord(EKeys::F5));
 	UI_COMMAND(FocusSelection, "聚焦选择", "把画布视野移到当前选择", EUserInterfaceActionType::Button,
 		FInputChord(EKeys::F));
 	UI_COMMAND(ZoomToFit, "适应画布", "缩放画布以容纳整个图", EUserInterfaceActionType::Button,

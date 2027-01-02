@@ -8,6 +8,8 @@
 class FCirrovaEditorController;
 class ITableRow;
 class SBox;
+class SExpandableArea;
+class SImage;
 class STableViewBase;
 class SSearchBox;
 class STextBlock;
@@ -21,7 +23,7 @@ struct FCirrovaDiagnosticRow
 	FString Text;
 };
 
-/** 诊断面板：统一校验结果列表、严重度/文本过滤、解析模式摘要与跳转。 */
+/** 编译结果面板：统一校验结果列表、严重度/文本过滤、模块图摘要与跳转。 */
 class SCirrovaDiagnosticsPanel final : public SCompoundWidget
 {
 public:
@@ -36,7 +38,7 @@ private:
 	void RefreshAll();
 	void RebuildRows();
 	void UpdateStatus();
-	void UpdateResolvedModes();
+	void UpdateSummary();
 	void HandleValidationChanged();
 	void HandleChanged();
 	void HandleActiveGraphChanged();
@@ -52,9 +54,10 @@ private:
 	TSharedPtr<FString> SelectedSeverityOption;
 	TSharedPtr<SComboBox<TSharedPtr<FString>>> SeverityCombo;
 	TSharedPtr<SSearchBox> SearchBox;
+	TSharedPtr<SImage> StatusIcon;
 	TSharedPtr<STextBlock> StatusText;
-	TSharedPtr<STextBlock> ResolvedModesText;
-	TSharedPtr<SBox> ResolvedModesBox;
+	TSharedPtr<SExpandableArea> SummaryArea;
+	TSharedPtr<STextBlock> SummaryText;
 	int32 SeverityFilter = 0;
 	FString SearchText;
 };

@@ -4,7 +4,9 @@
 #include "CirrovaModuleGraphNode.h"
 #include "CirrovaModuleGraphSchema.h"
 #include "EdGraph/EdGraphPin.h"
+#include "Engine/Texture2D.h"
 #include "Logging/TokenizedMessage.h"
+#include "Styling/SlateBrush.h"
 
 namespace
 {
@@ -55,6 +57,13 @@ void UCirrovaModuleGraphEdGraph::RebuildFromController()
 	const CirrovaAuthoring::FCirrovaAuthoringSnapshot& Snapshot = Controller->GetSnapshot();
 	const CirrovaAuthoring::FCirrovaDefinitionEditorValidation& Validation = Controller->GetValidation();
 	const FCirrovaGraphLayout& Layout = Controller->GetLayout();
+	const UCirrovaModuleGraph* Graph = Snapshot.GetModuleGraph();
+	if (!Graph)
+	{
+		NotifyGraphChanged();
+		bSyncing = false;
+		return;
+	}
 
 	TMap<int64, UCirrovaModuleGraphNode*> NodeByStableId;
 
@@ -63,7 +72,8 @@ void UCirrovaModuleGraphEdGraph::RebuildFromController()
 		const bool bIsSource,
 		const FName TypeId,
 		const FName Channel,
-		const bool bEnabled) -> UCirrovaModuleGraphNode*
+		const bool bEnabled,
+		const TSoftObjectPtr<UTexture2D>& Icon) -> UCirrovaModuleGraphNode*
 	{
 		const FCirrovaGraphNodeVisual* Visual = Layout.FindNode(StableId);
 
@@ -73,6 +83,15 @@ void UCirrovaModuleGraphEdGraph::RebuildFromController()
 		Node->TypeId = TypeId;
 		Node->Channel = Channel;
 		Node->bEnabled = bEnabled;
+		Node->ModuleIcon = Icon;
+
+		if (const UTexture2D* Texture = Icon.LoadSynchronous())
+		{
+			Node->IconBrush = MakeShared<FSlateBrush>();
+			Node->IconBrush->SetResourceObject(const_cast<UTexture2D*>(Texture));
+			Node->IconBrush->ImageSize = FVector2D(16.0, 16.0);
+			Node->IconBrush->DrawAs = ESlateBrushDrawType::Image;
+		}
 
 		if (Visual)
 		{
@@ -122,22 +141,26 @@ void UCirrovaModuleGraphEdGraph::RebuildFromController()
 		return Node;
 	};
 
-	for (const FCirrovaGraphSource& Source : Snapshot.ModuleGraph.Sources)
+	for (const FCirrovaGraphSource& Source : Graph->Sources)
 	{
-		if (UCirrovaModuleGraphNode* Node = CreateNode(Source.StableId, true, NAME_None, Source.Channel, true))
+		if (UCirrovaModuleGraphNode* Node = CreateNode(
+			Source.StableId, true, NAME_None, Source.Channel, true, TSoftObjectPtr<UTexture2D>()))
 		{
 			NodeByStableId.Add(Source.StableId, Node);
 		}
 	}
-	for (const FCirrovaGraphModule& Module : Snapshot.ModuleGraph.Modules)
+	for (const FCirrovaGraphModule& Module : Graph->Modules)
 	{
-		if (UCirrovaModuleGraphNode* Node = CreateNode(Module.StableId, false, Module.TypeId, NAME_None, Module.bEnabled))
+		const FName TypeId = Module.Module ? Module.Module->TypeId : NAME_None;
+		const TSoftObjectPtr<UTexture2D> Icon = Module.Module ? Module.Module->Icon : TSoftObjectPtr<UTexture2D>();
+		if (UCirrovaModuleGraphNode* Node = CreateNode(
+			Module.StableId, false, TypeId, NAME_None, Module.bEnabled, Icon))
 		{
 			NodeByStableId.Add(Module.StableId, Node);
 		}
 	}
 
-	for (const FCirrovaGraphEdge& Edge : Snapshot.ModuleGraph.Edges)
+	for (const FCirrovaGraphEdge& Edge : Graph->Edges)
 	{
 		UCirrovaModuleGraphNode* const* SourceNodePtr = NodeByStableId.Find(Edge.Source.NodeId);
 		UCirrovaModuleGraphNode* const* TargetNodePtr = NodeByStableId.Find(Edge.Target.NodeId);
@@ -205,7 +228,12 @@ bool UCirrovaModuleGraphEdGraph::FindEdgeIdByPins(const UEdGraphPin* A, const UE
 	{
 		return false;
 	}
-	for (const FCirrovaGraphEdge& Edge : Controller->GetSnapshot().ModuleGraph.Edges)
+	const UCirrovaModuleGraph* Graph = Controller->GetSnapshot().GetModuleGraph();
+	if (!Graph)
+	{
+		return false;
+	}
+	for (const FCirrovaGraphEdge& Edge : Graph->Edges)
 	{
 		if (Edge.Source.NodeId == SourceNode->StableId
 			&& Edge.Source.Port == SourcePin->PinName
@@ -231,7 +259,12 @@ TArray<int64> UCirrovaModuleGraphEdGraph::FindEdgeIdsOnPin(const UEdGraphPin& Pi
 	{
 		return Result;
 	}
-	for (const FCirrovaGraphEdge& Edge : Controller->GetSnapshot().ModuleGraph.Edges)
+	const UCirrovaModuleGraph* Graph = Controller->GetSnapshot().GetModuleGraph();
+	if (!Graph)
+	{
+		return Result;
+	}
+	for (const FCirrovaGraphEdge& Edge : Graph->Edges)
 	{
 		if (Pin.Direction == EGPD_Input)
 		{

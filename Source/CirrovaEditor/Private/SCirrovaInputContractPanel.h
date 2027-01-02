@@ -10,6 +10,7 @@ class FActiveTimerHandle;
 class FCirrovaEditorController;
 class ITableRow;
 class SErrorText;
+class SSearchBox;
 class STableViewBase;
 class STextBlock;
 template <typename ItemType> class SListView;
@@ -21,7 +22,7 @@ struct FCirrovaInputContractRow
 	FCirrovaInputContractEntry Entry;
 };
 
-/** 输入契约面板：编辑输入源条目，可再生成为可拖入载具图的输入源节点。 */
+/** 输入契约面板：可搜索、可折叠卡片编辑，条目可拖入载具图或端口。 */
 class SCirrovaInputContractPanel final : public SCompoundWidget
 {
 public:
@@ -38,6 +39,10 @@ private:
 	EActiveTimerReturnType HandleDeferredRefresh(double InCurrentTime, float InDeltaTime);
 	void RefreshFromSnapshot();
 	void RebuildEntries();
+	void HandleSearchChanged(const FText& NewText);
+	void SetAllExpanded(bool bExpanded);
+	bool IsEntryExpanded(FName EntryName) const;
+	void SetEntryExpanded(FName EntryName, bool bExpanded);
 	TSharedRef<ITableRow> GenerateRow(
 		TSharedPtr<FCirrovaInputContractRow> Item,
 		const TSharedRef<STableViewBase>& OwnerTable);
@@ -48,11 +53,14 @@ private:
 
 	TSharedPtr<FCirrovaEditorController> Controller;
 	TSharedPtr<SListView<TSharedPtr<FCirrovaInputContractRow>>> ListView;
+	TSharedPtr<SSearchBox> SearchBox;
 	TSharedPtr<STextBlock> EmptyText;
 	TSharedPtr<SErrorText> ErrorText;
 	TArray<TSharedPtr<FCirrovaInputContractRow>> Rows;
 	TArray<FCirrovaInputContractEntry> WorkingEntries;
 	TArray<TSharedPtr<FString>> TypeOptions;
+	TMap<FName, bool> ExpandedStates;
+	FString SearchText;
 	FString LocalErrorText;
 	TWeakPtr<FActiveTimerHandle> RefreshTimer;
 	bool bRefreshPending = false;

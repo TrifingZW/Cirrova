@@ -47,7 +47,7 @@ private:
 	void HandlePaste();
 	void HandleDelete();
 	void HandleSelectAll();
-	void HandleValidate();
+	void HandleCompile();
 	void HandleFocusSelection();
 	void HandleZoomToFit();
 	void HandleAddNode();
@@ -55,13 +55,14 @@ private:
 	void HandleGenerateDefaultGraph();
 	FSlateIcon GetCompileStatusIcon() const;
 	FText GetCompileStatusTooltip() const;
+	FName GetDiagnosticsTabIconName() const;
 	bool CanUndo() const;
 	bool CanRedo() const;
 	bool CanCopy() const;
 	bool CanPaste() const;
 	bool CanDelete() const;
 	bool CanSelectAll() const;
-	bool CanValidate() const;
+	bool CanCompile() const;
 	bool CanFocusSelection() const;
 	bool CanZoomToFit() const;
 	bool CanAddNode() const;

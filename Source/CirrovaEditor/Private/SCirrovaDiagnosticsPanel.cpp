@@ -1,20 +1,22 @@
 #include "SCirrovaDiagnosticsPanel.h"
 
 #include "CirrovaEditorController.h"
+#include "CirrovaModuleGraphDocument.h"
 #include "Styling/AppStyle.h"
 #include "Styling/StyleColors.h"
 #include "Widgets/Images/SImage.h"
-#include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SComboBox.h"
 #include "Widgets/Input/SSearchBox.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
-#include "Widgets/Layout/SScrollBox.h"
+#include "Widgets/Layout/SExpandableArea.h"
 #include "Widgets/Layout/SSpacer.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Text/STextBlock.h"
 #include "Widgets/Views/SListView.h"
 #include "Widgets/Views/STableRow.h"
+
+#define LOCTEXT_NAMESPACE "SCirrovaDiagnosticsPanel"
 
 namespace
 {
@@ -49,10 +51,10 @@ void SCirrovaDiagnosticsPanel::Construct(const FArguments& InArgs)
 {
 	Controller = InArgs._Controller;
 	SeverityOptions.Reset();
-	SeverityOptions.Add(MakeShared<FString>(TEXT("全部")));
-	SeverityOptions.Add(MakeShared<FString>(TEXT("错误")));
-	SeverityOptions.Add(MakeShared<FString>(TEXT("警告")));
-	SeverityOptions.Add(MakeShared<FString>(TEXT("信息")));
+	SeverityOptions.Add(MakeShared<FString>(LOCTEXT("SeverityAll", "全部").ToString()));
+	SeverityOptions.Add(MakeShared<FString>(LOCTEXT("SeverityError", "错误").ToString()));
+	SeverityOptions.Add(MakeShared<FString>(LOCTEXT("SeverityWarning", "警告").ToString()));
+	SeverityOptions.Add(MakeShared<FString>(LOCTEXT("SeverityInfo", "信息").ToString()));
 	SelectedSeverityOption = SeverityOptions[0];
 
 	ChildSlot
@@ -70,10 +72,19 @@ void SCirrovaDiagnosticsPanel::Construct(const FArguments& InArgs)
 				+ SHorizontalBox::Slot()
 				.AutoWidth()
 				.VAlign(VAlign_Center)
+				.Padding(0.0f, 0.0f, 4.0f, 0.0f)
+				[
+					SAssignNew(StatusIcon, SImage)
+					.Image(FAppStyle::GetBrush("Icons.Info"))
+					.ColorAndOpacity(FStyleColors::Foreground)
+				]
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
 				[
 					SAssignNew(StatusText, STextBlock)
 					.Font(FAppStyle::Get().GetFontStyle("NormalFont"))
-					.Text(FText::FromString(TEXT("编译状态：—")))
+					.Text(LOCTEXT("CompileStatusUnknown", "编译状态：—"))
 					.ColorAndOpacity(FStyleColors::Foreground)
 				]
 				+ SHorizontalBox::Slot()
@@ -116,28 +127,12 @@ void SCirrovaDiagnosticsPanel::Construct(const FArguments& InArgs)
 					.WidthOverride(180.0f)
 					[
 						SAssignNew(SearchBox, SSearchBox)
-						.HintText(FText::FromString(TEXT("过滤代码或消息...")))
+						.HintText(LOCTEXT("SearchHint", "过滤代码或消息..."))
 						.OnTextChanged_Lambda([this](const FText& NewText)
 						{
 							HandleSearchChanged(NewText);
 						})
 					]
-				]
-				+ SHorizontalBox::Slot()
-				.AutoWidth()
-				.VAlign(VAlign_Center)
-				[
-					SNew(SButton)
-					.ContentPadding(FMargin(8.0f, 2.0f))
-					.Text(FText::FromString(TEXT("校验")))
-					.OnClicked_Lambda([this]()
-					{
-						if (Controller.IsValid())
-						{
-							Controller->Validate();
-						}
-						return FReply::Handled();
-					})
 				]
 			]
 			+ SVerticalBox::Slot()
@@ -154,15 +149,16 @@ void SCirrovaDiagnosticsPanel::Construct(const FArguments& InArgs)
 			.AutoHeight()
 			.Padding(0.0f, 4.0f, 0.0f, 0.0f)
 			[
-				SAssignNew(ResolvedModesBox, SBox)
-				.Visibility(EVisibility::Collapsed)
-				.HeightOverride(72.0f)
+				SAssignNew(SummaryArea, SExpandableArea)
+				.InitiallyCollapsed(true)
+				.BorderImage(FAppStyle::GetBrush("DetailsView.CategoryTop"))
+				.AreaTitle(LOCTEXT("GraphSummaryTitle", "模块图摘要"))
+				.BodyContent()
 				[
-					SNew(SScrollBox)
-					+ SScrollBox::Slot()
-					.Padding(4.0f, 2.0f)
+					SNew(SBox)
+					.Padding(FMargin(4.0f, 2.0f))
 					[
-						SAssignNew(ResolvedModesText, STextBlock)
+						SAssignNew(SummaryText, STextBlock)
 						.Font(FAppStyle::Get().GetFontStyle("NormalFont"))
 						.Text(FText::GetEmpty())
 						.ColorAndOpacity(FSlateColor::UseSubduedForeground())
@@ -206,15 +202,15 @@ void SCirrovaDiagnosticsPanel::HandleSeverityChanged(TSharedPtr<FString> NewValu
 		return;
 	}
 	SelectedSeverityOption = NewValue;
-	if (*NewValue == TEXT("错误"))
+	if (SeverityOptions.IsValidIndex(1) && NewValue == SeverityOptions[1])
 	{
 		SeverityFilter = 1;
 	}
-	else if (*NewValue == TEXT("警告"))
+	else if (SeverityOptions.IsValidIndex(2) && NewValue == SeverityOptions[2])
 	{
 		SeverityFilter = 2;
 	}
-	else if (*NewValue == TEXT("信息"))
+	else if (SeverityOptions.IsValidIndex(3) && NewValue == SeverityOptions[3])
 	{
 		SeverityFilter = 3;
 	}
@@ -244,7 +240,7 @@ void SCirrovaDiagnosticsPanel::RefreshAll()
 {
 	UpdateStatus();
 	RebuildRows();
-	UpdateResolvedModes();
+	UpdateSummary();
 }
 
 void SCirrovaDiagnosticsPanel::UpdateStatus()
@@ -267,62 +263,76 @@ void SCirrovaDiagnosticsPanel::UpdateStatus()
 			++Warnings;
 		}
 	}
-	FString Text;
+	FText Text = LOCTEXT("CompileStatusPassed", "编译状态：通过");
 	FSlateColor Color = FStyleColors::Success;
+	const FSlateBrush* IconBrush = FAppStyle::GetBrush("Icons.Success");
 	if (Errors > 0)
 	{
-		Text = FString::Printf(TEXT("编译状态：错误 %d / 警告 %d"), Errors, Warnings);
+		Text = FText::Format(
+			LOCTEXT("CompileStatusErrors", "编译状态：错误 {0} / 警告 {1}"),
+			FText::AsNumber(Errors),
+			FText::AsNumber(Warnings));
 		Color = FStyleColors::Error;
+		IconBrush = FAppStyle::GetBrush("Icons.Error");
 	}
 	else if (Warnings > 0)
 	{
-		Text = FString::Printf(TEXT("编译状态：警告 %d"), Warnings);
+		Text = FText::Format(
+			LOCTEXT("CompileStatusWarnings", "编译状态：警告 {0}"),
+			FText::AsNumber(Warnings));
 		Color = FStyleColors::Warning;
+		IconBrush = FAppStyle::GetBrush("Icons.Warning");
 	}
-	else
-	{
-		Text = TEXT("编译状态：通过");
-	}
-	StatusText->SetText(FText::FromString(Text));
+	StatusText->SetText(Text);
 	StatusText->SetColorAndOpacity(Color);
+	if (StatusIcon.IsValid())
+	{
+		StatusIcon->SetImage(IconBrush);
+		StatusIcon->SetColorAndOpacity(Color);
+	}
 }
 
-void SCirrovaDiagnosticsPanel::UpdateResolvedModes()
+void SCirrovaDiagnosticsPanel::UpdateSummary()
 {
-	if (!ResolvedModesText.IsValid())
+	if (!SummaryText.IsValid())
 	{
 		return;
 	}
 	if (!Controller.IsValid())
 	{
-		ResolvedModesText->SetText(FText::GetEmpty());
-		if (ResolvedModesBox.IsValid())
-		{
-			ResolvedModesBox->SetVisibility(EVisibility::Collapsed);
-		}
+		SummaryText->SetText(FText::GetEmpty());
 		return;
 	}
-	const TArray<CirrovaAuthoring::FCirrovaResolvedModuleMode>& Modes = Controller->GetValidation().ResolvedModes;
-	if (Modes.IsEmpty())
+	const UCirrovaModuleGraph* Graph = Controller->GetModuleGraph();
+	const int32 ModuleCount = Graph ? Graph->Modules.Num() : 0;
+	const int32 SourceCount = Graph ? Graph->Sources.Num() : 0;
+	const int32 EdgeCount = Graph ? Graph->Edges.Num() : 0;
+	const CirrovaAuthoring::FCirrovaDefinitionEditorValidation& Validation = Controller->GetValidation();
+	int32 Errors = 0;
+	int32 Warnings = 0;
+	for (const CirrovaAuthoring::FCirrovaAuthoringDiagnostic& Diagnostic : Validation.Diagnostics)
 	{
-		ResolvedModesText->SetText(FText::FromString(TEXT("解析模式：无")));
-		if (ResolvedModesBox.IsValid())
+		if (Diagnostic.IsError())
 		{
-			ResolvedModesBox->SetVisibility(EVisibility::Collapsed);
+			++Errors;
 		}
-		return;
+		else if (Diagnostic.Severity == ECirrovaDefinitionDiagnosticSeverity::Warning)
+		{
+			++Warnings;
+		}
 	}
-	if (ResolvedModesBox.IsValid())
-	{
-		ResolvedModesBox->SetVisibility(EVisibility::Visible);
-	}
-	TArray<FString> Lines;
-	Lines.Reserve(Modes.Num());
-	for (const CirrovaAuthoring::FCirrovaResolvedModuleMode& Mode : Modes)
-	{
-		Lines.Add(Mode.Describe());
-	}
-	ResolvedModesText->SetText(FText::FromString(FString(TEXT("解析模式：\n")) + FString::Join(Lines, TEXT("\n"))));
+	const FText ValidText = Validation.ModuleGraph.bValid
+		? LOCTEXT("GraphValidationPassed", "通过")
+		: LOCTEXT("GraphValidationFailed", "失败");
+	const FText Text = FText::Format(
+		LOCTEXT("GraphSummaryFormat", "模块 {0} · 输入源 {1} · 连线 {2}\n图校验：{3} · 错误 {4} · 警告 {5}"),
+		FText::AsNumber(ModuleCount),
+		FText::AsNumber(SourceCount),
+		FText::AsNumber(EdgeCount),
+		ValidText,
+		FText::AsNumber(Errors),
+		FText::AsNumber(Warnings));
+	SummaryText->SetText(Text);
 }
 
 void SCirrovaDiagnosticsPanel::RebuildRows()
@@ -412,3 +422,5 @@ TSharedRef<ITableRow> SCirrovaDiagnosticsPanel::GenerateRow(
 			]
 		];
 }
+
+#undef LOCTEXT_NAMESPACE

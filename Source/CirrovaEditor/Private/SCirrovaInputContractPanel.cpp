@@ -1,55 +1,33 @@
 #include "SCirrovaInputContractPanel.h"
 
-#include "SCirrovaNodePalette.h"
 #include "CirrovaEditorController.h"
+#include "CirrovaEditorGraphUtils.h"
+#include "CirrovaGraphLayout.h"
+#include "SCirrovaNodePalette.h"
 #include "Input/Events.h"
 #include "Styling/AppStyle.h"
+#include "Styling/StyleColors.h"
 #include "Types/SlateEnums.h"
+#include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SComboBox.h"
 #include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/Input/SNumericEntryBox.h"
+#include "Widgets/Input/SSearchBox.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Notifications/SErrorText.h"
+#include "Widgets/SNullWidget.h"
 #include "Widgets/SBoxPanel.h"
-#include "Widgets/SOverlay.h"
 #include "Widgets/Text/STextBlock.h"
 #include "Widgets/Views/SListView.h"
 #include "Widgets/Views/STableRow.h"
 
+#define LOCTEXT_NAMESPACE "SCirrovaInputContractPanel"
+
 namespace
 {
-	FString DescribeValueType(const ECirrovaInputContractValueType Type)
-	{
-		switch (Type)
-		{
-		case ECirrovaInputContractValueType::Bool: return FString(TEXT("Bool"));
-		case ECirrovaInputContractValueType::Int: return FString(TEXT("Int"));
-		case ECirrovaInputContractValueType::Float: return FString(TEXT("Float"));
-		case ECirrovaInputContractValueType::Vector2D: return FString(TEXT("Vector2D"));
-		case ECirrovaInputContractValueType::Vector3D: return FString(TEXT("Vector3D"));
-		default: return FString(TEXT("未知类型"));
-		}
-	}
-
-	ECirrovaInputContractValueType ParseValueType(const FString& Text)
-	{
-		if (Text == TEXT("Bool")) { return ECirrovaInputContractValueType::Bool; }
-		if (Text == TEXT("Int")) { return ECirrovaInputContractValueType::Int; }
-		if (Text == TEXT("Float")) { return ECirrovaInputContractValueType::Float; }
-		if (Text == TEXT("Vector2D")) { return ECirrovaInputContractValueType::Vector2D; }
-		if (Text == TEXT("Vector3D")) { return ECirrovaInputContractValueType::Vector3D; }
-		return ECirrovaInputContractValueType::Float;
-	}
-
-	bool IsVectorType(const ECirrovaInputContractValueType Type)
-	{
-		return Type == ECirrovaInputContractValueType::Vector2D
-			|| Type == ECirrovaInputContractValueType::Vector3D;
-	}
-
 	FString MakeUniqueInputContractName(const TArray<FCirrovaInputContractEntry>& Entries)
 	{
 		for (int32 Suffix = 1; Suffix < 10000; ++Suffix)
@@ -91,23 +69,39 @@ namespace
 		return true;
 	}
 
-	/** 整行可拖拽：拖到载具图画布创建输入源节点。 */
-	class SCirrovaInputContractEntryRow final : public SCompoundWidget
+	ECirrovaInputContractValueType ParseValueType(const FString& Text)
+	{
+		if (Text == TEXT("Bool")) { return ECirrovaInputContractValueType::Bool; }
+		if (Text == TEXT("Int")) { return ECirrovaInputContractValueType::Int; }
+		if (Text == TEXT("Float")) { return ECirrovaInputContractValueType::Float; }
+		if (Text == TEXT("Vector2D")) { return ECirrovaInputContractValueType::Vector2D; }
+		if (Text == TEXT("Vector3D")) { return ECirrovaInputContractValueType::Vector3D; }
+		return ECirrovaInputContractValueType::Float;
+	}
+
+	/** 输入契约卡片头的原生拖拽把手。 */
+	class SCirrovaInputContractDragHandle final : public SCompoundWidget
 	{
 	public:
-		SLATE_BEGIN_ARGS(SCirrovaInputContractEntryRow) {}
+		SLATE_BEGIN_ARGS(SCirrovaInputContractDragHandle) {}
+			SLATE_ARGUMENT(FName, ContractChannel)
 		SLATE_END_ARGS()
 
-		void Construct(
-			const FArguments& InArgs,
-			const FName InContractChannel,
-			const TSharedRef<SWidget>& InContent)
+		void Construct(const FArguments& InArgs)
 		{
-			ContractChannel = InContractChannel;
+			ContractChannel = InArgs._ContractChannel;
 			ChildSlot
 			[
-				InContent
+				SNew(SBox)
+				.WidthOverride(16.0f)
+				.HeightOverride(16.0f)
+				[
+					SNew(SImage)
+					.Image(FAppStyle::GetBrush("Icons.DragHandle"))
+					.ColorAndOpacity(FSlateColor::UseSubduedForeground())
+				]
 			];
+			SetToolTipText(LOCTEXT("DragHandleTooltip", "拖到画布创建输入源，或拖到模块输入端口直接连接"));
 		}
 
 		virtual FReply OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override
@@ -150,33 +144,27 @@ void SCirrovaInputContractPanel::Construct(const FArguments& InArgs)
 			SNew(SVerticalBox)
 			+ SVerticalBox::Slot()
 			.AutoHeight()
-			.Padding(4.0f, 2.0f)
-			[
-				SNew(STextBlock)
-				.Font(FAppStyle::Get().GetFontStyle("NormalFont"))
-				.Text(FText::FromString(TEXT("输入契约声明可用的输入源条目。条目可拖入载具图画布创建输入源节点，也可拖到模块输入端口直接建立连接；修改会立即写回资产。")))
-				.ColorAndOpacity(FSlateColor::UseSubduedForeground())
-				.AutoWrapText(true)
-			]
-			+ SVerticalBox::Slot()
-			.AutoHeight()
-			.Padding(4.0f, 0.0f, 4.0f, 2.0f)
-			[
-				SAssignNew(ErrorText, SErrorText)
-				.Font(FAppStyle::Get().GetFontStyle("NormalFont"))
-				.AutoWrapText(true)
-			]
-			+ SVerticalBox::Slot()
-			.AutoHeight()
 			.Padding(2.0f, 2.0f, 2.0f, 4.0f)
 			[
 				SNew(SHorizontalBox)
 				+ SHorizontalBox::Slot()
+				.FillWidth(1.0f)
+				.VAlign(VAlign_Center)
+				[
+					SAssignNew(SearchBox, SSearchBox)
+					.HintText(LOCTEXT("SearchHint", "搜索名称、类型、单位或描述..."))
+					.OnTextChanged_Lambda([this](const FText& NewText)
+					{
+						HandleSearchChanged(NewText);
+					})
+				]
+				+ SHorizontalBox::Slot()
 				.AutoWidth()
+				.Padding(4.0f, 0.0f, 0.0f, 0.0f)
 				[
 					SNew(SButton)
 					.ContentPadding(FMargin(8.0f, 2.0f))
-					.Text(FText::FromString(TEXT("添加条目")))
+					.Text(LOCTEXT("AddEntryButton", "添加条目"))
 					.OnClicked_Lambda([this]()
 					{
 						HandleAddClicked();
@@ -184,16 +172,39 @@ void SCirrovaInputContractPanel::Construct(const FArguments& InArgs)
 					})
 				]
 				+ SHorizontalBox::Slot()
-				.FillWidth(1.0f)
-				.VAlign(VAlign_Center)
-				.Padding(8.0f, 0.0f, 0.0f, 0.0f)
+				.AutoWidth()
+				.Padding(4.0f, 0.0f, 0.0f, 0.0f)
 				[
-					SNew(STextBlock)
-					.Font(FAppStyle::Get().GetFontStyle("SmallFont"))
-					.Text(FText::FromString(TEXT("拖动条目到画布创建输入源；名称回车提交重命名，其余字段失焦或回车提交。")))
-					.ColorAndOpacity(FSlateColor::UseSubduedForeground())
-					.AutoWrapText(true)
+					SNew(SButton)
+					.ContentPadding(FMargin(8.0f, 2.0f))
+					.Text(LOCTEXT("ExpandAllButton", "全部展开"))
+					.OnClicked_Lambda([this]()
+					{
+						SetAllExpanded(true);
+						return FReply::Handled();
+					})
 				]
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.Padding(4.0f, 0.0f, 0.0f, 0.0f)
+				[
+					SNew(SButton)
+					.ContentPadding(FMargin(8.0f, 2.0f))
+					.Text(LOCTEXT("CollapseAllButton", "全部折叠"))
+					.OnClicked_Lambda([this]()
+					{
+						SetAllExpanded(false);
+						return FReply::Handled();
+					})
+				]
+			]
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.Padding(2.0f, 0.0f, 2.0f, 2.0f)
+			[
+				SAssignNew(ErrorText, SErrorText)
+				.Font(FAppStyle::Get().GetFontStyle("NormalFont"))
+				.AutoWrapText(true)
 			]
 			+ SVerticalBox::Slot()
 			.FillHeight(1.0f)
@@ -214,7 +225,7 @@ void SCirrovaInputContractPanel::Construct(const FArguments& InArgs)
 				.Padding(FMargin(8.0f, 6.0f))
 				[
 					SAssignNew(EmptyText, STextBlock)
-					.Text(FText::FromString(TEXT("（暂无输入契约条目；添加条目后可拖入载具图创建输入源）")))
+					.Text(LOCTEXT("EmptyEntries", "（暂无输入契约条目）"))
 					.ColorAndOpacity(FSlateColor::UseSubduedForeground())
 					.AutoWrapText(true)
 					.Visibility(EVisibility::Collapsed)
@@ -262,6 +273,32 @@ EActiveTimerReturnType SCirrovaInputContractPanel::HandleDeferredRefresh(const d
 	return EActiveTimerReturnType::Stop;
 }
 
+void SCirrovaInputContractPanel::HandleSearchChanged(const FText& NewText)
+{
+	SearchText = NewText.ToString();
+	RebuildEntries();
+}
+
+bool SCirrovaInputContractPanel::IsEntryExpanded(const FName EntryName) const
+{
+	const bool* Found = ExpandedStates.Find(EntryName);
+	return Found ? *Found : false;
+}
+
+void SCirrovaInputContractPanel::SetEntryExpanded(const FName EntryName, const bool bExpanded)
+{
+	ExpandedStates.Add(EntryName, bExpanded);
+}
+
+void SCirrovaInputContractPanel::SetAllExpanded(const bool bExpanded)
+{
+	for (const FCirrovaInputContractEntry& Entry : WorkingEntries)
+	{
+		ExpandedStates.Add(Entry.Name, bExpanded);
+	}
+	RebuildEntries();
+}
+
 void SCirrovaInputContractPanel::RefreshFromSnapshot()
 {
 	LocalErrorText.Reset();
@@ -299,14 +336,35 @@ void SCirrovaInputContractPanel::RebuildEntries()
 	Rows.Reserve(WorkingEntries.Num());
 	for (int32 Index = 0; Index < WorkingEntries.Num(); ++Index)
 	{
+		const FCirrovaInputContractEntry& Entry = WorkingEntries[Index];
+		if (!SearchText.IsEmpty())
+		{
+			const FString Search = FString::Printf(
+				TEXT("%s %s %s %s %s"),
+				*Entry.Name.ToString(),
+				*CirrovaEditorGraph::DescribeInputContractValueType(Entry.Type),
+				*CirrovaEditorGraph::DescribeInputContractDefault(Entry),
+				*Entry.Unit,
+				*Entry.Description.ToString());
+			if (!Search.Contains(SearchText, ESearchCase::IgnoreCase))
+			{
+				continue;
+			}
+		}
 		TSharedPtr<FCirrovaInputContractRow> Row = MakeShared<FCirrovaInputContractRow>();
 		Row->EntryIndex = Index;
-		Row->Entry = WorkingEntries[Index];
+		Row->Entry = Entry;
 		Rows.Add(Row);
 	}
 	if (EmptyText.IsValid())
 	{
-		EmptyText->SetVisibility(WorkingEntries.IsEmpty() ? EVisibility::HitTestInvisible : EVisibility::Collapsed);
+		if (Rows.IsEmpty())
+		{
+			EmptyText->SetText(WorkingEntries.IsEmpty()
+				? LOCTEXT("EmptyEntries", "（暂无输入契约条目）")
+				: LOCTEXT("EmptySearchResults", "（没有匹配的输入契约条目）"));
+		}
+		EmptyText->SetVisibility(Rows.IsEmpty() ? EVisibility::HitTestInvisible : EVisibility::Collapsed);
 	}
 	if (ListView.IsValid())
 	{
@@ -333,8 +391,14 @@ TSharedRef<SWidget> SCirrovaInputContractPanel::BuildEntryCard(const FCirrovaInp
 {
 	const int32 Index = Row.EntryIndex;
 	const FCirrovaInputContractEntry Entry = Row.Entry;
+	const FName EntryName = Entry.Name;
+	const bool bExpanded = IsEntryExpanded(EntryName);
+	const bool bIsBool = Entry.Type == ECirrovaInputContractValueType::Bool;
+	const bool bIsVector = CirrovaEditorGraph::IsVectorContractType(Entry.Type);
+	const bool bIsVector2D = Entry.Type == ECirrovaInputContractValueType::Vector2D;
+	const bool bIsInt = Entry.Type == ECirrovaInputContractValueType::Int;
 
-	const auto MakeValueRow = [](const FString& Label, TSharedRef<SWidget> Content) -> TSharedRef<SWidget>
+	const auto MakeValueRow = [](const FText& Label, TSharedRef<SWidget> Content) -> TSharedRef<SWidget>
 	{
 		return SNew(SHorizontalBox)
 			+ SHorizontalBox::Slot()
@@ -347,7 +411,7 @@ TSharedRef<SWidget> SCirrovaInputContractPanel::BuildEntryCard(const FCirrovaInp
 				[
 					SNew(STextBlock)
 					.Font(FAppStyle::Get().GetFontStyle("SmallFont"))
-					.Text(FText::FromString(Label))
+					.Text(Label)
 					.ColorAndOpacity(FSlateColor::UseSubduedForeground())
 				]
 			]
@@ -363,6 +427,7 @@ TSharedRef<SWidget> SCirrovaInputContractPanel::BuildEntryCard(const FCirrovaInp
 		TFunction<void(FCirrovaInputContractEntry&, float)> Setter) -> TSharedRef<SWidget>
 	{
 		return SNew(SNumericEntryBox<float>)
+			.Font(FAppStyle::Get().GetFontStyle("SmallFont"))
 			.Value_Lambda([this, Index, Getter]() -> TOptional<float>
 			{
 				return WorkingEntries.IsValidIndex(Index)
@@ -390,6 +455,34 @@ TSharedRef<SWidget> SCirrovaInputContractPanel::BuildEntryCard(const FCirrovaInp
 			});
 	};
 
+	const auto MakeIntBox = [this, Index](
+		TFunction<int32(const FCirrovaInputContractEntry&)> Getter,
+		TFunction<void(FCirrovaInputContractEntry&, int32)> Setter) -> TSharedRef<SWidget>
+	{
+		return SNew(SNumericEntryBox<int32>)
+			.Font(FAppStyle::Get().GetFontStyle("SmallFont"))
+			.Value_Lambda([this, Index, Getter]() -> TOptional<int32>
+			{
+				return WorkingEntries.IsValidIndex(Index)
+					? TOptional<int32>(Getter(WorkingEntries[Index]))
+					: TOptional<int32>();
+			})
+			.MinDesiredValueWidth(64.0f)
+			.OnValueCommitted_Lambda([this, Index, Setter = MoveTemp(Setter)](const int32 NewValue, const ETextCommit::Type CommitType)
+			{
+				if (bUpdatingUi || !WorkingEntries.IsValidIndex(Index))
+				{
+					return;
+				}
+				if (CommitType != ETextCommit::OnEnter && CommitType != ETextCommit::OnUserMovedFocus)
+				{
+					return;
+				}
+				Setter(WorkingEntries[Index], NewValue);
+				ApplyEntries();
+			});
+	};
+
 	int32 TypeIndex = 2;
 	switch (Entry.Type)
 	{
@@ -400,204 +493,146 @@ TSharedRef<SWidget> SCirrovaInputContractPanel::BuildEntryCard(const FCirrovaInp
 	case ECirrovaInputContractValueType::Vector3D: TypeIndex = 4; break;
 	default: break;
 	}
-
 	TSharedPtr<FString> InitialType;
 	if (TypeOptions.IsValidIndex(TypeIndex))
 	{
 		InitialType = TypeOptions[TypeIndex];
 	}
-	TSharedRef<SWidget> TypeCombo = SNew(SComboBox<TSharedPtr<FString>>)
-		.OptionsSource(&TypeOptions)
-		.InitiallySelectedItem(InitialType)
-		.OnGenerateWidget_Lambda([](TSharedPtr<FString> Item)
-		{
-			return SNew(STextBlock).Text(FText::FromString(Item.IsValid() ? *Item : FString()));
-		})
-		.OnSelectionChanged_Lambda([this, Index](TSharedPtr<FString> NewValue, const ESelectInfo::Type SelectInfo)
-		{
-			(void)SelectInfo;
-			if (bUpdatingUi || !NewValue.IsValid() || !WorkingEntries.IsValidIndex(Index))
-			{
-				return;
-			}
-			const ECirrovaInputContractValueType NewType = ParseValueType(*NewValue);
-			if (WorkingEntries[Index].Type == NewType)
-			{
-				return;
-			}
-			WorkingEntries[Index].Type = NewType;
-			ApplyEntries();
-		})
-		[
-			SNew(STextBlock)
-			.Text(FText::FromString(DescribeValueType(Entry.Type)))
-		];
 
-	TSharedRef<SWidget> DefaultValueRow = IsVectorType(Entry.Type)
-		? StaticCastSharedRef<SWidget>(
-			SNew(SHorizontalBox)
-			+ SHorizontalBox::Slot()
-			.FillWidth(1.0f)
-			.Padding(0.0f, 0.0f, 4.0f, 0.0f)
-			[
-				MakeNumericBox(
-					[](const FCirrovaInputContractEntry& Target) { return static_cast<float>(Target.DefaultVector.X); },
-					[](FCirrovaInputContractEntry& Target, const float NewValue) { Target.DefaultVector.X = NewValue; })
-			]
-			+ SHorizontalBox::Slot()
-			.FillWidth(1.0f)
-			.Padding(4.0f, 0.0f, 4.0f, 0.0f)
-			[
-				MakeNumericBox(
-					[](const FCirrovaInputContractEntry& Target) { return static_cast<float>(Target.DefaultVector.Y); },
-					[](FCirrovaInputContractEntry& Target, const float NewValue) { Target.DefaultVector.Y = NewValue; })
-			]
-			+ SHorizontalBox::Slot()
-			.FillWidth(1.0f)
-			.Padding(4.0f, 0.0f, 0.0f, 0.0f)
-			[
-				MakeNumericBox(
-					[](const FCirrovaInputContractEntry& Target) { return static_cast<float>(Target.DefaultVector.Z); },
-					[](FCirrovaInputContractEntry& Target, const float NewValue) { Target.DefaultVector.Z = NewValue; })
-			])
-		: StaticCastSharedRef<SWidget>(
-			MakeNumericBox(
-				[](const FCirrovaInputContractEntry& Target) { return Target.DefaultScalar; },
-				[](FCirrovaInputContractEntry& Target, const float NewValue) { Target.DefaultScalar = NewValue; }));
+	const TSharedRef<SWidget> CollapseArrow = SNew(SImage)
+		.Image(FAppStyle::GetBrush(bExpanded ? TEXT("Icons.ChevronDown") : TEXT("Icons.ChevronRight")))
+		.ColorAndOpacity(FSlateColor::UseSubduedForeground());
 
-	TSharedRef<SWidget> Card = SNew(SBorder)
-		.BorderImage(FAppStyle::GetBrush("ToolPanel.GroupBorder"))
-		.Padding(FMargin(6.0f, 4.0f))
-		[
-			SNew(SVerticalBox)
-			+ SVerticalBox::Slot()
-			.AutoHeight()
-			.Padding(0.0f, 1.0f)
-			[
-				SNew(SHorizontalBox)
+	TSharedRef<SWidget> DefaultValueWidget = SNullWidget::NullWidget;
+	if (bIsBool)
+	{
+		DefaultValueWidget = SNew(SCheckBox)
+			.IsChecked(Entry.DefaultScalar != 0.0f ? ECheckBoxState::Checked : ECheckBoxState::Unchecked)
+			.OnCheckStateChanged_Lambda([this, Index](const ECheckBoxState NewState)
+			{
+				if (bUpdatingUi || !WorkingEntries.IsValidIndex(Index))
+				{
+					return;
+				}
+				WorkingEntries[Index].DefaultScalar = NewState == ECheckBoxState::Checked ? 1.0f : 0.0f;
+				ApplyEntries();
+			});
+	}
+	else if (bIsVector)
+	{
+		if (bIsVector2D)
+		{
+			DefaultValueWidget = StaticCastSharedRef<SWidget>(SNew(SHorizontalBox)
 				+ SHorizontalBox::Slot()
-				.AutoWidth()
-				.VAlign(VAlign_Center)
-				.Padding(0.0f, 0.0f, 6.0f, 0.0f)
-				[
-					SNew(STextBlock)
-					.Font(FAppStyle::Get().GetFontStyle("SmallFont"))
-					.Text(FText::FromString(TEXT("≡ 拖动")))
-					.ColorAndOpacity(FSlateColor::UseSubduedForeground())
-					.ToolTipText(FText::FromString(TEXT("拖到载具图画布创建输入源节点，或拖到模块输入端口直接连接")))
-				]
-				+ SHorizontalBox::Slot()
-				.AutoWidth()
-				.VAlign(VAlign_Center)
+				.FillWidth(1.0f)
 				.Padding(0.0f, 0.0f, 4.0f, 0.0f)
 				[
-					SNew(SBox)
-					.WidthOverride(34.0f)
-					[
-						SNew(STextBlock)
-						.Font(FAppStyle::Get().GetFontStyle("SmallFont"))
-						.Text(FText::FromString(TEXT("名称")))
-						.ColorAndOpacity(FSlateColor::UseSubduedForeground())
-					]
+					MakeNumericBox(
+						[](const FCirrovaInputContractEntry& Target) { return static_cast<float>(Target.DefaultVector.X); },
+						[](FCirrovaInputContractEntry& Target, const float NewValue) { Target.DefaultVector.X = NewValue; })
 				]
 				+ SHorizontalBox::Slot()
 				.FillWidth(1.0f)
-				.VAlign(VAlign_Center)
-				[
-					SNew(SEditableTextBox)
-					.Text(FText::FromName(Entry.Name))
-					.OnTextCommitted_Lambda([this, Index](const FText& NewText, const ETextCommit::Type CommitType)
-					{
-						if (bUpdatingUi || !WorkingEntries.IsValidIndex(Index))
-						{
-							return;
-						}
-						if (CommitType != ETextCommit::OnEnter && CommitType != ETextCommit::OnUserMovedFocus)
-						{
-							return;
-						}
-						const FString Trimmed = NewText.ToString().TrimStartAndEnd();
-						if (Trimmed.IsEmpty())
-						{
-							RequestRefresh();
-							return;
-						}
-						const FName OldName = WorkingEntries[Index].Name;
-						const FName NewName(*Trimmed);
-						if (NewName == OldName)
-						{
-							return;
-						}
-						if (Controller.IsValid() && Controller->RenameInputContractEntry(OldName, NewName))
-						{
-							WorkingEntries[Index].Name = NewName;
-						}
-						UpdateErrorText();
-						RequestRefresh();
-					})
-				]
-				+ SHorizontalBox::Slot()
-				.AutoWidth()
-				.VAlign(VAlign_Center)
-				.Padding(6.0f, 0.0f, 0.0f, 0.0f)
-				[
-					SNew(SButton)
-					.ContentPadding(FMargin(8.0f, 2.0f))
-					.Text(FText::FromString(TEXT("添加到图")))
-					.ToolTipText(FText::FromString(TEXT("在载具图中创建该输入契约条目的输入源节点")))
-					.OnClicked_Lambda([this, Index]()
-					{
-						if (Controller.IsValid() && WorkingEntries.IsValidIndex(Index))
-						{
-							const FVector2D Position = Controller->SuggestNodePosition(FVector2D(216.0, 78.0));
-							if (Controller->CreateInputContractSourceAt(WorkingEntries[Index].Name, Position))
-							{
-								LocalErrorText.Reset();
-							}
-							else
-							{
-								LocalErrorText.Reset();
-								UpdateErrorText();
-							}
-						}
-						return FReply::Handled();
-					})
-				]
-				+ SHorizontalBox::Slot()
-				.AutoWidth()
-				.VAlign(VAlign_Center)
 				.Padding(4.0f, 0.0f, 0.0f, 0.0f)
 				[
-					SNew(SButton)
-					.ContentPadding(FMargin(8.0f, 2.0f))
-					.Text(FText::FromString(TEXT("删除")))
-					.OnClicked_Lambda([this, Index]()
-					{
-						if (WorkingEntries.IsValidIndex(Index))
-						{
-							WorkingEntries.RemoveAt(Index);
-							ApplyEntries();
-						}
-						return FReply::Handled();
-					})
-				]
-			]
-			+ SVerticalBox::Slot()
-			.AutoHeight()
-			.Padding(0.0f, 1.0f)
-			[
-				MakeValueRow(TEXT("类型"), TypeCombo)
-			]
-			+ SVerticalBox::Slot()
-			.AutoHeight()
-			.Padding(0.0f, 1.0f)
-			[
-				SNew(SHorizontalBox)
+					MakeNumericBox(
+						[](const FCirrovaInputContractEntry& Target) { return static_cast<float>(Target.DefaultVector.Y); },
+						[](FCirrovaInputContractEntry& Target, const float NewValue) { Target.DefaultVector.Y = NewValue; })
+				]);
+		}
+		else
+		{
+			DefaultValueWidget = StaticCastSharedRef<SWidget>(SNew(SHorizontalBox)
 				+ SHorizontalBox::Slot()
 				.FillWidth(1.0f)
 				.Padding(0.0f, 0.0f, 4.0f, 0.0f)
 				[
-					MakeValueRow(TEXT("最小值"), MakeNumericBox(
+					MakeNumericBox(
+						[](const FCirrovaInputContractEntry& Target) { return static_cast<float>(Target.DefaultVector.X); },
+						[](FCirrovaInputContractEntry& Target, const float NewValue) { Target.DefaultVector.X = NewValue; })
+				]
+				+ SHorizontalBox::Slot()
+				.FillWidth(1.0f)
+				.Padding(4.0f, 0.0f, 4.0f, 0.0f)
+				[
+					MakeNumericBox(
+						[](const FCirrovaInputContractEntry& Target) { return static_cast<float>(Target.DefaultVector.Y); },
+						[](FCirrovaInputContractEntry& Target, const float NewValue) { Target.DefaultVector.Y = NewValue; })
+				]
+				+ SHorizontalBox::Slot()
+				.FillWidth(1.0f)
+				.Padding(4.0f, 0.0f, 0.0f, 0.0f)
+				[
+					MakeNumericBox(
+						[](const FCirrovaInputContractEntry& Target) { return static_cast<float>(Target.DefaultVector.Z); },
+						[](FCirrovaInputContractEntry& Target, const float NewValue) { Target.DefaultVector.Z = NewValue; })
+				]);
+		}
+	}
+	else if (bIsInt)
+	{
+		DefaultValueWidget = MakeIntBox(
+			[](const FCirrovaInputContractEntry& Target) { return FMath::RoundToInt(Target.DefaultScalar); },
+			[](FCirrovaInputContractEntry& Target, const int32 NewValue) { Target.DefaultScalar = static_cast<float>(NewValue); });
+	}
+	else
+	{
+		DefaultValueWidget = MakeNumericBox(
+			[](const FCirrovaInputContractEntry& Target) { return Target.DefaultScalar; },
+			[](FCirrovaInputContractEntry& Target, const float NewValue) { Target.DefaultScalar = NewValue; });
+	}
+
+	TSharedRef<SWidget> ExpandedContent = SNullWidget::NullWidget;
+	if (bExpanded)
+	{
+		ExpandedContent = SNew(SVerticalBox)
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.Padding(0.0f, 2.0f)
+			[
+				MakeValueRow(LOCTEXT("TypeLabel", "类型"),
+					SNew(SComboBox<TSharedPtr<FString>>)
+					.OptionsSource(&TypeOptions)
+					.InitiallySelectedItem(InitialType)
+					.OnGenerateWidget_Lambda([](TSharedPtr<FString> Item)
+					{
+						return SNew(STextBlock).Text(FText::FromString(Item.IsValid() ? *Item : FString()));
+					})
+					.OnSelectionChanged_Lambda([this, Index](TSharedPtr<FString> NewValue, const ESelectInfo::Type SelectInfo)
+					{
+						if (bUpdatingUi || SelectInfo == ESelectInfo::Direct || !NewValue.IsValid() || !WorkingEntries.IsValidIndex(Index))
+						{
+							return;
+						}
+						const ECirrovaInputContractValueType NewType = ParseValueType(*NewValue);
+						if (WorkingEntries[Index].Type == NewType)
+						{
+							return;
+						}
+						WorkingEntries[Index].Type = NewType;
+						ApplyEntries();
+					})
+					[
+						SNew(STextBlock).Text(FText::FromString(CirrovaEditorGraph::DescribeInputContractValueType(Entry.Type)))
+					])
+			]
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.Padding(0.0f, 2.0f)
+			[
+				MakeValueRow(LOCTEXT("DefaultLabel", "默认值"), DefaultValueWidget)
+			]
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.Padding(0.0f, 2.0f)
+			[
+				SNew(SHorizontalBox)
+				.Visibility((bIsBool || bIsVector) ? EVisibility::Collapsed : EVisibility::Visible)
+				+ SHorizontalBox::Slot()
+				.FillWidth(1.0f)
+				.Padding(0.0f, 0.0f, 4.0f, 0.0f)
+				[
+					MakeValueRow(LOCTEXT("MinValueLabel", "最小值"), MakeNumericBox(
 						[](const FCirrovaInputContractEntry& Target) { return Target.MinValue; },
 						[](FCirrovaInputContractEntry& Target, const float NewValue) { Target.MinValue = NewValue; }))
 				]
@@ -605,23 +640,18 @@ TSharedRef<SWidget> SCirrovaInputContractPanel::BuildEntryCard(const FCirrovaInp
 				.FillWidth(1.0f)
 				.Padding(4.0f, 0.0f, 0.0f, 0.0f)
 				[
-					MakeValueRow(TEXT("最大值"), MakeNumericBox(
+					MakeValueRow(LOCTEXT("MaxValueLabel", "最大值"), MakeNumericBox(
 						[](const FCirrovaInputContractEntry& Target) { return Target.MaxValue; },
 						[](FCirrovaInputContractEntry& Target, const float NewValue) { Target.MaxValue = NewValue; }))
 				]
 			]
 			+ SVerticalBox::Slot()
 			.AutoHeight()
-			.Padding(0.0f, 1.0f)
+			.Padding(0.0f, 2.0f)
 			[
-				MakeValueRow(IsVectorType(Entry.Type) ? TEXT("默认向量") : TEXT("默认值"), DefaultValueRow)
-			]
-			+ SVerticalBox::Slot()
-			.AutoHeight()
-			.Padding(0.0f, 1.0f)
-			[
-				MakeValueRow(TEXT("单位"),
+				MakeValueRow(LOCTEXT("UnitLabel", "单位"),
 					SNew(SEditableTextBox)
+					.Font(FAppStyle::Get().GetFontStyle("SmallFont"))
 					.Text(FText::FromString(Entry.Unit))
 					.OnTextCommitted_Lambda([this, Index](const FText& NewText, const ETextCommit::Type CommitType)
 					{
@@ -639,10 +669,11 @@ TSharedRef<SWidget> SCirrovaInputContractPanel::BuildEntryCard(const FCirrovaInp
 			]
 			+ SVerticalBox::Slot()
 			.AutoHeight()
-			.Padding(0.0f, 1.0f)
+			.Padding(0.0f, 2.0f)
 			[
-				MakeValueRow(TEXT("语义"),
+				MakeValueRow(LOCTEXT("SemanticsLabel", "语义"),
 					SNew(SEditableTextBox)
+					.Font(FAppStyle::Get().GetFontStyle("SmallFont"))
 					.Text(Entry.Semantics)
 					.OnTextCommitted_Lambda([this, Index](const FText& NewText, const ETextCommit::Type CommitType)
 					{
@@ -660,10 +691,11 @@ TSharedRef<SWidget> SCirrovaInputContractPanel::BuildEntryCard(const FCirrovaInp
 			]
 			+ SVerticalBox::Slot()
 			.AutoHeight()
-			.Padding(0.0f, 1.0f)
+			.Padding(0.0f, 2.0f)
 			[
-				MakeValueRow(TEXT("描述"),
+				MakeValueRow(LOCTEXT("DescriptionLabel", "描述"),
 					SNew(SEditableTextBox)
+					.Font(FAppStyle::Get().GetFontStyle("SmallFont"))
 					.Text(Entry.Description)
 					.OnTextCommitted_Lambda([this, Index](const FText& NewText, const ETextCommit::Type CommitType)
 					{
@@ -681,7 +713,7 @@ TSharedRef<SWidget> SCirrovaInputContractPanel::BuildEntryCard(const FCirrovaInp
 			]
 			+ SVerticalBox::Slot()
 			.AutoHeight()
-			.Padding(0.0f, 2.0f, 0.0f, 0.0f)
+			.Padding(0.0f, 4.0f, 0.0f, 0.0f)
 			[
 				SNew(SHorizontalBox)
 				+ SHorizontalBox::Slot()
@@ -706,7 +738,7 @@ TSharedRef<SWidget> SCirrovaInputContractPanel::BuildEntryCard(const FCirrovaInp
 						ApplyEntries();
 					})
 					[
-						SNew(STextBlock).Text(FText::FromString(TEXT("单次触发")))
+						SNew(STextBlock).Text(LOCTEXT("OneShotLabel", "单次触发"))
 					]
 				]
 				+ SHorizontalBox::Slot()
@@ -731,18 +763,169 @@ TSharedRef<SWidget> SCirrovaInputContractPanel::BuildEntryCard(const FCirrovaInp
 						ApplyEntries();
 					})
 					[
-						SNew(STextBlock).Text(FText::FromString(TEXT("连续量")))
+						SNew(STextBlock).Text(LOCTEXT("ContinuousLabel", "连续量"))
+					]
+				]
+			];
+	}
+
+	const FString DefaultSummary = CirrovaEditorGraph::DescribeInputContractDefault(Entry);
+	return SNew(SBorder)
+		.BorderImage(FAppStyle::GetBrush("ToolPanel.GroupBorder"))
+		.Padding(FMargin(6.0f, 4.0f))
+		[
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(0.0f, 0.0f, 4.0f, 0.0f)
+				[
+					SNew(SButton)
+					.ButtonStyle(FAppStyle::Get(), "FlatButton")
+					.ContentPadding(FMargin(2.0f))
+					.OnClicked_Lambda([this, EntryName, bExpanded]()
+					{
+						SetEntryExpanded(EntryName, !bExpanded);
+						RebuildEntries();
+						return FReply::Handled();
+					})
+					[
+						CollapseArrow
 					]
 				]
 				+ SHorizontalBox::Slot()
-				.FillWidth(1.0f)
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(0.0f, 0.0f, 6.0f, 0.0f)
 				[
-					SNew(STextBlock).Text(FText::GetEmpty())
+					SNew(SCirrovaInputContractDragHandle)
+					.ContractChannel(EntryName)
+				]
+				+ SHorizontalBox::Slot()
+				.FillWidth(1.0f)
+				.VAlign(VAlign_Center)
+				.Padding(0.0f, 0.0f, 6.0f, 0.0f)
+				[
+					SNew(SEditableTextBox)
+					.Font(FAppStyle::Get().GetFontStyle("SmallFont"))
+					.Text(FText::FromName(Entry.Name))
+					.ToolTipText(LOCTEXT("NameTooltip", "条目名称；回车提交重命名。"))
+					.OnTextCommitted_Lambda([this, Index](const FText& NewText, const ETextCommit::Type CommitType)
+					{
+						if (bUpdatingUi || !WorkingEntries.IsValidIndex(Index))
+						{
+							return;
+						}
+						if (CommitType != ETextCommit::OnEnter && CommitType != ETextCommit::OnUserMovedFocus)
+						{
+							return;
+						}
+						const FString Trimmed = NewText.ToString().TrimStartAndEnd();
+						if (Trimmed.IsEmpty())
+						{
+							RequestRefresh();
+							return;
+						}
+						const FName OldName = WorkingEntries[Index].Name;
+						const FName NewName(*Trimmed);
+						if (NewName == OldName)
+						{
+							return;
+						}
+						bool bRenamed = false;
+						{
+							TGuardValue<bool> Guard(bUpdatingUi, true);
+							bRenamed = Controller.IsValid() && Controller->RenameInputContractEntry(OldName, NewName);
+						}
+						if (bRenamed)
+						{
+							WorkingEntries[Index].Name = NewName;
+							if (const bool* bWasExpanded = ExpandedStates.Find(OldName))
+							{
+								ExpandedStates.Add(NewName, *bWasExpanded);
+								ExpandedStates.Remove(OldName);
+							}
+						}
+						UpdateErrorText();
+						RequestRefresh();
+					})
+				]
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(0.0f, 0.0f, 6.0f, 0.0f)
+				[
+					SNew(STextBlock)
+					.Font(FAppStyle::Get().GetFontStyle("SmallFont"))
+					.Text(FText::FromString(CirrovaEditorGraph::DescribeInputContractValueType(Entry.Type)))
+					.ColorAndOpacity(FSlateColor::UseSubduedForeground())
+				]
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(0.0f, 0.0f, 6.0f, 0.0f)
+				[
+					SNew(STextBlock)
+					.Font(FAppStyle::Get().GetFontStyle("SmallFont"))
+					.Text(FText::FromString(FString::Printf(TEXT("= %s"), *DefaultSummary)))
+					.ColorAndOpacity(FSlateColor::UseSubduedForeground())
+				]
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(0.0f, 0.0f, 4.0f, 0.0f)
+				[
+					SNew(SButton)
+					.ContentPadding(FMargin(6.0f, 1.0f))
+					.Text(LOCTEXT("AddToGraphButton", "添加到图"))
+					.ToolTipText(LOCTEXT("AddToGraphTooltip", "在载具图中创建该输入契约条目的输入源节点"))
+					.OnClicked_Lambda([this, Index]()
+					{
+						if (Controller.IsValid() && WorkingEntries.IsValidIndex(Index))
+						{
+							const FVector2D Position = Controller->SuggestNodePosition(FCirrovaGraphLayout::NodeSizeForPins(0, 1));
+							if (Controller->CreateInputContractSourceAt(WorkingEntries[Index].Name, Position))
+							{
+								LocalErrorText.Reset();
+							}
+							else
+							{
+								LocalErrorText.Reset();
+								UpdateErrorText();
+							}
+						}
+						return FReply::Handled();
+					})
+				]
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				[
+					SNew(SButton)
+					.ContentPadding(FMargin(6.0f, 1.0f))
+					.Text(LOCTEXT("DeleteEntryButton", "删除"))
+					.OnClicked_Lambda([this, Index, EntryName]()
+					{
+						if (WorkingEntries.IsValidIndex(Index))
+						{
+							ExpandedStates.Remove(EntryName);
+							WorkingEntries.RemoveAt(Index);
+							ApplyEntries();
+						}
+						return FReply::Handled();
+					})
 				]
 			]
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			[
+				ExpandedContent
+			]
 		];
-
-	return SNew(SCirrovaInputContractEntryRow, Entry.Name, Card);
 }
 
 void SCirrovaInputContractPanel::ApplyEntries()
@@ -763,9 +946,15 @@ void SCirrovaInputContractPanel::ApplyEntries()
 		TGuardValue<bool> Guard(bUpdatingUi, true);
 		bOk = Controller->SetInputContract(WorkingEntries);
 	}
-	if (bOk)
+	if (!bOk)
 	{
-		LocalErrorText.Reset();
+		const FString DiagnosticsText = CirrovaAuthoring::Diagnostics::JoinText(
+			Controller->GetSession().GetLastDiagnostics(),
+			TEXT("\n"));
+		if (!DiagnosticsText.IsEmpty())
+		{
+			LocalErrorText = DiagnosticsText;
+		}
 	}
 	else
 	{
@@ -791,5 +980,8 @@ void SCirrovaInputContractPanel::HandleAddClicked()
 	Entry.bOneShot = false;
 	Entry.bContinuous = true;
 	WorkingEntries.Add(Entry);
+	ExpandedStates.Add(Entry.Name, true);
 	ApplyEntries();
 }
+
+#undef LOCTEXT_NAMESPACE

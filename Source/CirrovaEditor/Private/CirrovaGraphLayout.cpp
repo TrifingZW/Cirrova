@@ -1,44 +1,19 @@
 #include "CirrovaGraphLayout.h"
 
+#include "CirrovaEditorGraphUtils.h"
 #include "CirrovaEditorStyle.h"
 #include "CirrovaInputContract.h"
-#include "CirrovaModuleCatalog.h"
+#include "CirrovaModule.h"
+#include "CirrovaModuleGraphDocument.h"
 
 namespace
 {
 	constexpr double NodeWidth = 216.0;
-	constexpr double NodeHeaderHeight = 36.0;
-	constexpr double NodePinRowHeight = 24.0;
-	constexpr double NodeBodyPaddingTop = 8.0;
-	constexpr double NodeBodyPaddingBottom = 10.0;
+	// 标题区与引脚行高取渲染后的实测值，避免布局矩形小于节点实际占位。
+	constexpr double NodeHeaderHeight = 48.0;
+	constexpr double NodePinRowHeight = 31.0;
 	constexpr double NodePinInset = 14.0;
-	constexpr float NodePinRadius = 6.5f;
-
-	FLinearColor HeaderColorForExecutionClass(
-		const CirrovaContainer::EExecutionClass Class,
-		const FCirrovaEditorStyle& Style
-	)
-	{
-		switch (Class)
-		{
-		case CirrovaContainer::EExecutionClass::Signal:
-			return Style.SignalScalar;
-		case CirrovaContainer::EExecutionClass::Drivetrain1D:
-			return Style.Rotational1D;
-		case CirrovaContainer::EExecutionClass::SpatialJoint:
-			return FLinearColor(0.55f, 0.45f, 0.85f, 1.0f);
-		case CirrovaContainer::EExecutionClass::Effector:
-			return FLinearColor(0.85f, 0.42f, 0.28f, 1.0f);
-		case CirrovaContainer::EExecutionClass::Constraint:
-			return FLinearColor(0.72f, 0.55f, 0.28f, 1.0f);
-		case CirrovaContainer::EExecutionClass::Substance:
-			return FLinearColor(0.35f, 0.7f, 0.5f, 1.0f);
-		case CirrovaContainer::EExecutionClass::Presentation:
-			return FLinearColor(0.68f, 0.45f, 0.75f, 1.0f);
-		default:
-			return Style.TextSecondary;
-		}
-	}
+	const float NodePinRadius = 6.5f;
 
 	int32 CountPinUsage(
 		const TArray<FCirrovaGraphEdge>& Edges,
@@ -54,25 +29,11 @@ namespace
 		}
 		return Count;
 	}
-
-	FString DescribeInputContractType(const ECirrovaInputContractValueType Type)
-	{
-		switch (Type)
-		{
-		case ECirrovaInputContractValueType::Bool: return FString(TEXT("Bool"));
-		case ECirrovaInputContractValueType::Int: return FString(TEXT("Int"));
-		case ECirrovaInputContractValueType::Float: return FString(TEXT("Float"));
-		case ECirrovaInputContractValueType::Vector2D: return FString(TEXT("Vector2D"));
-		case ECirrovaInputContractValueType::Vector3D: return FString(TEXT("Vector3D"));
-		default: return FString(TEXT("未知类型"));
-		}
-	}
 }
 
 void FCirrovaGraphLayout::Rebuild(
 	const CirrovaAuthoring::FCirrovaAuthoringSnapshot& Snapshot,
 	const CirrovaAuthoring::FCirrovaDefinitionEditorValidation& Validation,
-	const TArray<CirrovaAuthoring::FCirrovaModuleTypeInfo>& InModuleLibrary,
 	const TArray<FVector2D>& NodePositions
 )
 {
@@ -80,6 +41,11 @@ void FCirrovaGraphLayout::Rebuild(
 	Edges.Reset();
 	Bounds = FBox2D(ForceInit);
 
+	const UCirrovaModuleGraph* Graph = Snapshot.GetModuleGraph();
+	if (!Graph)
+	{
+		return;
+	}
 	const FCirrovaEditorStyle& Style = FCirrovaEditorStyle::Get();
 
 	TSet<int64> ErrorNodes;
@@ -109,14 +75,14 @@ void FCirrovaGraphLayout::Rebuild(
 
 	const auto FinalizeNode = [this](FCirrovaGraphNodeVisual& Node)
 	{
-		const FVector2D Size = NodeSizeFor(Node.InputPins.Num(), Node.OutputPins.Num());
+		const FVector2D Size = NodeSizeForPins(Node.InputPins.Num(), Node.OutputPins.Num());
 		Node.Max = Node.Min + Size;
 		for (int32 Index = 0; Index < Node.InputPins.Num(); ++Index)
 		{
 			FCirrovaGraphPinVisual& Pin = Node.InputPins[Index];
 			Pin.Position = FVector2D(
 				Node.Min.X + NodePinInset,
-				Node.Min.Y + NodeHeaderHeight + NodeBodyPaddingTop + Index * NodePinRowHeight + NodePinRowHeight * 0.5);
+				Node.Min.Y + NodeHeaderHeight + Index * NodePinRowHeight + NodePinRowHeight * 0.5);
 			Pin.Radius = NodePinRadius;
 		}
 		for (int32 Index = 0; Index < Node.OutputPins.Num(); ++Index)
@@ -124,7 +90,7 @@ void FCirrovaGraphLayout::Rebuild(
 			FCirrovaGraphPinVisual& Pin = Node.OutputPins[Index];
 			Pin.Position = FVector2D(
 				Node.Max.X - NodePinInset,
-				Node.Min.Y + NodeHeaderHeight + NodeBodyPaddingTop + Index * NodePinRowHeight + NodePinRowHeight * 0.5);
+				Node.Min.Y + NodeHeaderHeight + Index * NodePinRowHeight + NodePinRowHeight * 0.5);
 			Pin.Radius = NodePinRadius;
 		}
 	};
@@ -171,8 +137,7 @@ void FCirrovaGraphLayout::Rebuild(
 		OutEdge.ControlEnd = End - FVector2D(Offset, 0.0);
 	};
 
-	// 输入源节点：引用输入契约条目，输出端口固定为 SourcePort（Value）。
-	for (const FCirrovaGraphSource& Source : Snapshot.ModuleGraph.Sources)
+	for (const FCirrovaGraphSource& Source : Graph->Sources)
 	{
 		const FCirrovaInputContractEntry* ContractEntry = Snapshot.InputContract.FindByPredicate(
 			[&Source](const FCirrovaInputContractEntry& Entry) { return Entry.Name == Source.Channel; });
@@ -181,22 +146,22 @@ void FCirrovaGraphLayout::Rebuild(
 		Node.StableId = Source.StableId;
 		Node.Title = FString::Printf(TEXT("输入: %s"), *Source.Channel.ToString());
 		Node.Subtitle = ContractEntry
-			? DescribeInputContractType(ContractEntry->Type)
+			? CirrovaEditorGraph::DescribeInputContractValueType(ContractEntry->Type)
 			: FString(TEXT("未在输入契约中声明"));
 		Node.Min = TakeNextPosition();
-		Node.HeaderColor = Style.GetDomainColor(CirrovaContainer::EDomain::SignalScalar);
+		Node.HeaderColor = Style.GetDomainColor(CirrovaSimulation::EDomain::SignalScalar);
 		Node.bError = ErrorNodes.Contains(Source.StableId);
 		Node.bWarning = !Node.bError && WarningNodes.Contains(Source.StableId);
 
 		FCirrovaGraphPinVisual Pin;
-		Pin.PortName = CirrovaModuleGraph::SourcePort;
+		Pin.PortName = CirrovaEditorGraph::SourceValuePort();
 		Pin.Label = TEXT("值");
 		Pin.Tooltip = TEXT("输出端口 · 信号 (SignalScalar)");
 		Pin.bInput = false;
 		Pin.bBidirectional = false;
-		Pin.Domain = CirrovaContainer::EDomain::SignalScalar;
-		Pin.MaxConnections = FMath::Max(1, CirrovaModuleGraph::MaxFanout);
-		Pin.UsedConnections = CountPinUsage(Snapshot.ModuleGraph.Edges, Source.StableId, Pin.PortName);
+		Pin.Domain = CirrovaSimulation::EDomain::SignalScalar;
+		Pin.MaxConnections = 64;
+		Pin.UsedConnections = CountPinUsage(Graph->Edges, Source.StableId, Pin.PortName);
 		Pin.bConnected = Pin.UsedConnections > 0;
 		Node.OutputPins.Add(Pin);
 
@@ -210,7 +175,7 @@ void FCirrovaGraphLayout::Rebuild(
 				Tooltip += TEXT("\n") + Summary;
 			}
 			TArray<FString> Meta;
-			Meta.Add(DescribeInputContractType(ContractEntry->Type));
+			Meta.Add(CirrovaEditorGraph::DescribeInputContractValueType(ContractEntry->Type));
 			if (!ContractEntry->Unit.IsEmpty())
 			{
 				Meta.Add(ContractEntry->Unit);
@@ -227,93 +192,62 @@ void FCirrovaGraphLayout::Rebuild(
 		FinalizeNode(Node);
 	}
 
-	// 模块节点：端口来自解析后的模块定义（节点级覆盖优先）。
-	for (const FCirrovaGraphModule& Module : Snapshot.ModuleGraph.Modules)
+	for (const FCirrovaGraphModule& Module : Graph->Modules)
 	{
-		TOptional<CirrovaAuthoring::FCirrovaModuleTypeInfo> ResolvedTypeInfo;
-		if (const FCirrovaModuleNodeOverride* Override = Snapshot.ModuleNodeOverrides.FindByPredicate(
-			[&Module](const FCirrovaModuleNodeOverride& Candidate)
-			{
-				return Candidate.ModuleStableId == Module.StableId;
-			}))
-		{
-			const FCirrovaModuleDefinitionRef& DefinitionRef = Override->Definition;
-			const bool bHasDefinitionRef = !DefinitionRef.AssetPath.IsNull() || !DefinitionRef.ClassPath.IsNull();
-			FCirrovaResolvedModuleDefinition Resolved;
-			if (bHasDefinitionRef
-				&& FCirrovaModuleCatalog::Get().ResolveEffectiveDefinition(DefinitionRef, Module.TypeId, Resolved))
-			{
-				ResolvedTypeInfo.Emplace(CirrovaAuthoring::BuildModuleTypeInfo(Resolved));
-			}
-		}
-		const CirrovaAuthoring::FCirrovaModuleTypeInfo* TypeInfo = ResolvedTypeInfo.IsSet()
-			? &ResolvedTypeInfo.GetValue()
-			: InModuleLibrary.FindByPredicate([&Module](const CirrovaAuthoring::FCirrovaModuleTypeInfo& Info)
-			{
-				return Info.TypeId == Module.TypeId;
-			});
-		const CirrovaAuthoring::FCirrovaResolvedModuleMode* ResolvedMode =
-			Validation.ResolvedModes.FindByPredicate([&Module](const CirrovaAuthoring::FCirrovaResolvedModuleMode& Mode)
-			{
-				return Mode.StableId == Module.StableId;
-			});
-
+		const UCirrovaModule* ModuleInstance = Module.Module.Get();
 		FCirrovaGraphNodeVisual& Node = Nodes.AddDefaulted_GetRef();
 		Node.StableId = Module.StableId;
-		Node.Title = (TypeInfo && !TypeInfo->DisplayName.IsEmpty())
-			? TypeInfo->DisplayName.ToString()
-			: Module.TypeId.ToString();
-		if (TypeInfo)
+		Node.Title = CirrovaEditorGraph::GetModuleDisplayName(ModuleInstance);
+		if (ModuleInstance)
 		{
-			const FString CategoryText = TypeInfo->Category.IsNone()
-				? TypeInfo->ExecutionClassText
-				: TypeInfo->Category.ToString();
-			Node.Subtitle = FString::Printf(TEXT("%s · %s"), *CategoryText, *Module.TypeId.ToString());
+			const FString CategoryText = CirrovaEditorGraph::DescribeModuleCategory(ModuleInstance->Category);
+			Node.Subtitle = CategoryText;
 		}
 		else
 		{
-			Node.Subtitle = FString::Printf(TEXT("%s · 未解析"), *Module.TypeId.ToString());
-		}
-		if (ResolvedMode && ResolvedMode->ModeId != 0)
-		{
-			Node.Subtitle += FString::Printf(TEXT(" · 模式 %u"), ResolvedMode->ModeId);
+			Node.Subtitle = TEXT("未解析模块实例");
 		}
 		if (!Module.bEnabled)
 		{
 			Node.Subtitle += TEXT(" · 已禁用");
 		}
+		Node.Icon = ModuleInstance ? ModuleInstance->Icon : TSoftObjectPtr<UTexture2D>();
 		Node.Min = TakeNextPosition();
-		Node.HeaderColor = TypeInfo
-			? HeaderColorForExecutionClass(TypeInfo->ExecutionClass, Style)
-			: Style.NodeBorder;
+		Node.HeaderColor = ModuleInstance
+			? Style.ResolveModuleColor(*ModuleInstance)
+			: Style.TextSecondary;
 		Node.bEnabled = Module.bEnabled;
 		Node.bDimmed = !Module.bEnabled;
 		Node.bError = ErrorNodes.Contains(Module.StableId);
 		Node.bWarning = !Node.bError && WarningNodes.Contains(Module.StableId);
 
-		if (TypeInfo)
+		if (ModuleInstance)
 		{
-			for (const CirrovaAuthoring::FCirrovaPortTypeInfo& Port : TypeInfo->Ports)
+			for (const FCirrovaModulePortDecl& Port : ModuleInstance->Ports)
 			{
 				FCirrovaGraphPinVisual Pin;
 				Pin.PortName = Port.Name;
 				Pin.Label = Port.Name.ToString();
-				Pin.Tooltip = FString::Printf(TEXT("%s · %s%s"), *Port.DomainText, *Port.DirectionText,
-					Port.UnitText.IsEmpty() ? TEXT("") : *FString::Printf(TEXT(" · %s"), *Port.UnitText));
-				if (!Port.Semantics.IsEmpty())
-				{
-					Pin.Tooltip += TEXT("\n") + Port.Semantics;
-				}
-				Pin.bInput = Port.Direction != CirrovaContainer::EDirection::Output;
-				Pin.bBidirectional = Port.Direction == CirrovaContainer::EDirection::Bidirectional;
+				Pin.Tooltip = FString::Printf(
+					TEXT("%s · %s · 连接容量 %d"),
+					*CirrovaAuthoring::DescribeDomain(Port.Domain),
+					*CirrovaAuthoring::DescribeDirection(Port.Direction),
+					FMath::Max(1, Port.MaxConnections));
+				Pin.bInput = Port.Direction != CirrovaSimulation::EDirection::Output;
+				Pin.bBidirectional = Port.Direction == CirrovaSimulation::EDirection::Bidirectional;
 				Pin.Domain = Port.Domain;
 				Pin.MaxConnections = FMath::Max(1, Port.MaxConnections);
-				Pin.UsedConnections = CountPinUsage(Snapshot.ModuleGraph.Edges, Module.StableId, Port.Name);
+				Pin.UsedConnections = CountPinUsage(Graph->Edges, Module.StableId, Port.Name);
 				Pin.bConnected = Pin.UsedConnections > 0;
 				if (Pin.bBidirectional)
 				{
-					Node.InputPins.Add(Pin);
-					Node.OutputPins.Add(Pin);
+					// 双向端口双引脚：左侧输入引脚与右侧输出引脚各一枚，同名共享同一个端口。
+					FCirrovaGraphPinVisual InputPin = Pin;
+					InputPin.bInput = true;
+					Node.InputPins.Add(InputPin);
+					FCirrovaGraphPinVisual OutputPin = Pin;
+					OutputPin.bInput = false;
+					Node.OutputPins.Add(OutputPin);
 				}
 				else if (Pin.bInput)
 				{
@@ -327,40 +261,37 @@ void FCirrovaGraphLayout::Rebuild(
 		}
 
 		FString Tooltip;
-		if (TypeInfo)
+		if (ModuleInstance)
 		{
-			Tooltip = TypeInfo->DisplayName.IsEmpty() ? Module.TypeId.ToString() : TypeInfo->DisplayName.ToString();
-			const FString DescriptionText = TypeInfo->Description.ToString();
+			Tooltip = CirrovaEditorGraph::GetModuleDisplayName(ModuleInstance);
+			const FString DescriptionText = ModuleInstance->Description.ToString();
 			if (!DescriptionText.IsEmpty())
 			{
 				Tooltip += TEXT("\n") + DescriptionText;
 			}
 			TArray<FString> Meta;
-			if (!TypeInfo->Category.IsNone())
+			if (!ModuleInstance->Category.IsNone())
 			{
-				Meta.Add(TypeInfo->Category.ToString());
+				Meta.Add(CirrovaEditorGraph::DescribeModuleCategory(ModuleInstance->Category));
 			}
-			Meta.Add(TypeInfo->ExecutionClassText);
-			Meta.Add(Module.TypeId.ToString());
+			Meta.Add(ModuleInstance->TypeId.ToString());
 			Tooltip += FString::Printf(TEXT("\n%s"), *FString::Join(Meta, TEXT(" · ")));
 			Tooltip += FString::Printf(
-				TEXT("\n#%lld · %s · 参数 %d · 端口 %d"),
+				TEXT("\n#%lld · %s · 端口 %d"),
 				Module.StableId,
 				Module.bEnabled ? TEXT("启用") : TEXT("已禁用"),
-				TypeInfo->Parameters.Num(),
-				TypeInfo->Ports.Num());
+				ModuleInstance->Ports.Num());
 		}
 		else
 		{
-			Tooltip = FString::Printf(TEXT("%s\n#%lld · 未解析模块定义"), *Module.TypeId.ToString(), Module.StableId);
+			Tooltip = FString::Printf(TEXT("#%lld · 缺少模块实例"), Module.StableId);
 		}
 		AppendNodeDiagnostics(Tooltip, Module.StableId);
 		Node.Tooltip = MoveTemp(Tooltip);
 		FinalizeNode(Node);
 	}
 
-	// 边：任意端口到端口。
-	for (const FCirrovaGraphEdge& Edge : Snapshot.ModuleGraph.Edges)
+	for (const FCirrovaGraphEdge& Edge : Graph->Edges)
 	{
 		const FCirrovaGraphNodeVisual* SourceNode = FindNode(Edge.Source.NodeId);
 		const FCirrovaGraphNodeVisual* TargetNode = FindNode(Edge.Target.NodeId);
@@ -388,9 +319,9 @@ void FCirrovaGraphLayout::Rebuild(
 		FCirrovaGraphEdgeVisual& Visual = Edges.AddDefaulted_GetRef();
 		Visual.EdgeId = Edge.StableId;
 		BuildEdgeGeometry(Start, End, Visual);
-		const CirrovaContainer::EDomain Domain = TargetPin
+		const CirrovaSimulation::EDomain Domain = TargetPin
 			? TargetPin->Domain
-			: (SourcePin ? SourcePin->Domain : CirrovaContainer::EDomain::SignalScalar);
+			: (SourcePin ? SourcePin->Domain : CirrovaSimulation::EDomain::SignalScalar);
 		Visual.Color = Style.GetDomainColor(Domain);
 		Visual.bError = ErrorEdges.Contains(Edge.StableId);
 	}
@@ -437,10 +368,8 @@ const FCirrovaGraphPinVisual* FCirrovaGraphLayout::FindPin(
 	});
 }
 
-FVector2D FCirrovaGraphLayout::NodeSizeFor(const int32 InputPinCount, const int32 OutputPinCount) const
+FVector2D FCirrovaGraphLayout::NodeSizeForPins(const int32 InputPinCount, const int32 OutputPinCount)
 {
 	const int32 PinRows = FMath::Max(1, FMath::Max(InputPinCount, OutputPinCount));
-	return FVector2D(
-		NodeWidth,
-		NodeHeaderHeight + NodeBodyPaddingTop + PinRows * NodePinRowHeight + NodeBodyPaddingBottom);
+	return FVector2D(NodeWidth, NodeHeaderHeight + PinRows * NodePinRowHeight);
 }

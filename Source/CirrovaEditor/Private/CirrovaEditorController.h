@@ -5,9 +5,7 @@
 #include "CirrovaEditorTypes.h"
 #include "CirrovaGraphLayout.h"
 #include "CirrovaInputContract.h"
-#include "CirrovaModuleDefinition.h"
 #include "CirrovaModuleGraphEdGraph.h"
-#include "CirrovaModuleParameterValue.h"
 #include "Delegates/Delegate.h"
 #include "UObject/StrongObjectPtr.h"
 
@@ -24,12 +22,14 @@ public:
 	/** 属性面板直接编辑资产后重新从资产同步会话，保留选择与视图。 */
 	void SyncFromDefinition();
 	void RefreshDerived();
-	void Validate();
+	/** 编译：刷新校验、布局与编译结果面板。 */
+	void Compile();
 
 	UCirrovaVehicleDefinition* GetDefinition() const;
 	CirrovaAuthoring::FCirrovaAuthoringSession& GetSession();
 	const CirrovaAuthoring::FCirrovaAuthoringSession& GetSession() const;
 	const CirrovaAuthoring::FCirrovaAuthoringSnapshot& GetSnapshot() const;
+	const UCirrovaModuleGraph* GetModuleGraph() const;
 
 	const CirrovaAuthoring::FCirrovaDefinitionEditorValidation& GetValidation() const;
 	const TArray<CirrovaAuthoring::FCirrovaModuleTypeInfo>& GetModuleLibrary() const;
@@ -85,9 +85,9 @@ public:
 	bool SetSourceChannel(int64 SourceId, FName Channel);
 	bool SetModuleEnabled(int64 ModuleId, bool bEnabled);
 	bool SetModuleTransform(int64 ModuleId, const FTransform& LocalTransform);
-	bool SetModuleTypedParameter(int64 ModuleId, FName Parameter, const FCirrovaParameterValue& Value);
-	bool ResetModuleParameter(int64 ModuleId, FName Parameter);
-	bool SetModuleDefinitionRef(int64 ModuleId, const FCirrovaModuleDefinitionRef& Definition);
+	bool SetModuleClass(int64 ModuleId, UClass* ModuleClass);
+	/** 模块实例属性经原生 Details 直接编辑后，回写快照到资产并刷新校验。 */
+	bool CommitModuleInstanceEdit(int64 ModuleId);
 	bool SetModuleRoleName(int64 ModuleId, FName SlotName, FName RoleName);
 
 	bool SetInputContract(const TArray<FCirrovaInputContractEntry>& Entries);
@@ -95,7 +95,7 @@ public:
 	/** 在指定图坐标创建输入契约 Source；通道必须存在于 InputContract，已存在同通道 Source 时选中并返回 false。 */
 	bool CreateInputContractSourceAt(FName Channel, const FVector2D& GraphPos);
 
-	/** 为空定义资产生成默认四轮模块图（车体、发动机、车轴、四个车轮、输入源与连线）。 */
+	/** 为空定义资产生成默认四轮模块图（显式内置模块与连线）。 */
 	bool InitializeDefaultDefinition();
 
 	/** 定义资产是否不含任何模块、输入源或连接。 */
@@ -116,7 +116,7 @@ public:
 	/** 请求图区打开节点创建菜单。 */
 	FSimpleMulticastDelegate OnCreateNodeRequested;
 	FSimpleMulticastDelegate OnJumpRequested;
-	/** 双击节点/边时请求激活检查器并聚焦首个可编辑项。 */
+	/** 双击节点/边时请求激活细节页签并聚焦首个可编辑项。 */
 	FSimpleMulticastDelegate OnInspectorFocusRequested;
 
 	void RequestFocusSelection();
@@ -129,7 +129,6 @@ private:
 	static FCirrovaEditorSelection MakeSelection(ECirrovaSelectionKind Kind, int64 Id);
 
 	void RebuildLayout();
-	void HandleModuleCatalogChanged();
 	TArray<int64> CollectNodeIds() const;
 	TMap<int64, FVector2D> ComputeAutoLayoutPositions() const;
 
@@ -158,5 +157,4 @@ private:
 	CirrovaAuthoring::FCirrovaDiagnosticJumpTarget LastJumpTarget;
 	FString LastErrorText;
 	TMap<int64, FVector2D> RuntimePositions;
-	FDelegateHandle CatalogChangedHandle;
 };

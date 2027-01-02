@@ -28,13 +28,10 @@ namespace CirrovaEditor
 	};
 
 	/**
-	 * 从当前定义快照与模块目录计算未绑定/缺失项：
-	 * - 输入契约条目有效性、重复名称、模块图输入源与边对契约条目的引用；
-	 * - 模块图节点定义解析、TypeId 匹配、节点覆盖行为/表现规则；
-	 * - 模块角色槽绑定有效性、角色重名与角色名格式；
-	 * - 模块定义与节点覆盖的行为类/表现处理器类加载、抽象与基类检查；
-	 * - 拓扑绑定模块缺少车体或车轮模块的警告。
-	 * Validation 非空时追加未被上述条目覆盖的校验诊断，避免重复。
+	 * 从当前定义快照与编辑器校验结果计算资产设置清单：
+	 * - 模块图结构/端口/边/角色绑定/模块契约诊断；
+	 * - 输入契约条目未使用提示；
+	 * - Validation 非空时直接复用其诊断，避免重复计算。
 	 */
 	FCirrovaAssetSettingsAnalysis AnalyzeAssetSettings(
 		const CirrovaAuthoring::FCirrovaAuthoringSnapshot& Snapshot,

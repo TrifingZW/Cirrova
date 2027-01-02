@@ -2,7 +2,9 @@
 
 #include "CirrovaAuthoring.h"
 #include "CirrovaEditorController.h"
+#include "CirrovaEditorGraphUtils.h"
 #include "CirrovaEditorStyle.h"
+#include "CirrovaEditorTypes.h"
 #include "CirrovaInputContract.h"
 #include "CirrovaModuleGraphActions.h"
 #include "CirrovaModuleGraphConnectionDrawingPolicy.h"
@@ -26,6 +28,7 @@ namespace
 		int64 NodeId = 0;
 		FName Port;
 		bool bInput = true;
+		bool bBidirectional = false;
 	};
 
 	struct FResolvedConnection
@@ -44,19 +47,6 @@ namespace
 		return const_cast<UCirrovaModuleGraphEdGraph*>(Cast<UCirrovaModuleGraphEdGraph>(Graph));
 	}
 
-	FString DescribeContractType(const ECirrovaInputContractValueType Type)
-	{
-		switch (Type)
-		{
-		case ECirrovaInputContractValueType::Bool: return TEXT("Bool");
-		case ECirrovaInputContractValueType::Int: return TEXT("Int");
-		case ECirrovaInputContractValueType::Float: return TEXT("Float");
-		case ECirrovaInputContractValueType::Vector2D: return TEXT("Vector2D");
-		case ECirrovaInputContractValueType::Vector3D: return TEXT("Vector3D");
-		default: return TEXT("未知类型");
-		}
-	}
-
 	bool ResolveEndpoint(const UEdGraphPin* Pin, FPinEndpoint& Out)
 	{
 		if (!Pin)
@@ -72,6 +62,10 @@ namespace
 		Out.NodeId = Node->StableId;
 		Out.Port = Pin->PinName;
 		Out.bInput = Pin->Direction == EGPD_Input;
+		if (const FCirrovaGraphPinModel* Model = Node->FindPinModel(Pin->PinName, Out.bInput))
+		{
+			Out.bBidirectional = Model->bBidirectional;
+		}
 		return true;
 	}
 
@@ -124,20 +118,29 @@ namespace
 			return Result;
 		}
 
+		// 双向端口两侧引脚共享同一个端口：任意一枚都可作源或目标。
+		const auto CanBeSource = [](const FPinEndpoint& Endpoint)
+		{
+			return !Endpoint.bInput || Endpoint.bBidirectional;
+		};
+		const auto CanBeTarget = [](const FPinEndpoint& Endpoint)
+		{
+			return Endpoint.bInput || Endpoint.bBidirectional;
+		};
 		FPinEndpoint Source = A;
 		FPinEndpoint Target = B;
-		if (Source.bInput && !Target.bInput)
+		if (!(CanBeSource(Source) && CanBeTarget(Target)))
 		{
 			Swap(Source, Target);
 		}
-		if (Source.bInput || !Target.bInput)
+		if (!(CanBeSource(Source) && CanBeTarget(Target)))
 		{
 			Result.Message = TEXT("只能从输出端口连接到输入端口。");
 			return Result;
 		}
 
-		const CirrovaContainer::EDomain SourceDomain = UCirrovaModuleGraphNode::PinCategoryToDomain(Source.Pin->PinType.PinCategory);
-		const CirrovaContainer::EDomain TargetDomain = UCirrovaModuleGraphNode::PinCategoryToDomain(Target.Pin->PinType.PinCategory);
+		const CirrovaSimulation::EDomain SourceDomain = UCirrovaModuleGraphNode::PinCategoryToDomain(Source.Pin->PinType.PinCategory);
+		const CirrovaSimulation::EDomain TargetDomain = UCirrovaModuleGraphNode::PinCategoryToDomain(Target.Pin->PinType.PinCategory);
 		if (SourceDomain != TargetDomain)
 		{
 			Result.Message = FString::Printf(
@@ -170,7 +173,6 @@ namespace
 			DirectMessage = TEXT("目标端口不存在或类型不兼容。");
 		}
 
-		// 目标输入端口只有一条占用边时，允许“替换现有连接”。
 		{
 			const TArray<int64> TargetEdges = Graph.FindEdgeIdsOnPin(*Target.Pin);
 			if (TargetEdges.Num() == 1)
@@ -229,7 +231,7 @@ void UCirrovaModuleGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder&
 	for (const FCirrovaInputContractEntry& Entry : Controller->GetSnapshot().InputContract)
 	{
 		const FString ChannelText = Entry.Name.ToString();
-		const FString TypeText = DescribeContractType(Entry.Type);
+		const FString TypeText = CirrovaEditorGraph::DescribeInputContractValueType(Entry.Type);
 		const FString DescriptionText = Entry.Description.ToString();
 		const FText Tooltip = FText::FromString(DescriptionText.IsEmpty()
 			? FString::Printf(TEXT("输入源 · %s"), *TypeText)
@@ -246,19 +248,19 @@ void UCirrovaModuleGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder&
 	{
 		const FString TypeIdText = Info.TypeId.ToString();
 		const FString DisplayNameText = Info.DisplayName.IsEmpty() ? TypeIdText : Info.DisplayName.ToString();
-		const FString CategoryText = Info.Category.IsNone() ? Info.ExecutionClassText : Info.Category.ToString();
+		const FString CategoryText = CirrovaEditorGraph::DescribeModuleCategory(Info.Category);
 		const FString DescriptionText = Info.Description.ToString();
 		const FText Keywords = FText::FromString(FString::Printf(
 			TEXT("%s %s %s %s %s"),
 			*TypeIdText,
 			*DisplayNameText,
 			*DescriptionText,
-			*Info.ExecutionClassText,
+			*CategoryText,
 			*Info.Describe()));
 		ContextMenuBuilder.AddAction(MakeShared<FCirrovaCreateModuleAction>(
 			Info.TypeId,
 			FText::FromString(CategoryText),
-			FText::FromString(DisplayNameText),
+			Info.DisplayName.IsEmpty() ? FText::FromString(TypeIdText) : Info.DisplayName,
 			Info.Description,
 			Keywords));
 	}
@@ -450,6 +452,34 @@ void UCirrovaModuleGraphSchema::BreakSinglePinLink(UEdGraphPin* SourcePin, UEdGr
 	{
 		Controller->DeleteEdge(EdgeId);
 	}
+}
+
+void UCirrovaModuleGraphSchema::OnPinConnectionDoubleCicked(
+	UEdGraphPin* PinA,
+	UEdGraphPin* PinB,
+	const FVector2f& GraphPosition
+) const
+{
+	(void)GraphPosition;
+	if (!PinA || !PinA->GetOwningNode())
+	{
+		return;
+	}
+	UCirrovaModuleGraphEdGraph* Graph = GetProjectionGraph(PinA->GetOwningNode()->GetGraph());
+	FCirrovaEditorController* Controller = Graph ? Graph->GetController() : nullptr;
+	if (!Graph || !Controller)
+	{
+		return;
+	}
+	int64 EdgeId = 0;
+	if (!Graph->FindEdgeIdByPins(PinA, PinB, EdgeId))
+	{
+		return;
+	}
+	FCirrovaEditorSelection Selection;
+	Selection.Kind = ECirrovaSelectionKind::ModuleEdge;
+	Selection.Id = EdgeId;
+	Controller->SetSelection(Selection);
 }
 
 FConnectionDrawingPolicy* UCirrovaModuleGraphSchema::CreateConnectionDrawingPolicy(

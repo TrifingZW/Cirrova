@@ -1,9 +1,11 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "CirrovaContainerTypes.h"
+#include "CirrovaSimulationTypes.h"
 
-/** Cirrova 编辑器配色：从 UE 编辑器主题色表解析，保持与官方暗色主题一致。 */
+class UCirrovaModule;
+
+/** Cirrova 编辑器单一色表：领域/执行类颜色、选择与状态色。 */
 class FCirrovaEditorStyle
 {
 public:
@@ -11,27 +13,26 @@ public:
 
 	FCirrovaEditorStyle();
 
-	FLinearColor CanvasBackground;
-	FLinearColor GridMinor;
-	FLinearColor GridMajor;
 	FLinearColor Selection;
-	FLinearColor NodeBackground;
-	FLinearColor NodeBorder;
 	FLinearColor TextPrimary;
 	FLinearColor TextSecondary;
 	FLinearColor ErrorColor;
 	FLinearColor WarningColor;
 	FLinearColor SuccessColor;
 	FLinearColor DisabledColor;
-	FLinearColor SignalScalar;
-	FLinearColor Rotational1D;
-	FLinearColor ControlData;
-	FLinearColor Hover;
-	FLinearColor PanelBackground;
-	FLinearColor HeaderBackground;
 
-	/** 按端口物理域返回配色。 */
-	FLinearColor GetDomainColor(CirrovaContainer::EDomain Domain) const;
+	FLinearColor SignalBlue;
+	FLinearColor RotationalOrange;
+	FLinearColor SpatialPurple;
+	FLinearColor EffectorOrangeRed;
+	FLinearColor ConstraintOchre;
+	FLinearColor SubstanceGreen;
+	FLinearColor PresentationMagenta;
+
+	FLinearColor GetDomainColor(CirrovaSimulation::EDomain Domain) const;
+	FLinearColor GetExecutionClassColor(CirrovaSimulation::EExecutionClass Class) const;
+	FLinearColor ResolveModuleTypeColor(FName TypeId, FName Category) const;
+	FLinearColor ResolveModuleColor(const UCirrovaModule& Module) const;
 
 	FLinearColor GetSelectionEdgeColor() const { return Selection; }
 };

@@ -168,7 +168,7 @@ FName FCirrovaVehicleDefinitionEditor::GetToolkitFName() const
 
 FText FCirrovaVehicleDefinitionEditor::GetBaseToolkitName() const
 {
-	return LOCTEXT("BaseToolkitName", "载具资产");
+	return LOCTEXT("BaseToolkitName", "Cirrova 载具");
 }
 
 FString FCirrovaVehicleDefinitionEditor::GetWorldCentricTabPrefix() const
@@ -184,7 +184,7 @@ FLinearColor FCirrovaVehicleDefinitionEditor::GetWorldCentricTabColorScale() con
 void FCirrovaVehicleDefinitionEditor::RegisterTabSpawners(const TSharedRef<FTabManager>& InTabManager)
 {
 	WorkspaceMenuCategory = InTabManager->AddLocalWorkspaceMenuCategory(
-		LOCTEXT("WorkspaceMenuName", "Cirrova 载具资产"));
+		LOCTEXT("WorkspaceMenuName", "Cirrova 载具"));
 	const TSharedRef<FWorkspaceItem> MenuCategory = WorkspaceMenuCategory.ToSharedRef();
 	FAssetEditorToolkit::RegisterTabSpawners(InTabManager);
 
@@ -209,7 +209,7 @@ void FCirrovaVehicleDefinitionEditor::RegisterTabSpawners(const TSharedRef<FTabM
 	InTabManager->RegisterTabSpawner(
 		InspectorTabId,
 		FOnSpawnTab::CreateSP(this, &FCirrovaVehicleDefinitionEditor::SpawnTab_Inspector))
-		.SetDisplayName(LOCTEXT("InspectorTabName", "检查器"))
+		.SetDisplayName(LOCTEXT("InspectorTabName", "细节"))
 		.SetGroup(MenuCategory)
 		.SetIcon(FSlateIcon(FAppStyle::GetAppStyleSetName(), TEXT("Icons.Details")));
 	InTabManager->RegisterTabSpawner(
@@ -217,7 +217,7 @@ void FCirrovaVehicleDefinitionEditor::RegisterTabSpawners(const TSharedRef<FTabM
 		FOnSpawnTab::CreateSP(this, &FCirrovaVehicleDefinitionEditor::SpawnTab_Diagnostics))
 		.SetDisplayName(LOCTEXT("DiagnosticsTabName", "编译结果"))
 		.SetGroup(MenuCategory)
-		.SetIcon(FSlateIcon(FAppStyle::GetAppStyleSetName(), TEXT("Icons.Warning")));
+		.SetIcon(FSlateIcon(FAppStyle::GetAppStyleSetName(), GetDiagnosticsTabIconName()));
 	InTabManager->RegisterTabSpawner(
 		InputContractTabId,
 		FOnSpawnTab::CreateLambda([this](const FSpawnTabArgs& Args) -> TSharedRef<SDockTab>
@@ -289,13 +289,9 @@ void FCirrovaVehicleDefinitionEditor::BindCommands()
 		FExecuteAction::CreateSP(this, &FCirrovaVehicleDefinitionEditor::HandleSelectAll),
 		FCanExecuteAction::CreateSP(this, &FCirrovaVehicleDefinitionEditor::CanSelectAll));
 	ToolkitCommands->MapAction(
-		Commands.Validate,
-		FExecuteAction::CreateSP(this, &FCirrovaVehicleDefinitionEditor::HandleValidate),
-		FCanExecuteAction::CreateSP(this, &FCirrovaVehicleDefinitionEditor::CanValidate));
-	ToolkitCommands->MapAction(
 		Commands.Compile,
-		FExecuteAction::CreateSP(this, &FCirrovaVehicleDefinitionEditor::HandleValidate),
-		FCanExecuteAction::CreateSP(this, &FCirrovaVehicleDefinitionEditor::CanValidate));
+		FExecuteAction::CreateSP(this, &FCirrovaVehicleDefinitionEditor::HandleCompile),
+		FCanExecuteAction::CreateSP(this, &FCirrovaVehicleDefinitionEditor::CanCompile));
 	ToolkitCommands->MapAction(
 		Commands.FocusSelection,
 		FExecuteAction::CreateSP(this, &FCirrovaVehicleDefinitionEditor::HandleFocusSelection),
@@ -357,7 +353,37 @@ void FCirrovaVehicleDefinitionEditor::FillToolbar(FToolBarBuilder& ToolbarBuilde
 	ToolbarBuilder.AddToolBarButton(Commands.AddNode, NAME_None, TAttribute<FText>(), TAttribute<FText>(), MakeIcon(TEXT("Icons.Plus")));
 	ToolbarBuilder.AddToolBarButton(Commands.ResetLayout, NAME_None, TAttribute<FText>(), TAttribute<FText>(), MakeIcon(TEXT("Icons.Layout")));
 	ToolbarBuilder.AddToolBarButton(Commands.ZoomToFit, NAME_None, TAttribute<FText>(), TAttribute<FText>(), MakeIcon(TEXT("Icons.Fullscreen")));
-	ToolbarBuilder.AddToolBarButton(Commands.GenerateDefaultGraph, NAME_None, TAttribute<FText>(), TAttribute<FText>(), MakeIcon(TEXT("Icons.Blueprints")));
+	ToolbarBuilder.AddToolBarButton(Commands.GenerateDefaultGraph, NAME_None, TAttribute<FText>(), TAttribute<FText>(), MakeIcon(TEXT("Icons.AddCircle")));
+}
+
+FName FCirrovaVehicleDefinitionEditor::GetDiagnosticsTabIconName() const
+{
+	if (Controller.IsValid())
+	{
+		int32 ErrorCount = 0;
+		int32 WarningCount = 0;
+		for (const CirrovaAuthoring::FCirrovaAuthoringDiagnostic& Diagnostic : Controller->GetValidation().Diagnostics)
+		{
+			if (Diagnostic.IsError())
+			{
+				++ErrorCount;
+			}
+			else if (Diagnostic.Severity == ECirrovaDefinitionDiagnosticSeverity::Warning)
+			{
+				++WarningCount;
+			}
+		}
+		if (ErrorCount > 0)
+		{
+			return FName(TEXT("Icons.Error"));
+		}
+		if (WarningCount > 0)
+		{
+			return FName(TEXT("Icons.Warning"));
+		}
+		return FName(TEXT("Icons.Info"));
+	}
+	return FName(TEXT("Icons.Warning"));
 }
 
 FSlateIcon FCirrovaVehicleDefinitionEditor::GetCompileStatusIcon() const
@@ -463,11 +489,11 @@ void FCirrovaVehicleDefinitionEditor::HandleSelectAll()
 	}
 }
 
-void FCirrovaVehicleDefinitionEditor::HandleValidate()
+void FCirrovaVehicleDefinitionEditor::HandleCompile()
 {
 	if (Controller.IsValid())
 	{
-		Controller->Validate();
+		Controller->Compile();
 	}
 }
 
@@ -547,7 +573,7 @@ bool FCirrovaVehicleDefinitionEditor::CanSelectAll() const
 	return Controller.IsValid();
 }
 
-bool FCirrovaVehicleDefinitionEditor::CanValidate() const
+bool FCirrovaVehicleDefinitionEditor::CanCompile() const
 {
 	return Controller.IsValid() && Controller->GetDefinition() != nullptr;
 }
@@ -615,7 +641,7 @@ TSharedRef<SDockTab> FCirrovaVehicleDefinitionEditor::SpawnTab_Inspector(const F
 	check(Args.GetTabId().TabType == InspectorTabId);
 	return SNew(SDockTab)
 		.TabRole(ETabRole::PanelTab)
-		.Label(LOCTEXT("InspectorTabLabel", "检查器"))
+		.Label(LOCTEXT("InspectorTabLabel", "细节"))
 		[
 			SNew(SCirrovaInspectorPanel).Controller(Controller)
 		];

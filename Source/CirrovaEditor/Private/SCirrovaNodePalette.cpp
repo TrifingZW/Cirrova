@@ -1,17 +1,22 @@
 #include "SCirrovaNodePalette.h"
 
 #include "CirrovaEditorController.h"
+#include "CirrovaEditorGraphUtils.h"
 #include "CirrovaEditorStyle.h"
 #include "CirrovaGraphLayout.h"
 #include "CirrovaInputContract.h"
+#include "CirrovaModule.h"
+#include "CirrovaModuleClassCatalog.h"
 #include "CirrovaModuleGraphEdGraph.h"
 #include "CirrovaModuleGraphNode.h"
 #include "CirrovaModuleGraphSchema.h"
 #include "EdGraph/EdGraph.h"
 #include "EdGraph/EdGraphPin.h"
+#include "Engine/Texture2D.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Input/Events.h"
 #include "Styling/AppStyle.h"
+#include "Styling/SlateBrush.h"
 #include "Styling/StyleColors.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
@@ -26,6 +31,8 @@
 #include "Widgets/Views/STableRow.h"
 #include "Widgets/Views/STreeView.h"
 
+#define LOCTEXT_NAMESPACE "SCirrovaNodePalette"
+
 struct FCirrovaPaletteTreeItem
 {
 	bool bIsCategory = false;
@@ -38,6 +45,7 @@ struct FCirrovaPaletteTreeItem
 	FString Tooltip;
 	FString SearchText;
 	FLinearColor Accent = FLinearColor::White;
+	TSharedPtr<FSlateBrush> IconBrush;
 	TArray<TSharedPtr<FCirrovaPaletteTreeItem>> Children;
 };
 
@@ -67,6 +75,8 @@ FReply FCirrovaPaletteDragDropOp::DroppedOnPanel(
 	UEdGraph& Graph
 )
 {
+	(void)Panel;
+	(void)ScreenPosition;
 	UCirrovaModuleGraphEdGraph* ModuleGraph = Cast<UCirrovaModuleGraphEdGraph>(&Graph);
 	FCirrovaEditorController* Controller = ModuleGraph ? ModuleGraph->GetController() : nullptr;
 	if (!Controller)
@@ -92,6 +102,7 @@ FReply FCirrovaPaletteDragDropOp::DroppedOnPanel(
 
 FReply FCirrovaPaletteDragDropOp::DroppedOnPin(const FVector2f& ScreenPosition, const FVector2f& GraphPosition)
 {
+	(void)ScreenPosition;
 	UEdGraphPin* Pin = GetHoveredPin();
 	if (!Pin)
 	{
@@ -117,7 +128,7 @@ FReply FCirrovaPaletteDragDropOp::DroppedOnPin(const FVector2f& ScreenPosition, 
 	{
 		const FVector2D SourcePos = Controller->AvoidNodeOverlap(
 			FVector2D(GraphPosition.X - 260.0, GraphPosition.Y - 36.0),
-			FVector2D(216.0, 78.0));
+			FCirrovaGraphLayout::NodeSizeForPins(0, 1));
 		if (!Controller->CreateInputContractSourceConnectedAt(ContractChannel, SourcePos, TargetStableId, TargetPort))
 		{
 			ModuleGraph->NotifyMessage(Controller->GetLastErrorText());
@@ -207,32 +218,20 @@ FReply FCirrovaPaletteDragDropOp::DroppedOnPin(const FVector2f& ScreenPosition, 
 
 namespace
 {
-	FLinearColor PaletteModuleAccent(const CirrovaContainer::EExecutionClass Class, const FCirrovaEditorStyle& Style)
+	TSharedPtr<FSlateBrush> MakeModuleIconBrush(const FName TypeId)
 	{
-		switch (Class)
+		UClass* ModuleClass = FCirrovaModuleClassCatalog::Get().FindClassByTypeId(TypeId);
+		const UCirrovaModule* ClassDefault = ModuleClass ? ModuleClass->GetDefaultObject<UCirrovaModule>() : nullptr;
+		const UTexture2D* Texture = ClassDefault ? ClassDefault->Icon.LoadSynchronous() : nullptr;
+		if (!Texture)
 		{
-		case CirrovaContainer::EExecutionClass::Signal: return Style.SignalScalar;
-		case CirrovaContainer::EExecutionClass::Drivetrain1D: return Style.Rotational1D;
-		case CirrovaContainer::EExecutionClass::SpatialJoint: return FLinearColor(0.55f, 0.45f, 0.85f, 1.0f);
-		case CirrovaContainer::EExecutionClass::Effector: return FLinearColor(0.90f, 0.46f, 0.30f, 1.0f);
-		case CirrovaContainer::EExecutionClass::Constraint: return FLinearColor(0.78f, 0.60f, 0.30f, 1.0f);
-		case CirrovaContainer::EExecutionClass::Substance: return FLinearColor(0.36f, 0.72f, 0.52f, 1.0f);
-		case CirrovaContainer::EExecutionClass::Presentation: return FLinearColor(0.70f, 0.46f, 0.80f, 1.0f);
-		default: return Style.TextSecondary;
+			return nullptr;
 		}
-	}
-
-	FString PaletteDescribeInputContractValueType(const ECirrovaInputContractValueType Type)
-	{
-		switch (Type)
-		{
-		case ECirrovaInputContractValueType::Bool: return FString(TEXT("Bool"));
-		case ECirrovaInputContractValueType::Int: return FString(TEXT("Int"));
-		case ECirrovaInputContractValueType::Float: return FString(TEXT("Float"));
-		case ECirrovaInputContractValueType::Vector2D: return FString(TEXT("Vector2D"));
-		case ECirrovaInputContractValueType::Vector3D: return FString(TEXT("Vector3D"));
-		default: return FString(TEXT("未知类型"));
-		}
+		TSharedPtr<FSlateBrush> Brush = MakeShared<FSlateBrush>();
+		Brush->SetResourceObject(const_cast<UTexture2D*>(Texture));
+		Brush->ImageSize = FVector2D(16.0, 16.0);
+		Brush->DrawAs = ESlateBrushDrawType::Image;
+		return Brush;
 	}
 
 	void AddPaletteRowAtCenter(
@@ -245,7 +244,7 @@ namespace
 		{
 			return;
 		}
-		const FVector2D NodeSize(216.0, 78.0);
+		const FVector2D NodeSize = FCirrovaGraphLayout::NodeSizeForPins(1, 1);
 		const FVector2D Position = Controller->SuggestNodePosition(NodeSize);
 		bool bOk = false;
 		if (bInputContract)
@@ -275,6 +274,7 @@ namespace
 			SLATE_ARGUMENT(FString, Subtitle)
 			SLATE_ARGUMENT(FString, TooltipText)
 			SLATE_ARGUMENT(FLinearColor, Accent)
+			SLATE_ARGUMENT(TSharedPtr<FSlateBrush>, IconBrush)
 		SLATE_END_ARGS()
 
 		void Construct(const FArguments& InArgs)
@@ -283,6 +283,7 @@ namespace
 			bInputContract = InArgs._bInputContract;
 			TypeId = InArgs._TypeId;
 			ContractChannel = InArgs._ContractChannel;
+			const TSharedPtr<FSlateBrush> IconBrush = InArgs._IconBrush;
 
 			ChildSlot
 			[
@@ -294,7 +295,7 @@ namespace
 					+ SHorizontalBox::Slot()
 					.AutoWidth()
 					.VAlign(VAlign_Center)
-					.Padding(0.0f, 0.0f, 8.0f, 0.0f)
+					.Padding(0.0f, 0.0f, 6.0f, 0.0f)
 					[
 						SNew(SBox)
 						.WidthOverride(3.0f)
@@ -303,6 +304,23 @@ namespace
 							SNew(SImage)
 							.Image(FAppStyle::GetBrush("WhiteBrush"))
 							.ColorAndOpacity(InArgs._Accent)
+						]
+					]
+					+ SHorizontalBox::Slot()
+					.AutoWidth()
+					.VAlign(VAlign_Center)
+					.Padding(0.0f, 0.0f, 6.0f, 0.0f)
+					[
+						SNew(SBox)
+						.WidthOverride(16.0f)
+						.HeightOverride(16.0f)
+						.Visibility(IconBrush.IsValid() ? EVisibility::Visible : EVisibility::Collapsed)
+						[
+							SNew(SImage)
+							.Image_Lambda([IconBrush]()
+							{
+								return IconBrush.IsValid() ? IconBrush.Get() : FAppStyle::GetBrush("WhiteBrush");
+							})
 						]
 					]
 					+ SHorizontalBox::Slot()
@@ -335,7 +353,7 @@ namespace
 						SNew(SButton)
 						.ButtonStyle(FAppStyle::Get(), "FlatButton")
 						.ContentPadding(FMargin(4.0f, 2.0f))
-						.ToolTipText(FText::FromString(TEXT("添加到画布")))
+						.ToolTipText(LOCTEXT("AddToCanvasTooltip", "添加到画布"))
 						.OnClicked_Lambda([this]()
 						{
 							AddPaletteRowAtCenter(Controller, bInputContract, TypeId, ContractChannel);
@@ -425,7 +443,8 @@ namespace
 						.Title(Item->Title)
 						.Subtitle(Item->Subtitle)
 						.TooltipText(Item->Tooltip)
-						.Accent(Item->Accent);
+						.Accent(Item->Accent)
+						.IconBrush(Item->IconBrush);
 				}
 			}
 
@@ -465,7 +484,7 @@ void SCirrovaNodePalette::Construct(const FArguments& InArgs)
 			.Padding(0.0f, 0.0f, 0.0f, 4.0f)
 			[
 				SAssignNew(SearchBox, SSearchBox)
-				.HintText(FText::FromString(TEXT("搜索输入源或模块类型…")))
+				.HintText(LOCTEXT("SearchHint", "搜索输入源或模块类型…"))
 				.OnTextChanged_Lambda([this](const FText& NewText)
 				{
 					HandleSearchTextChanged(NewText);
@@ -532,16 +551,15 @@ void SCirrovaNodePalette::RebuildTree()
 		return Category;
 	};
 
-	// 输入契约条目：每个条目对应一个可拖入图的输入源节点。
 	const TArray<FCirrovaInputContractEntry>& Entries = Controller->GetSnapshot().InputContract;
 	if (Entries.IsEmpty())
 	{
 		if (Matches(TEXT("输入 输入契约 输入条目")))
 		{
-			TSharedPtr<FCirrovaPaletteTreeItem> Category = MakeCategory(TEXT("输入"));
+			TSharedPtr<FCirrovaPaletteTreeItem> Category = MakeCategory(LOCTEXT("InputCategory", "输入").ToString());
 			TSharedPtr<FCirrovaPaletteTreeItem> Hint = MakeShared<FCirrovaPaletteTreeItem>();
 			Hint->bIsHint = true;
-			Hint->Title = TEXT("在输入契约页签添加输入条目");
+			Hint->Title = LOCTEXT("AddInputHint", "在输入契约页签添加输入条目").ToString();
 			Category->Children.Add(Hint);
 		}
 	}
@@ -553,9 +571,9 @@ void SCirrovaNodePalette::RebuildTree()
 			const FString Search = FString::Printf(
 				TEXT("%s %s %s %s %s"),
 				*Entry.Name.ToString(),
-				*PaletteDescribeInputContractValueType(Entry.Type),
+				*CirrovaEditorGraph::DescribeInputContractValueType(Entry.Type),
+				*CirrovaEditorGraph::DescribeInputContractDefault(Entry),
 				*Entry.Unit,
-				*Entry.Semantics.ToString(),
 				*Entry.Description.ToString());
 			if (Matches(Search))
 			{
@@ -564,7 +582,7 @@ void SCirrovaNodePalette::RebuildTree()
 		}
 		if (!MatchingEntries.IsEmpty())
 		{
-			TSharedPtr<FCirrovaPaletteTreeItem> Category = MakeCategory(TEXT("输入"));
+			TSharedPtr<FCirrovaPaletteTreeItem> Category = MakeCategory(LOCTEXT("InputCategory", "输入").ToString());
 			for (const FCirrovaInputContractEntry* Entry : MatchingEntries)
 			{
 				TSharedPtr<FCirrovaPaletteTreeItem> Item = MakeShared<FCirrovaPaletteTreeItem>();
@@ -572,32 +590,31 @@ void SCirrovaNodePalette::RebuildTree()
 				Item->ContractChannel = Entry->Name;
 				Item->Title = Entry->Name.ToString();
 				Item->Subtitle = FString::Printf(TEXT("输入源 · %s"),
-					*PaletteDescribeInputContractValueType(Entry->Type));
+					*CirrovaEditorGraph::DescribeInputContractValueType(Entry->Type));
 				const FString DescriptionText = Entry->Description.ToString();
 				Item->Tooltip = DescriptionText.IsEmpty()
 					? FString::Printf(TEXT("输入契约条目：%s"), *Item->Subtitle)
 					: FString::Printf(TEXT("%s\n%s"), *Item->Subtitle, *DescriptionText);
 				Item->SearchText = Entry->Name.ToString();
-				Item->Accent = Style.SignalScalar;
+				Item->Accent = Style.SignalBlue;
 				Category->Children.Add(Item);
 			}
 		}
 	}
 
-	// 模块：按中文领域分类分组。
 	TMap<FString, TArray<const CirrovaAuthoring::FCirrovaModuleTypeInfo*>> Groups;
 	TArray<FString> Order;
 	for (const CirrovaAuthoring::FCirrovaModuleTypeInfo& Info : Controller->GetModuleLibrary())
 	{
 		const FString DisplayText = Info.DisplayName.IsEmpty() ? Info.TypeId.ToString() : Info.DisplayName.ToString();
+		const FString CategoryText = CirrovaEditorGraph::DescribeModuleCategory(Info.Category);
 		const FString DescriptionText = Info.Description.ToString();
 		const FString Search = FString::Printf(TEXT("%s %s %s %s %s"),
-			*DisplayText, *Info.TypeId.ToString(), *DescriptionText, *Info.ExecutionClassText, *Info.Describe());
+			*DisplayText, *Info.TypeId.ToString(), *DescriptionText, *CategoryText, *Info.Describe());
 		if (!Matches(Search))
 		{
 			continue;
 		}
-		const FString CategoryText = Info.Category.IsNone() ? Info.ExecutionClassText : Info.Category.ToString();
 		const FString GroupName = CategoryText.IsEmpty() ? FString(TEXT("其他")) : CategoryText;
 		TArray<const CirrovaAuthoring::FCirrovaModuleTypeInfo*>& Bucket = Groups.FindOrAdd(GroupName);
 		if (!Order.Contains(GroupName))
@@ -614,12 +631,19 @@ void SCirrovaNodePalette::RebuildTree()
 			TSharedPtr<FCirrovaPaletteTreeItem> Item = MakeShared<FCirrovaPaletteTreeItem>();
 			Item->TypeId = Info->TypeId;
 			Item->Title = Info->DisplayName.IsEmpty() ? Info->TypeId.ToString() : Info->DisplayName.ToString();
-			const FString CategoryText = Info->Category.IsNone() ? Info->ExecutionClassText : Info->Category.ToString();
-			Item->Subtitle = FString::Printf(TEXT("%s · %d 个端口"), *CategoryText, Info->Ports.Num());
+			Item->Subtitle = FString::Printf(
+				TEXT("%s · %d 个端口"),
+				*CirrovaEditorGraph::DescribeModuleCategory(Info->Category),
+				Info->Ports.Num());
 			Item->Tooltip = Info->Describe();
 			Item->SearchText = FString::Printf(TEXT("%s %s %s %s %s"),
-				*Item->Title, *Info->TypeId.ToString(), *Info->Description.ToString(), *Info->ExecutionClassText, *Info->Describe());
-			Item->Accent = PaletteModuleAccent(Info->ExecutionClass, Style);
+				*Item->Title,
+				*Info->TypeId.ToString(),
+				*Info->Description.ToString(),
+				*CirrovaEditorGraph::DescribeModuleCategory(Info->Category),
+				*Info->Describe());
+			Item->Accent = Style.ResolveModuleTypeColor(Info->TypeId, Info->Category);
+			Item->IconBrush = MakeModuleIconBrush(Info->TypeId);
 			Category->Children.Add(Item);
 		}
 	}
@@ -685,3 +709,4 @@ void SCirrovaNodePalette::AddTreeItemAtCenter(const FCirrovaPaletteTreeItem& Ite
 	AddPaletteRowAtCenter(Controller, Item.bInputContract, Item.TypeId, Item.ContractChannel);
 }
 
+#undef LOCTEXT_NAMESPACE

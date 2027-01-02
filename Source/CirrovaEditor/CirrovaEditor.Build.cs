@@ -20,6 +20,7 @@ public class CirrovaEditor : ModuleRules
 			[
 				"UnrealEd",
 				"AssetTools",
+				"AssetDefinition",
 				"AssetRegistry",
 				"DataValidation",
 				"PropertyEditor",
@@ -29,7 +30,8 @@ public class CirrovaEditor : ModuleRules
 				"Json",
 				"JsonUtilities",
 				"GraphEditor",
-				"ToolMenus"
+				"ToolMenus",
+				"CirrovaSimulation"
 			]
 		);
 	}

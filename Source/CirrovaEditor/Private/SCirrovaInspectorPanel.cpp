@@ -1,7 +1,10 @@
 #include "SCirrovaInspectorPanel.h"
 
 #include "CirrovaEditorController.h"
+#include "CirrovaEditorGraphUtils.h"
+#include "CirrovaModule.h"
 #include "CirrovaModuleGraphDocument.h"
+#include "CirrovaPresentationRule.h"
 #include "DetailLayoutBuilder.h"
 #include "Framework/Application/SlateApplication.h"
 #include "IDetailsView.h"
@@ -44,24 +47,30 @@ void SCirrovaInspectorPanel::Construct(const FArguments& InArgs)
 	Controller = InArgs._Controller;
 
 	FPropertyEditorModule& PropertyEditorModule = FModuleManager::LoadModuleChecked<FPropertyEditorModule>(TEXT("PropertyEditor"));
-	FDetailsViewArgs DetailsViewArgs;
-	DetailsViewArgs.NameAreaSettings = FDetailsViewArgs::HideNameArea;
-	DetailsViewArgs.bUpdatesFromSelection = false;
-	DetailsViewArgs.bLockable = false;
-	DetailsViewArgs.bAllowSearch = false;
-	DetailsViewArgs.bHideSelectionTip = true;
-	DetailsViewArgs.bShowOptions = false;
-	DetailsViewArgs.bShowPropertyMatrixButton = false;
-	DetailsViewArgs.bShowObjectLabel = false;
-	DetailsViewArgs.bShowModifiedPropertiesOption = false;
-	DetailsViewArgs.bShowDifferingPropertiesOption = false;
-	DetailsViewArgs.bShowHiddenPropertiesWhilePlayingOption = false;
-	DetailsViewArgs.bShowKeyablePropertiesOption = false;
-	DetailsViewArgs.bShowAnimatedPropertiesOption = false;
-	DetailsViewArgs.bAllowMultipleTopLevelObjects = false;
-	DetailsView = PropertyEditorModule.CreateDetailView(DetailsViewArgs);
+	const auto MakeDetailsView = [&PropertyEditorModule]()
+	{
+		FDetailsViewArgs DetailsViewArgs;
+		DetailsViewArgs.NameAreaSettings = FDetailsViewArgs::HideNameArea;
+		DetailsViewArgs.bUpdatesFromSelection = false;
+		DetailsViewArgs.bLockable = false;
+		DetailsViewArgs.bAllowSearch = true;
+		DetailsViewArgs.bHideSelectionTip = true;
+		DetailsViewArgs.bShowOptions = true;
+		DetailsViewArgs.bShowPropertyMatrixButton = false;
+		DetailsViewArgs.bShowObjectLabel = false;
+		DetailsViewArgs.bShowModifiedPropertiesOption = true;
+		DetailsViewArgs.bShowDifferingPropertiesOption = false;
+		DetailsViewArgs.bShowHiddenPropertiesWhilePlayingOption = false;
+		DetailsViewArgs.bShowKeyablePropertiesOption = false;
+		DetailsViewArgs.bShowAnimatedPropertiesOption = false;
+		DetailsViewArgs.bAllowMultipleTopLevelObjects = false;
+		return PropertyEditorModule.CreateDetailView(DetailsViewArgs);
+	};
+	ProxyDetailsView = MakeDetailsView();
+	ModuleDetailsView = MakeDetailsView();
+	ModuleDetailsView->SetVisibility(EVisibility::Collapsed);
+	ModuleDetailsView->OnFinishedChangingProperties().AddSP(this, &SCirrovaInspectorPanel::HandleModulePropertiesFinished);
 
-	TSharedRef<SWidget> DetailsWidget = DetailsView.ToSharedRef();
 	ChildSlot
 	[
 		SNew(SVerticalBox)
@@ -74,9 +83,14 @@ void SCirrovaInspectorPanel::Construct(const FArguments& InArgs)
 			.Font(IDetailLayoutBuilder::GetDetailFont())
 		]
 		+ SVerticalBox::Slot()
-		.FillHeight(1.0f)
+		.FillHeight(2.0f)
 		[
-			DetailsWidget
+			ProxyDetailsView.ToSharedRef()
+		]
+		+ SVerticalBox::Slot()
+		.FillHeight(3.0f)
+		[
+			ModuleDetailsView.ToSharedRef()
 		]
 	];
 
@@ -110,6 +124,22 @@ void SCirrovaInspectorPanel::HandleValidationChanged()
 void SCirrovaInspectorPanel::HandleInspectorFocusRequested()
 {
 	RequestFocusFirstEditable();
+}
+
+void SCirrovaInspectorPanel::HandleModulePropertiesFinished(const FPropertyChangedEvent& PropertyChangedEvent)
+{
+	(void)PropertyChangedEvent;
+	if (!Controller.IsValid())
+	{
+		return;
+	}
+	const FCirrovaEditorSelection Selection = Controller->GetSelection();
+	if (Selection.Kind != ECirrovaSelectionKind::ModuleNode)
+	{
+		return;
+	}
+	Controller->CommitModuleInstanceEdit(Selection.Id);
+	UpdateErrorText();
 }
 
 void SCirrovaInspectorPanel::RequestRefresh()
@@ -146,25 +176,38 @@ void SCirrovaInspectorPanel::RequestFocusFirstEditable()
 
 void SCirrovaInspectorPanel::FocusFirstEditableWidget()
 {
-	if (!DetailsView.IsValid())
+	const auto FocusIn = [](const TSharedRef<SWidget>& Root) -> bool
+	{
+		TSharedPtr<SWidget> Target = FindFirstWidget(*Root, [](const TSharedRef<SWidget>& Widget)
+		{
+			return Widget->GetType().ToString().Contains(TEXT("EditableText")) && Widget->IsEnabled();
+		});
+		if (!Target.IsValid())
+		{
+			Target = FindFirstWidget(*Root, [](const TSharedRef<SWidget>& Widget)
+			{
+				return Widget->SupportsKeyboardFocus() && Widget->IsEnabled();
+			});
+		}
+		if (Target.IsValid())
+		{
+			FSlateApplication::Get().SetKeyboardFocus(Target.ToSharedRef(), EFocusCause::SetDirectly);
+			return true;
+		}
+		return false;
+	};
+	if (!Controller.IsValid())
 	{
 		return;
 	}
-	const TSharedRef<SWidget> Root = DetailsView.ToSharedRef();
-	TSharedPtr<SWidget> Target = FindFirstWidget(*Root, [](const TSharedRef<SWidget>& Widget)
+	const bool bModuleSelected = Controller->GetSelection().Kind == ECirrovaSelectionKind::ModuleNode;
+	if (bModuleSelected && ModuleDetailsView.IsValid() && FocusIn(ModuleDetailsView.ToSharedRef()))
 	{
-		return Widget->GetType().ToString().Contains(TEXT("EditableText")) && Widget->IsEnabled();
-	});
-	if (!Target.IsValid())
-	{
-		Target = FindFirstWidget(*Root, [](const TSharedRef<SWidget>& Widget)
-		{
-			return Widget->SupportsKeyboardFocus() && Widget->IsEnabled();
-		});
+		return;
 	}
-	if (Target.IsValid())
+	if (ProxyDetailsView.IsValid())
 	{
-		FSlateApplication::Get().SetKeyboardFocus(Target.ToSharedRef(), EFocusCause::SetDirectly);
+		FocusIn(ProxyDetailsView.ToSharedRef());
 	}
 }
 
@@ -181,30 +224,25 @@ void SCirrovaInspectorPanel::RefreshContent()
 {
 	UpdateErrorText();
 
-	if (!DetailsView.IsValid())
+	if (!ProxyDetailsView.IsValid() || !ModuleDetailsView.IsValid())
 	{
 		return;
 	}
-	if (!Controller.IsValid())
+	if (!Controller.IsValid() || !Controller->GetSelection().IsValid())
 	{
 		if (bDetailsViewHasProxy)
 		{
-			DetailsView->SetObject(nullptr);
+			ProxyDetailsView->SetObject(nullptr);
 			bDetailsViewHasProxy = false;
 		}
-		DisplayedSelection = FCirrovaEditorSelection();
-		return;
-	}
-
-	const FCirrovaEditorSelection Selection = Controller->GetSelection();
-	if (!Selection.IsValid())
-	{
-		if (bDetailsViewHasProxy)
+		if (bModuleDetailsHasObject)
 		{
-			DetailsView->SetObject(nullptr);
-			bDetailsViewHasProxy = false;
+			ModuleDetailsView->SetObject(nullptr);
+			ModuleDetailsView->SetVisibility(EVisibility::Collapsed);
+			bModuleDetailsHasObject = false;
 		}
 		DisplayedSelection = FCirrovaEditorSelection();
+		DisplayedModuleObject.Reset();
 		return;
 	}
 
@@ -213,35 +251,64 @@ void SCirrovaInspectorPanel::RefreshContent()
 		Proxy.Reset(NewObject<UCirrovaInspectorProxy>(GetTransientPackage(), NAME_None, RF_Transient));
 	}
 
+	const FCirrovaEditorSelection Selection = Controller->GetSelection();
 	const CirrovaAuthoring::FCirrovaAuthoringSnapshot& Snapshot = Controller->GetSnapshot();
+	const FCirrovaGraphModule* ModuleNode = nullptr;
+	if (Selection.Kind == ECirrovaSelectionKind::ModuleNode)
+	{
+		ModuleNode = CirrovaEditorGraph::FindModule(Snapshot.GetModuleGraph(), Selection.Id);
+	}
+	UObject* ModuleObject = (ModuleNode && ModuleNode->Module)
+		? static_cast<UObject*>(ModuleNode->Module.Get())
+		: nullptr;
+	const bool bModuleIdentityChanged = DisplayedModuleObject.Get() != ModuleObject;
+	const FTransform NewTransform = ModuleNode ? ModuleNode->LocalTransform : FTransform::Identity;
+	const bool bNewEnabled = ModuleNode ? ModuleNode->bEnabled : true;
+	const bool bProxyFieldsChanged = Proxy->StableId != Selection.Id
+		|| Proxy->SelectionKind != Selection.Kind
+		|| !Proxy->LocalTransform.Equals(NewTransform, KINDA_SMALL_NUMBER)
+		|| Proxy->bEnabled != bNewEnabled;
+
 	Proxy->bSyncingFromController = true;
 	Proxy->Controller = Controller.Get();
 	Proxy->SelectionKind = Selection.Kind;
 	Proxy->StableId = Selection.Id;
-	if (Selection.Kind == ECirrovaSelectionKind::ModuleNode)
-	{
-		const FCirrovaGraphModule* Module = Snapshot.ModuleGraph.Modules.FindByPredicate(
-			[&Selection](const FCirrovaGraphModule& Candidate) { return Candidate.StableId == Selection.Id; });
-		if (Module)
-		{
-			Proxy->LocalTransform = Module->LocalTransform;
-		}
-		else
-		{
-			Proxy->LocalTransform = FTransform::Identity;
-		}
-	}
+	Proxy->LocalTransform = NewTransform;
+	Proxy->bEnabled = bNewEnabled;
 	Proxy->bSyncingFromController = false;
 
-	const bool bSelectionChanged = !(Selection == DisplayedSelection);
-	if (bSelectionChanged || !bDetailsViewHasProxy)
+	const bool bSelectionChanged = !(Selection == DisplayedSelection) || !bDetailsViewHasProxy;
+	if (bSelectionChanged)
 	{
-		DetailsView->SetObject(Proxy.Get(), true);
+		ProxyDetailsView->SetObject(Proxy.Get(), true);
 		bDetailsViewHasProxy = true;
+	}
+	else if (bProxyFieldsChanged || bModuleIdentityChanged)
+	{
+		ProxyDetailsView->ForceRefresh();
+	}
+
+	if (ModuleObject)
+	{
+		ModuleDetailsView->SetVisibility(EVisibility::Visible);
+		if (!bModuleDetailsHasObject
+			|| DisplayedModuleObject.Get() != ModuleObject
+			|| bSelectionChanged)
+		{
+			ModuleDetailsView->SetObject(ModuleObject, true);
+			DisplayedModuleObject = ModuleObject;
+			bModuleDetailsHasObject = true;
+		}
 	}
 	else
 	{
-		DetailsView->ForceRefresh();
+		if (bModuleDetailsHasObject)
+		{
+			ModuleDetailsView->SetObject(nullptr);
+			bModuleDetailsHasObject = false;
+		}
+		DisplayedModuleObject.Reset();
+		ModuleDetailsView->SetVisibility(EVisibility::Collapsed);
 	}
 	DisplayedSelection = Selection;
 }

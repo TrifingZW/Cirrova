@@ -1,36 +1,24 @@
 #include "CirrovaEditorController.h"
 
-#include "CirrovaModuleCatalog.h"
+#include "CirrovaDefaultGraph.h"
+#include "CirrovaEditorGraphUtils.h"
+#include "CirrovaModule.h"
+#include "CirrovaModuleClassCatalog.h"
+#include "CirrovaModuleGraphDocument.h"
+#include "CirrovaSimulationTypes.h"
 #include "CirrovaVehicleDefinition.h"
 #include "ScopedTransaction.h"
 
 FCirrovaEditorController::FCirrovaEditorController(UCirrovaVehicleDefinition* InDefinition)
 	: Definition(InDefinition)
 {
-	FCirrovaModuleCatalog& Catalog = FCirrovaModuleCatalog::Get();
-	Catalog.RefreshFromAssetRegistry();
-	CatalogChangedHandle = Catalog.OnCatalogChanged.AddRaw(this, &FCirrovaEditorController::HandleModuleCatalogChanged);
+	FCirrovaModuleClassCatalog::Get().Refresh();
 	RefreshFromDefinition();
 }
 
 FCirrovaEditorController::~FCirrovaEditorController()
 {
 	Graph.Reset();
-	FCirrovaModuleCatalog::Get().OnCatalogChanged.Remove(CatalogChangedHandle);
-}
-
-void FCirrovaEditorController::HandleModuleCatalogChanged()
-{
-	ModuleLibrary = CirrovaAuthoring::GetModuleLibrary();
-	if (Definition.IsValid())
-	{
-		RefreshDerived();
-	}
-	else
-	{
-		RebuildLayout();
-		OnChanged.Broadcast();
-	}
 }
 
 void FCirrovaEditorController::RefreshFromDefinition()
@@ -61,6 +49,7 @@ void FCirrovaEditorController::SyncFromDefinition()
 		Session.SetTrackHistory(false);
 		Session.InitializeFromDefinitionPreservingClipboard(Def);
 	}
+	ModuleLibrary = CirrovaAuthoring::GetModuleLibrary();
 	RefreshDerived();
 	OnSelectionChanged.Broadcast();
 }
@@ -74,7 +63,7 @@ void FCirrovaEditorController::RefreshDerived()
 	OnChanged.Broadcast();
 }
 
-void FCirrovaEditorController::Validate()
+void FCirrovaEditorController::Compile()
 {
 	RefreshDerived();
 }
@@ -97,6 +86,11 @@ const CirrovaAuthoring::FCirrovaAuthoringSession& FCirrovaEditorController::GetS
 const CirrovaAuthoring::FCirrovaAuthoringSnapshot& FCirrovaEditorController::GetSnapshot() const
 {
 	return Session.GetSnapshot();
+}
+
+const UCirrovaModuleGraph* FCirrovaEditorController::GetModuleGraph() const
+{
+	return Session.GetSnapshot().GetModuleGraph();
 }
 
 const CirrovaAuthoring::FCirrovaDefinitionEditorValidation& FCirrovaEditorController::GetValidation() const
@@ -346,19 +340,22 @@ UCirrovaModuleGraphEdGraph* FCirrovaEditorController::GetGraph()
 void FCirrovaEditorController::SelectAllNodes()
 {
 	TArray<FCirrovaEditorSelection> Items;
-	const CirrovaAuthoring::FCirrovaAuthoringSnapshot& Snapshot = GetSnapshot();
-	Items.Reserve(Snapshot.ModuleGraph.Sources.Num() + Snapshot.ModuleGraph.Modules.Num());
-	for (const FCirrovaGraphSource& Source : Snapshot.ModuleGraph.Sources)
+	const UCirrovaModuleGraph* ModuleGraph = GetModuleGraph();
+	if (!ModuleGraph)
+	{
+		return;
+	}
+	Items.Reserve(ModuleGraph->Sources.Num() + ModuleGraph->Modules.Num());
+	for (const FCirrovaGraphSource& Source : ModuleGraph->Sources)
 	{
 		Items.Add(MakeSelection(ECirrovaSelectionKind::SourceNode, Source.StableId));
 	}
-	for (const FCirrovaGraphModule& Module : Snapshot.ModuleGraph.Modules)
+	for (const FCirrovaGraphModule& Module : ModuleGraph->Modules)
 	{
 		Items.Add(MakeSelection(ECirrovaSelectionKind::ModuleNode, Module.StableId));
 	}
 	ApplySelectionList(Items);
 }
-
 
 bool FCirrovaEditorController::CreateModuleAt(const FName TypeId, const FVector2D& GraphPos)
 {
@@ -404,14 +401,24 @@ bool FCirrovaEditorController::CreateInputContractSourceConnectedAt(
 		LastErrorText = FString::Printf(TEXT("输入契约中不存在通道 %s。"), *Channel.ToString());
 		return false;
 	}
-	if (const FCirrovaGraphSource* Existing = Snapshot.ModuleGraph.Sources.FindByPredicate(
+	const UCirrovaModuleGraph* ModuleGraph = Snapshot.GetModuleGraph();
+	if (!ModuleGraph)
+	{
+		LastErrorText = TEXT("载具定义缺少模块图。");
+		return false;
+	}
+	if (const FCirrovaGraphSource* Existing = ModuleGraph->Sources.FindByPredicate(
 		[Channel](const FCirrovaGraphSource& Source) { return Source.Channel == Channel; }))
 	{
 		if (Existing->StableId > 0)
 		{
 			SetSelection(MakeSelection(ECirrovaSelectionKind::SourceNode, Existing->StableId));
 		}
-		return CreateConnection(Existing->StableId, CirrovaModuleGraph::SourcePort, TargetNodeId, TargetPort);
+		return CreateConnection(
+			Existing->StableId,
+			CirrovaEditorGraph::SourceValuePort(),
+			TargetNodeId,
+			TargetPort);
 	}
 	int64 CreatedId = 0;
 	const bool bOk = ExecuteEdit(FText::FromString(TEXT("创建输入源并连接")), [this, Channel, SourceGraphPos, TargetNodeId, TargetPort, &CreatedId]()
@@ -421,7 +428,11 @@ bool FCirrovaEditorController::CreateInputContractSourceConnectedAt(
 		{
 			return false;
 		}
-		if (!Session.CreateEdge(CreatedId, CirrovaModuleGraph::SourcePort, TargetNodeId, TargetPort))
+		if (!Session.CreateEdge(
+			CreatedId,
+			CirrovaEditorGraph::SourceValuePort(),
+			TargetNodeId,
+			TargetPort))
 		{
 			const FString Reason = CirrovaAuthoring::Diagnostics::JoinText(Session.GetLastDiagnostics(), TEXT("\n"));
 			Session.InitializeFromSnapshot(Backup);
@@ -534,8 +545,12 @@ bool FCirrovaEditorController::DeleteEdge(const int64 EdgeId)
 bool FCirrovaEditorController::DisconnectNodeEdges(const int64 NodeId)
 {
 	TArray<int64> EdgeIds;
-	const CirrovaAuthoring::FCirrovaAuthoringSnapshot& Snapshot = Session.GetSnapshot();
-	for (const FCirrovaGraphEdge& Edge : Snapshot.ModuleGraph.Edges)
+	const UCirrovaModuleGraph* ModuleGraph = GetModuleGraph();
+	if (!ModuleGraph)
+	{
+		return false;
+	}
+	for (const FCirrovaGraphEdge& Edge : ModuleGraph->Edges)
 	{
 		if (Edge.Source.NodeId == NodeId || Edge.Target.NodeId == NodeId)
 		{
@@ -700,13 +715,18 @@ TArray<CirrovaAuthoring::FCirrovaConnectionSuggestion> FCirrovaEditorController:
 	{
 		return Session.SuggestConnections(SourceNodeId, SourcePort);
 	}
-	FCirrovaModuleGraphDocument Candidate = GetSnapshot().ModuleGraph;
-	Candidate.Edges.RemoveAll([ExcludedEdgeId](const FCirrovaGraphEdge& Edge)
+	CirrovaAuthoring::FCirrovaAuthoringSnapshot Candidate = GetSnapshot();
+	UCirrovaModuleGraph* CandidateGraph = Candidate.GetMutableModuleGraph();
+	if (!CandidateGraph)
+	{
+		return TArray<CirrovaAuthoring::FCirrovaConnectionSuggestion>();
+	}
+	CandidateGraph->Edges.RemoveAll([ExcludedEdgeId](const FCirrovaGraphEdge& Edge)
 	{
 		return Edge.StableId == ExcludedEdgeId;
 	});
 	return CirrovaAuthoring::SuggestModuleConnections(
-		Candidate, SourceNodeId, SourcePort, GetSnapshot().ModuleNodeOverrides);
+		CandidateGraph, SourceNodeId, SourcePort);
 }
 
 bool FCirrovaEditorController::SetSourceChannel(const int64 SourceId, const FName Channel)
@@ -733,35 +753,34 @@ bool FCirrovaEditorController::SetModuleTransform(const int64 ModuleId, const FT
 	});
 }
 
-bool FCirrovaEditorController::SetModuleTypedParameter(
-	const int64 ModuleId,
-	const FName Parameter,
-	const FCirrovaParameterValue& Value
-)
+bool FCirrovaEditorController::SetModuleClass(const int64 ModuleId, UClass* ModuleClass)
 {
-	return ExecuteEdit(FText::FromString(TEXT("修改模块参数")), [this, ModuleId, Parameter, Value]()
+	return ExecuteEdit(FText::FromString(TEXT("替换模块类")), [this, ModuleId, ModuleClass]()
 	{
-		return Session.SetModuleTypedParameter(ModuleId, Parameter, Value);
+		return Session.SetModuleClass(ModuleId, ModuleClass);
 	});
 }
 
-bool FCirrovaEditorController::ResetModuleParameter(const int64 ModuleId, const FName Parameter)
+bool FCirrovaEditorController::CommitModuleInstanceEdit(const int64 ModuleId)
 {
-	return ExecuteEdit(FText::FromString(TEXT("重置模块参数")), [this, ModuleId, Parameter]()
+	UCirrovaVehicleDefinition* Def = Definition.Get();
+	if (!Def)
 	{
-		return Session.ResetModuleParameter(ModuleId, Parameter);
-	});
-}
-
-bool FCirrovaEditorController::SetModuleDefinitionRef(
-	const int64 ModuleId,
-	const FCirrovaModuleDefinitionRef& DefinitionRef
-)
-{
-	return ExecuteEdit(FText::FromString(TEXT("修改模块定义引用")), [this, ModuleId, DefinitionRef]()
+		LastErrorText = TEXT("没有可编辑的载具定义资产。");
+		return false;
+	}
+	if (!NodeExists(ModuleId))
 	{
-		return Session.SetModuleNodeDefinition(ModuleId, DefinitionRef);
-	});
+		LastErrorText = FString::Printf(TEXT("模块节点 %lld 不存在。"), ModuleId);
+		return false;
+	}
+	LastErrorText.Reset();
+	FScopedTransaction Transaction(FText::FromString(TEXT("修改模块属性")));
+	Def->Modify();
+	CirrovaAuthoring::ApplySnapshotToDefinition(Session.GetSnapshot(), Def);
+	Def->MarkPackageDirty();
+	RefreshDerived();
+	return true;
 }
 
 bool FCirrovaEditorController::SetModuleRoleName(
@@ -807,7 +826,13 @@ bool FCirrovaEditorController::CreateInputContractSourceAt(const FName Channel, 
 		LastErrorText = FString::Printf(TEXT("输入契约中不存在通道 %s。"), *Channel.ToString());
 		return false;
 	}
-	if (const FCirrovaGraphSource* Existing = Snapshot.ModuleGraph.Sources.FindByPredicate(
+	const UCirrovaModuleGraph* ModuleGraph = Snapshot.GetModuleGraph();
+	if (!ModuleGraph)
+	{
+		LastErrorText = TEXT("载具定义缺少模块图。");
+		return false;
+	}
+	if (const FCirrovaGraphSource* Existing = ModuleGraph->Sources.FindByPredicate(
 		[Channel](const FCirrovaGraphSource& Source) { return Source.Channel == Channel; }))
 	{
 		if (Existing->StableId > 0)
@@ -844,148 +869,11 @@ bool FCirrovaEditorController::InitializeDefaultDefinition()
 {
 	return ExecuteEdit(FText::FromString(TEXT("生成默认四轮模块图")), [this]()
 	{
-		CirrovaAuthoring::FCirrovaAuthoringSnapshot Candidate = Session.GetSnapshot();
-		Candidate.ModuleNodeOverrides.Reset();
-		if (Candidate.InputContract.IsEmpty())
+		FString Error;
+		if (!CirrovaEditor::BuildDefaultFourWheelGraph(Session, Error))
 		{
-			Candidate.InputContract = CirrovaInputContract::BuildDefaultContract();
-		}
-		FCirrovaModuleGraphDocument& Graph = Candidate.ModuleGraph;
-		if (!Graph.Modules.IsEmpty() || !Graph.Sources.IsEmpty() || !Graph.Edges.IsEmpty())
-		{
-			LastErrorText = TEXT("图中已有节点，无法生成默认四轮模块图。");
+			LastErrorText = Error;
 			return false;
-		}
-		Graph.Modules.Reset();
-		Graph.Sources.Reset();
-		Graph.Edges.Reset();
-
-		const auto AddModule = [&Graph](const int64 StableId, const FName TypeId, const FTransform& Transform) -> FCirrovaGraphModule&
-		{
-			FCirrovaGraphModule& Module = Graph.Modules.AddDefaulted_GetRef();
-			Module.StableId = StableId;
-			Module.TypeId = TypeId;
-			Module.bEnabled = true;
-			Module.LocalTransform = Transform;
-			return Module;
-		};
-		AddModule(1, FName(TEXT("Chassis")), FTransform::Identity);
-		AddModule(2, FName(TEXT("Engine")), FTransform::Identity);
-		AddModule(3, FName(TEXT("Axle")), FTransform::Identity);
-
-		const FVector WheelLocations[4] = {
-			FVector(140.0f, -80.0f, 0.0f),
-			FVector(140.0f, 80.0f, 0.0f),
-			FVector(-140.0f, -80.0f, 0.0f),
-			FVector(-140.0f, 80.0f, 0.0f)
-		};
-		for (int32 Index = 0; Index < 4; ++Index)
-		{
-			FCirrovaGraphModule& Wheel = AddModule(4 + Index, FName(TEXT("Wheel")), FTransform(WheelLocations[Index]));
-			Wheel.Parameters.Add(FName(TEXT("Steerable")), FCirrovaParameterValue::MakeBool(Index < 2));
-		}
-
-		TSet<FName> DeclaredChannels;
-		for (const FCirrovaInputContractEntry& Entry : Candidate.InputContract)
-		{
-			DeclaredChannels.Add(Entry.Name);
-		}
-		const FName SourceChannels[3] = {
-			FName(TEXT("Throttle")),
-			FName(TEXT("Brake")),
-			FName(TEXT("Steering"))
-		};
-		const int64 SourceIds[3] = { 101, 102, 103 };
-		TSet<FName> PresentSources;
-		for (int32 Index = 0; Index < 3; ++Index)
-		{
-			if (!DeclaredChannels.Contains(SourceChannels[Index]))
-			{
-				continue;
-			}
-			FCirrovaGraphSource& Source = Graph.Sources.AddDefaulted_GetRef();
-			Source.StableId = SourceIds[Index];
-			Source.Channel = SourceChannels[Index];
-			PresentSources.Add(SourceChannels[Index]);
-		}
-
-		int64 NextEdgeId = 1;
-		const auto AddEdge = [&Graph, &NextEdgeId](const int64 SourceNode, const FName SourcePort, const int64 TargetNode, const FName TargetPort)
-		{
-			FCirrovaGraphEdge& Edge = Graph.Edges.AddDefaulted_GetRef();
-			Edge.StableId = NextEdgeId++;
-			Edge.Source.NodeId = SourceNode;
-			Edge.Source.Port = SourcePort;
-			Edge.Target.NodeId = TargetNode;
-			Edge.Target.Port = TargetPort;
-		};
-
-		const FName BodyPort(TEXT("Body"));
-		const FName MountPort(TEXT("Mount"));
-		const FName ShaftPort(TEXT("Shaft"));
-		const FName InPort(TEXT("In"));
-		const FName OutPort(TEXT("Out"));
-		const FName ThrottlePort(TEXT("Throttle"));
-		const FName BrakePort(TEXT("Brake"));
-
-		AddEdge(1, BodyPort, 2, MountPort);
-		AddEdge(1, BodyPort, 3, MountPort);
-		for (int32 Index = 0; Index < 4; ++Index)
-		{
-			AddEdge(1, BodyPort, 4 + Index, MountPort);
-		}
-		AddEdge(2, ShaftPort, 3, InPort);
-		for (int32 Index = 0; Index < 4; ++Index)
-		{
-			AddEdge(3, OutPort, 4 + Index, ShaftPort);
-		}
-		if (PresentSources.Contains(SourceChannels[0]))
-		{
-			AddEdge(SourceIds[0], CirrovaModuleGraph::SourcePort, 2, ThrottlePort);
-		}
-		if (PresentSources.Contains(SourceChannels[1]))
-		{
-			for (int32 Index = 0; Index < 4; ++Index)
-			{
-				AddEdge(SourceIds[1], CirrovaModuleGraph::SourcePort, 4 + Index, BrakePort);
-			}
-		}
-
-		const CirrovaAuthoring::FCirrovaAuthoringSnapshot Original = Session.GetSnapshot();
-		Session.InitializeFromSnapshot(Candidate);
-		const auto AssignRole = [this, &Original](const int64 ModuleId, const TCHAR* Slot, const TCHAR* Role) -> bool
-		{
-			if (Session.SetModuleRoleName(ModuleId, FName(Slot), FName(Role)))
-			{
-				return true;
-			}
-			Session.InitializeFromSnapshot(Original);
-			return false;
-		};
-		if (!AssignRole(1, TEXT("Chassis"), TEXT("Chassis")))
-		{
-			return false;
-		}
-		if (!AssignRole(2, TEXT("Engine"), TEXT("Engine")))
-		{
-			return false;
-		}
-		if (!AssignRole(3, TEXT("Shaft"), TEXT("Axle")))
-		{
-			return false;
-		}
-		const TCHAR* WheelRoles[4] = {
-			TEXT("FrontLeft"),
-			TEXT("FrontRight"),
-			TEXT("RearLeft"),
-			TEXT("RearRight")
-		};
-		for (int32 Index = 0; Index < 4; ++Index)
-		{
-			if (!AssignRole(4 + Index, TEXT("Wheel"), WheelRoles[Index]))
-			{
-				return false;
-			}
 		}
 		if (FCirrovaGraphViewState* State = GetMutableEditorViewState())
 		{
@@ -999,10 +887,14 @@ bool FCirrovaEditorController::InitializeDefaultDefinition()
 
 bool FCirrovaEditorController::IsDefinitionEmpty() const
 {
-	const CirrovaAuthoring::FCirrovaAuthoringSnapshot& Snapshot = GetSnapshot();
-	return Snapshot.ModuleGraph.Modules.IsEmpty()
-		&& Snapshot.ModuleGraph.Sources.IsEmpty()
-		&& Snapshot.ModuleGraph.Edges.IsEmpty();
+	const UCirrovaModuleGraph* ModuleGraph = GetModuleGraph();
+	if (!ModuleGraph)
+	{
+		return true;
+	}
+	return ModuleGraph->Modules.IsEmpty()
+		&& ModuleGraph->Sources.IsEmpty()
+		&& ModuleGraph->Edges.IsEmpty();
 }
 
 bool FCirrovaEditorController::JumpToDiagnostic(const CirrovaAuthoring::FCirrovaAuthoringDiagnostic& Diagnostic)
@@ -1049,9 +941,10 @@ bool FCirrovaEditorController::JumpToDiagnostic(const CirrovaAuthoring::FCirrova
 			bSelected = true;
 		}
 	}
-	if (!bSelected && !LastJumpTarget.ChannelName.IsNone())
+	const UCirrovaModuleGraph* ModuleGraph = GetModuleGraph();
+	if (!bSelected && !LastJumpTarget.ChannelName.IsNone() && ModuleGraph)
 	{
-		const FCirrovaGraphSource* Source = GetSnapshot().ModuleGraph.Sources.FindByPredicate(
+		const FCirrovaGraphSource* Source = ModuleGraph->Sources.FindByPredicate(
 			[this](const FCirrovaGraphSource& Candidate) { return Candidate.Channel == LastJumpTarget.ChannelName; });
 		if (Source && Source->StableId > 0)
 		{
@@ -1059,12 +952,12 @@ bool FCirrovaEditorController::JumpToDiagnostic(const CirrovaAuthoring::FCirrova
 			bSelected = true;
 		}
 	}
-	if (!bSelected && !LastJumpTarget.RoleName.IsNone())
+	if (!bSelected && !LastJumpTarget.RoleName.IsNone() && ModuleGraph)
 	{
-		for (const FCirrovaGraphModule& Module : GetSnapshot().ModuleGraph.Modules)
+		for (const FCirrovaGraphModule& Module : ModuleGraph->Modules)
 		{
 			if (Module.RoleBindings.ContainsByPredicate(
-				[this](const auto& Binding) { return Binding.RoleName == LastJumpTarget.RoleName; }))
+				[this](const FCirrovaModuleRoleBinding& Binding) { return Binding.RoleName == LastJumpTarget.RoleName; }))
 			{
 				SetSelection(MakeSelection(ECirrovaSelectionKind::ModuleNode, Module.StableId));
 				bSelected = true;
@@ -1191,19 +1084,23 @@ void FCirrovaEditorController::RebuildLayout()
 		NodePositions.Add(Position);
 	}
 	RuntimePositions = MoveTemp(Resolved);
-	Layout.Rebuild(Session.GetSnapshot(), Validation, ModuleLibrary, NodePositions);
+	Layout.Rebuild(Session.GetSnapshot(), Validation, NodePositions);
 }
 
 TArray<int64> FCirrovaEditorController::CollectNodeIds() const
 {
-	const CirrovaAuthoring::FCirrovaAuthoringSnapshot& Snapshot = Session.GetSnapshot();
+	const UCirrovaModuleGraph* ModuleGraph = GetModuleGraph();
 	TArray<int64> NodeIds;
-	NodeIds.Reserve(Snapshot.ModuleGraph.Sources.Num() + Snapshot.ModuleGraph.Modules.Num());
-	for (const FCirrovaGraphSource& Source : Snapshot.ModuleGraph.Sources)
+	if (!ModuleGraph)
+	{
+		return NodeIds;
+	}
+	NodeIds.Reserve(ModuleGraph->Sources.Num() + ModuleGraph->Modules.Num());
+	for (const FCirrovaGraphSource& Source : ModuleGraph->Sources)
 	{
 		NodeIds.Add(Source.StableId);
 	}
-	for (const FCirrovaGraphModule& Module : Snapshot.ModuleGraph.Modules)
+	for (const FCirrovaGraphModule& Module : ModuleGraph->Modules)
 	{
 		NodeIds.Add(Module.StableId);
 	}
@@ -1213,40 +1110,39 @@ TArray<int64> FCirrovaEditorController::CollectNodeIds() const
 TMap<int64, FVector2D> FCirrovaEditorController::ComputeAutoLayoutPositions() const
 {
 	TMap<int64, FVector2D> Positions;
-	const CirrovaAuthoring::FCirrovaAuthoringSnapshot& Snapshot = Session.GetSnapshot();
+	const UCirrovaModuleGraph* ModuleGraph = GetModuleGraph();
+	if (!ModuleGraph)
+	{
+		return Positions;
+	}
 	constexpr double MarginX = 60.0;
 	constexpr double MarginY = 60.0;
 	constexpr double ColumnGap = 300.0;
 	constexpr double RowGap = 30.0;
-	const auto NodeHeight = [](const int32 InputPins, const int32 OutputPins)
-	{
-		const int32 Rows = FMath::Max(1, FMath::Max(InputPins, OutputPins));
-		return 36.0 + 8.0 + Rows * 24.0 + 10.0;
-	};
 
 	struct FModuleEntry
 	{
 		int64 StableId = 0;
 		int32 Depth = 0;
 		int32 Order = 0;
-		double Height = 78.0;
+		double Height = 79.0;
 	};
 
 	TMap<int64, int32> DepthById;
-	for (const FCirrovaGraphSource& Source : Snapshot.ModuleGraph.Sources)
+	for (const FCirrovaGraphSource& Source : ModuleGraph->Sources)
 	{
 		DepthById.Add(Source.StableId, 0);
 	}
 	TSet<int64> ModuleIds;
-	for (const FCirrovaGraphModule& Module : Snapshot.ModuleGraph.Modules)
+	for (const FCirrovaGraphModule& Module : ModuleGraph->Modules)
 	{
 		DepthById.Add(Module.StableId, 1);
 		ModuleIds.Add(Module.StableId);
 	}
-	for (int32 Iter = 0; Iter <= Snapshot.ModuleGraph.Modules.Num(); ++Iter)
+	for (int32 Iter = 0; Iter <= ModuleGraph->Modules.Num(); ++Iter)
 	{
 		bool bChanged = false;
-		for (const FCirrovaGraphEdge& Edge : Snapshot.ModuleGraph.Edges)
+		for (const FCirrovaGraphEdge& Edge : ModuleGraph->Edges)
 		{
 			const int32* SourceDepth = DepthById.Find(Edge.Source.NodeId);
 			int32* TargetDepth = DepthById.Find(Edge.Target.NodeId);
@@ -1269,42 +1165,42 @@ TMap<int64, FVector2D> FCirrovaEditorController::ComputeAutoLayoutPositions() co
 
 	TArray<FModuleEntry> Entries;
 	int32 Order = 0;
-	for (const FCirrovaGraphSource& Source : Snapshot.ModuleGraph.Sources)
+	for (const FCirrovaGraphSource& Source : ModuleGraph->Sources)
 	{
 		FModuleEntry& Entry = Entries.AddDefaulted_GetRef();
 		Entry.StableId = Source.StableId;
 		Entry.Depth = 0;
 		Entry.Order = Order++;
-		Entry.Height = NodeHeight(0, 1);
+		Entry.Height = FCirrovaGraphLayout::NodeSizeForPins(0, 1).Y;
 	}
-	for (const FCirrovaGraphModule& Module : Snapshot.ModuleGraph.Modules)
+	for (const FCirrovaGraphModule& Module : ModuleGraph->Modules)
 	{
 		int32 InputPins = 0;
 		int32 OutputPins = 0;
-		for (const CirrovaAuthoring::FCirrovaModuleTypeInfo& Info : ModuleLibrary)
+		if (Module.Module)
 		{
-			if (Info.TypeId != Module.TypeId)
+			for (const FCirrovaModulePortDecl& Port : Module.Module->Ports)
 			{
-				continue;
-			}
-			for (const CirrovaAuthoring::FCirrovaPortTypeInfo& Port : Info.Ports)
-			{
-				if (Port.Direction == CirrovaContainer::EDirection::Output)
+				if (Port.Direction == CirrovaSimulation::EDirection::Output)
 				{
 					++OutputPins;
+				}
+				else if (Port.Direction == CirrovaSimulation::EDirection::Input)
+				{
+					++InputPins;
 				}
 				else
 				{
 					++InputPins;
+					++OutputPins;
 				}
 			}
-			break;
 		}
 		FModuleEntry& Entry = Entries.AddDefaulted_GetRef();
 		Entry.StableId = Module.StableId;
 		Entry.Depth = DepthById.FindRef(Module.StableId);
 		Entry.Order = Order++;
-		Entry.Height = NodeHeight(InputPins, OutputPins);
+		Entry.Height = FCirrovaGraphLayout::NodeSizeForPins(InputPins, OutputPins).Y;
 	}
 
 	TMap<int32, TArray<FModuleEntry>> Columns;
@@ -1397,28 +1293,37 @@ void FCirrovaEditorController::RemoveEditorPlacement(const int64 StableId)
 
 bool FCirrovaEditorController::NodeExists(const int64 NodeId) const
 {
-	const CirrovaAuthoring::FCirrovaAuthoringSnapshot& Snapshot = Session.GetSnapshot();
-	return Snapshot.ModuleGraph.Sources.ContainsByPredicate(
+	const UCirrovaModuleGraph* ModuleGraph = GetModuleGraph();
+	if (!ModuleGraph)
+	{
+		return false;
+	}
+	return ModuleGraph->Sources.ContainsByPredicate(
 			[NodeId](const FCirrovaGraphSource& Source) { return Source.StableId == NodeId; })
-		|| Snapshot.ModuleGraph.Modules.ContainsByPredicate(
+		|| ModuleGraph->Modules.ContainsByPredicate(
 			[NodeId](const FCirrovaGraphModule& Module) { return Module.StableId == NodeId; });
 }
 
 bool FCirrovaEditorController::EdgeExists(const int64 EdgeId) const
 {
-	return Session.GetSnapshot().ModuleGraph.Edges.ContainsByPredicate(
+	const UCirrovaModuleGraph* ModuleGraph = GetModuleGraph();
+	return ModuleGraph && ModuleGraph->Edges.ContainsByPredicate(
 		[EdgeId](const FCirrovaGraphEdge& Edge) { return Edge.StableId == EdgeId; });
 }
 
 ECirrovaSelectionKind FCirrovaEditorController::FindNodeSelectionKind(const int64 NodeId) const
 {
-	const CirrovaAuthoring::FCirrovaAuthoringSnapshot& Snapshot = Session.GetSnapshot();
-	if (Snapshot.ModuleGraph.Sources.ContainsByPredicate(
+	const UCirrovaModuleGraph* ModuleGraph = GetModuleGraph();
+	if (!ModuleGraph)
+	{
+		return ECirrovaSelectionKind::None;
+	}
+	if (ModuleGraph->Sources.ContainsByPredicate(
 		[NodeId](const FCirrovaGraphSource& Source) { return Source.StableId == NodeId; }))
 	{
 		return ECirrovaSelectionKind::SourceNode;
 	}
-	if (Snapshot.ModuleGraph.Modules.ContainsByPredicate(
+	if (ModuleGraph->Modules.ContainsByPredicate(
 		[NodeId](const FCirrovaGraphModule& Module) { return Module.StableId == NodeId; }))
 	{
 		return ECirrovaSelectionKind::ModuleNode;
@@ -1432,17 +1337,21 @@ bool FCirrovaEditorController::SelectionExists(const FCirrovaEditorSelection& It
 	{
 		return false;
 	}
-	const CirrovaAuthoring::FCirrovaAuthoringSnapshot& Snapshot = Session.GetSnapshot();
+	const UCirrovaModuleGraph* ModuleGraph = GetModuleGraph();
+	if (!ModuleGraph)
+	{
+		return false;
+	}
 	switch (Item.Kind)
 	{
 	case ECirrovaSelectionKind::ModuleNode:
-		return Snapshot.ModuleGraph.Modules.ContainsByPredicate(
+		return ModuleGraph->Modules.ContainsByPredicate(
 			[&Item](const FCirrovaGraphModule& Module) { return Module.StableId == Item.Id; });
 	case ECirrovaSelectionKind::SourceNode:
-		return Snapshot.ModuleGraph.Sources.ContainsByPredicate(
+		return ModuleGraph->Sources.ContainsByPredicate(
 			[&Item](const FCirrovaGraphSource& Source) { return Source.StableId == Item.Id; });
 	case ECirrovaSelectionKind::ModuleEdge:
-		return Snapshot.ModuleGraph.Edges.ContainsByPredicate(
+		return ModuleGraph->Edges.ContainsByPredicate(
 			[&Item](const FCirrovaGraphEdge& Edge) { return Edge.StableId == Item.Id; });
 	default:
 		return false;

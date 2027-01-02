@@ -12,7 +12,7 @@ class UEdGraphPin;
 /**
  * 载具模块图的编辑器投影。
  *
- * Transient UObject；节点、引脚与连线全部由 FCirrovaModuleGraphDocument 重建，
+ * Transient UObject；节点、引脚与连线全部由控制器快照重建，
  * 不参与资产序列化，也不持有编辑事务。
  */
 UCLASS()

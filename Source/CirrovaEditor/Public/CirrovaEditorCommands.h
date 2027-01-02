@@ -4,7 +4,7 @@
 #include "Framework/Commands/Commands.h"
 #include "Framework/Commands/UICommandList.h"
 
-/** Cirrova 编辑器命令集：撤销/重做走 UE 事务，图编辑走控制器，校验与视图聚焦。 */
+/** Cirrova 编辑器命令集：撤销/重做走 UE 事务，图编辑走控制器，编译与视图聚焦。 */
 class FCirrovaEditorCommands : public TCommands<FCirrovaEditorCommands>
 {
 public:
@@ -19,7 +19,6 @@ public:
 	TSharedPtr<FUICommandInfo> Delete;
 	TSharedPtr<FUICommandInfo> SelectAll;
 	TSharedPtr<FUICommandInfo> Compile;
-	TSharedPtr<FUICommandInfo> Validate;
 	TSharedPtr<FUICommandInfo> FocusSelection;
 	TSharedPtr<FUICommandInfo> ZoomToFit;
 	TSharedPtr<FUICommandInfo> AddNode;

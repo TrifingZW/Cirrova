@@ -1,6 +1,9 @@
 #include "SCirrovaGraphOutline.h"
 
 #include "CirrovaEditorController.h"
+#include "CirrovaEditorGraphUtils.h"
+#include "CirrovaModule.h"
+#include "CirrovaModuleGraphDocument.h"
 #include "Styling/AppStyle.h"
 #include "Styling/StyleColors.h"
 #include "Widgets/Images/SImage.h"
@@ -10,17 +13,19 @@
 #include "Widgets/Views/STableRow.h"
 #include "Widgets/Views/STreeView.h"
 
+#define LOCTEXT_NAMESPACE "SCirrovaGraphOutline"
+
 void SCirrovaGraphOutline::Construct(const FArguments& InArgs)
 {
 	Controller = InArgs._Controller;
 
 	SourceGroup = MakeShared<FCirrovaOutlineTreeItem>();
 	SourceGroup->bIsGroup = true;
-	SourceGroup->Display = TEXT("输入源");
+	SourceGroup->Display = LOCTEXT("SourceGroup", "输入源").ToString();
 
 	ModuleGroup = MakeShared<FCirrovaOutlineTreeItem>();
 	ModuleGroup->bIsGroup = true;
-	ModuleGroup->Display = TEXT("模块");
+	ModuleGroup->Display = LOCTEXT("ModuleGroup", "模块").ToString();
 
 	ChildSlot
 	[
@@ -80,7 +85,7 @@ FText SCirrovaGraphOutline::GetSummaryText() const
 		return FText::GetEmpty();
 	}
 	const int32 NodeCount = Controller->GetLayout().GetNodes().Num();
-	return FText::FromString(FString::Printf(TEXT("载具图 · %d 节点"), NodeCount));
+	return FText::Format(LOCTEXT("GraphSummary", "载具图 · {0} 节点"), FText::AsNumber(NodeCount));
 }
 
 void SCirrovaGraphOutline::RebuildTree()
@@ -99,6 +104,7 @@ void SCirrovaGraphOutline::RebuildTree()
 	}
 
 	const CirrovaAuthoring::FCirrovaAuthoringSnapshot& Snapshot = Controller->GetSnapshot();
+	const UCirrovaModuleGraph* Graph = Snapshot.GetModuleGraph();
 	const CirrovaAuthoring::FCirrovaDefinitionEditorValidation& Validation = Controller->GetValidation();
 	const auto HasError = [&Validation](const int64 NodeId)
 	{
@@ -132,26 +138,26 @@ void SCirrovaGraphOutline::RebuildTree()
 		Group->Children.Add(Item);
 	};
 
-	for (const FCirrovaGraphSource& Source : Snapshot.ModuleGraph.Sources)
+	if (Graph)
 	{
-		AddNode(
-			SourceGroup,
-			ECirrovaSelectionKind::SourceNode,
-			Source.StableId,
-			FString::Printf(TEXT("输入: %s #%lld"), *Source.Channel.ToString(), Source.StableId));
-	}
-	for (const FCirrovaGraphModule& Module : Snapshot.ModuleGraph.Modules)
-	{
-		const CirrovaAuthoring::FCirrovaModuleTypeInfo* Info = Controller->FindModuleType(Module.TypeId);
-		const FString Title = (Info && !Info->DisplayName.IsEmpty())
-			? Info->DisplayName.ToString()
-			: Module.TypeId.ToString();
-		FString Display = FString::Printf(TEXT("%s #%lld"), *Title, Module.StableId);
-		if (!Module.bEnabled)
+		for (const FCirrovaGraphSource& Source : Graph->Sources)
 		{
-			Display += TEXT("（已禁用）");
+			AddNode(
+				SourceGroup,
+				ECirrovaSelectionKind::SourceNode,
+				Source.StableId,
+				FString::Printf(TEXT("输入: %s #%lld"), *Source.Channel.ToString(), Source.StableId));
 		}
-		AddNode(ModuleGroup, ECirrovaSelectionKind::ModuleNode, Module.StableId, Display);
+		for (const FCirrovaGraphModule& Module : Graph->Modules)
+		{
+			const FString Title = CirrovaEditorGraph::GetModuleDisplayName(Module.Module);
+			FString Display = FString::Printf(TEXT("%s #%lld"), *Title, Module.StableId);
+			if (!Module.bEnabled)
+			{
+				Display += LOCTEXT("DisabledMarker", "（已禁用）").ToString();
+			}
+			AddNode(ModuleGroup, ECirrovaSelectionKind::ModuleNode, Module.StableId, Display);
+		}
 	}
 
 	const bool bHasSources = !SourceGroup->Children.IsEmpty();
@@ -320,3 +326,5 @@ void SCirrovaGraphOutline::HandleRowClicked(TSharedPtr<FCirrovaOutlineTreeItem> 
 	Controller->SetSelection(Selection);
 	Controller->RequestFocusSelection();
 }
+
+#undef LOCTEXT_NAMESPACE

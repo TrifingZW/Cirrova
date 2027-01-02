@@ -1,8 +1,8 @@
 #include "CirrovaModuleGraphActions.h"
 
 #include "CirrovaEditorController.h"
+#include "CirrovaEditorGraphUtils.h"
 #include "CirrovaGraphLayout.h"
-#include "CirrovaModuleGraphDocument.h"
 #include "CirrovaModuleGraphEdGraph.h"
 #include "CirrovaModuleGraphNode.h"
 #include "EdGraph/EdGraph.h"
@@ -55,11 +55,14 @@ UEdGraphNode* FCirrovaCreateSourceAction::PerformAction(
 	int64 NewNodeId = 0;
 	if (FromPin && FromPin->Direction == EGPD_Input)
 	{
-		const CirrovaAuthoring::FCirrovaAuthoringSnapshot& Snapshot = Controller->GetSnapshot();
-		if (const FCirrovaGraphSource* Existing = Snapshot.ModuleGraph.Sources.FindByPredicate(
-			[this](const FCirrovaGraphSource& Source) { return Source.Channel == Channel; }))
+		const UCirrovaModuleGraph* SourceGraph = Controller->GetSnapshot().GetModuleGraph();
+		if (SourceGraph)
 		{
-			NewNodeId = Existing->StableId;
+			if (const FCirrovaGraphSource* Existing = SourceGraph->Sources.FindByPredicate(
+				[this](const FCirrovaGraphSource& Source) { return Source.Channel == Channel; }))
+			{
+				NewNodeId = Existing->StableId;
+			}
 		}
 	}
 	if (NewNodeId <= 0)
@@ -86,7 +89,7 @@ UEdGraphNode* FCirrovaCreateSourceAction::PerformAction(
 		return nullptr;
 	}
 	const TArray<CirrovaAuthoring::FCirrovaConnectionSuggestion> Suggestions =
-		Controller->GetConnectionSuggestions(NewNodeId, CirrovaModuleGraph::SourcePort);
+		Controller->GetConnectionSuggestions(NewNodeId, CirrovaEditorGraph::SourceValuePort());
 	for (const CirrovaAuthoring::FCirrovaConnectionSuggestion& Suggestion : Suggestions)
 	{
 		if (!Suggestion.bValid

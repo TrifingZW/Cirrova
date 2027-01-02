@@ -1,12 +1,66 @@
 #include "CirrovaModuleGraphNode.h"
 
 #include "EdGraph/EdGraphPin.h"
+#include "SGraphNode.h"
+#include "Styling/SlateBrush.h"
+#include "Widgets/Images/SImage.h"
+#include "Widgets/Layout/SBox.h"
+#include "Widgets/SBoxPanel.h"
 
 namespace
 {
 	const FName SignalPinCategory(TEXT("Cirrova.SignalScalar"));
 	const FName RotationalPinCategory(TEXT("Cirrova.Rotational1D"));
 	const FName SpatialPinCategory(TEXT("Cirrova.Spatial6DoF"));
+
+	/** 节点视图：优先显示模块纹理图标，无图标时保留执行类色条。 */
+	class SCirrovaModuleGraphNodeWidget final : public SGraphNode
+	{
+	public:
+		SLATE_BEGIN_ARGS(SCirrovaModuleGraphNodeWidget)
+			: _GraphNodeObj(nullptr)
+		{}
+			SLATE_ARGUMENT(UEdGraphNode*, GraphNodeObj)
+		SLATE_END_ARGS()
+
+		void Construct(const FArguments& InArgs)
+		{
+			GraphNode = InArgs._GraphNodeObj;
+			SetCursor(EMouseCursor::CardinalCross);
+			UpdateGraphNode();
+		}
+
+	protected:
+		virtual TSharedRef<SWidget> CreateTitleWidget(TSharedPtr<SNodeTitle> NodeTitle) override
+		{
+			TSharedRef<SWidget> TitleWidget = SGraphNode::CreateTitleWidget(NodeTitle);
+			const UCirrovaModuleGraphNode* ModuleNode = Cast<UCirrovaModuleGraphNode>(GraphNode);
+			if (!ModuleNode || !ModuleNode->IconBrush.IsValid())
+			{
+				return TitleWidget;
+			}
+			return SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(0.0f, 0.0f, 4.0f, 0.0f)
+				[
+					SNew(SBox)
+					.WidthOverride(16.0f)
+					.HeightOverride(16.0f)
+					[
+						SNew(SImage)
+						.Image(ModuleNode->IconBrush.Get())
+					]
+				]
+				+ SHorizontalBox::Slot()
+				.FillWidth(1.0f)
+				.VAlign(VAlign_Center)
+				[
+					TitleWidget
+				];
+		}
+	};
 }
 
 void UCirrovaModuleGraphNode::AllocateDefaultPins()
@@ -28,6 +82,12 @@ void UCirrovaModuleGraphNode::AllocateDefaultPins()
 		Pin->PinFriendlyName = FText::FromString(Model.Label.IsEmpty() ? Model.Name.ToString() : Model.Label);
 		Pin->PinToolTip = Model.Tooltip;
 	}
+}
+
+TSharedPtr<SGraphNode> UCirrovaModuleGraphNode::CreateVisualWidget()
+{
+	return SNew(SCirrovaModuleGraphNodeWidget)
+		.GraphNodeObj(this);
 }
 
 FText UCirrovaModuleGraphNode::GetNodeTitle(const ENodeTitleType::Type TitleType) const
@@ -73,12 +133,15 @@ void UCirrovaModuleGraphNode::GetPinHoverText(const UEdGraphPin& Pin, FString& H
 {
 	const bool bInput = Pin.Direction == EGPD_Input;
 	const FCirrovaGraphPinModel* Model = FindPinModel(Pin.PinName, bInput);
-	const FString Direction = bInput ? TEXT("输入") : TEXT("输出");
+	FString Direction = bInput ? TEXT("输入") : TEXT("输出");
+	if (Model && Model->bBidirectional)
+	{
+		Direction = bInput ? TEXT("双向·输入侧") : TEXT("双向·输出侧");
+	}
 	HoverTextOut = FString::Printf(
-		TEXT("%s端口 %s（%s）\n所属节点：%s #%lld\n连接：%d/%d %s"),
+		TEXT("%s端口 %s\n所属节点：%s #%lld\n连接：%d/%d %s"),
 		*Direction,
 		*Pin.PinName.ToString(),
-		Model ? *Model->Label : TEXT(""),
 		*Title,
 		StableId,
 		Model ? Model->UsedConnections : 0,
@@ -112,42 +175,42 @@ UEdGraphPin* UCirrovaModuleGraphNode::FindPortPin(const FName PortName, const bo
 	return FindPin(PortName, bInput ? EGPD_Input : EGPD_Output);
 }
 
-FName UCirrovaModuleGraphNode::DomainPinCategory(const CirrovaContainer::EDomain Domain)
+FName UCirrovaModuleGraphNode::DomainPinCategory(const CirrovaSimulation::EDomain Domain)
 {
 	switch (Domain)
 	{
-	case CirrovaContainer::EDomain::Rotational1D:
+	case CirrovaSimulation::EDomain::Rotational1D:
 		return RotationalPinCategory;
-	case CirrovaContainer::EDomain::Spatial6DoF:
+	case CirrovaSimulation::EDomain::Spatial6DoF:
 		return SpatialPinCategory;
-	case CirrovaContainer::EDomain::SignalScalar:
+	case CirrovaSimulation::EDomain::SignalScalar:
 	default:
 		return SignalPinCategory;
 	}
 }
 
-CirrovaContainer::EDomain UCirrovaModuleGraphNode::PinCategoryToDomain(const FName Category)
+CirrovaSimulation::EDomain UCirrovaModuleGraphNode::PinCategoryToDomain(const FName Category)
 {
 	if (Category == RotationalPinCategory)
 	{
-		return CirrovaContainer::EDomain::Rotational1D;
+		return CirrovaSimulation::EDomain::Rotational1D;
 	}
 	if (Category == SpatialPinCategory)
 	{
-		return CirrovaContainer::EDomain::Spatial6DoF;
+		return CirrovaSimulation::EDomain::Spatial6DoF;
 	}
-	return CirrovaContainer::EDomain::SignalScalar;
+	return CirrovaSimulation::EDomain::SignalScalar;
 }
 
-FString UCirrovaModuleGraphNode::DomainDisplayName(const CirrovaContainer::EDomain Domain)
+FString UCirrovaModuleGraphNode::DomainDisplayName(const CirrovaSimulation::EDomain Domain)
 {
 	switch (Domain)
 	{
-	case CirrovaContainer::EDomain::Rotational1D:
+	case CirrovaSimulation::EDomain::Rotational1D:
 		return TEXT("旋转 (Rotational1D)");
-	case CirrovaContainer::EDomain::Spatial6DoF:
+	case CirrovaSimulation::EDomain::Spatial6DoF:
 		return TEXT("空间 (Spatial6DoF)");
-	case CirrovaContainer::EDomain::SignalScalar:
+	case CirrovaSimulation::EDomain::SignalScalar:
 	default:
 		return TEXT("信号 (SignalScalar)");
 	}

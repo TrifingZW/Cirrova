@@ -1,6 +1,7 @@
 #include "CirrovaVehicleDefinitionFactory.h"
 
 #include "CirrovaInputContract.h"
+#include "CirrovaModuleGraphDocument.h"
 #include "CirrovaVehicleDefinition.h"
 
 UCirrovaVehicleDefinitionFactory::UCirrovaVehicleDefinitionFactory()
@@ -30,10 +31,10 @@ UObject* UCirrovaVehicleDefinitionFactory::FactoryCreateNew(
 		return nullptr;
 	}
 
-	Definition->ModuleGraph = FCirrovaModuleGraphDocument();
-	Definition->ModuleGraph.AssemblyId = 1;
-
+	if (UCirrovaModuleGraph* Graph = Definition->GetModuleGraph())
+	{
+		Graph->Clear();
+	}
 	Definition->InputContract = CirrovaInputContract::BuildDefaultContract();
-
 	return Definition;
 }

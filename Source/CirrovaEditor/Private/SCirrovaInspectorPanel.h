@@ -12,8 +12,9 @@ class FActiveTimerHandle;
 class FCirrovaEditorController;
 class IDetailsView;
 class SErrorText;
+struct FPropertyChangedEvent;
 
-/** 检查器：使用原生 DetailsView 与详情定制按主选择编辑模块/输入源/边。 */
+/** 细节面板：原生 DetailsView 直显模块实例（含内联物理策略），另以薄代理显示节点级字段。 */
 class SCirrovaInspectorPanel final : public SCompoundWidget
 {
 public:
@@ -33,17 +34,21 @@ private:
 	void HandleChanged();
 	void HandleValidationChanged();
 	void HandleInspectorFocusRequested();
+	void HandleModulePropertiesFinished(const FPropertyChangedEvent& PropertyChangedEvent);
 	/** 重建内容后聚焦首个可编辑控件（无则退为聚焦首个可聚焦控件）。 */
 	void RequestFocusFirstEditable();
 	void FocusFirstEditableWidget();
 
 	TSharedPtr<FCirrovaEditorController> Controller;
 	TStrongObjectPtr<UCirrovaInspectorProxy> Proxy;
-	TSharedPtr<IDetailsView> DetailsView;
+	TSharedPtr<IDetailsView> ProxyDetailsView;
+	TSharedPtr<IDetailsView> ModuleDetailsView;
 	TSharedPtr<SErrorText> ErrorTextWidget;
 	TWeakPtr<FActiveTimerHandle> RefreshTimer;
 	FCirrovaEditorSelection DisplayedSelection;
+	TWeakObjectPtr<UObject> DisplayedModuleObject;
 	bool bDetailsViewHasProxy = false;
+	bool bModuleDetailsHasObject = false;
 	bool bRefreshPending = false;
 	bool bPendingFocusFirstEditable = false;
 };
